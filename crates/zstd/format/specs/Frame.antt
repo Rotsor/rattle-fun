@@ -1,0 +1,97 @@
+-- 3.1: frames, and what a stream of them decodes to
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌
+from RattleGenerated.Prelude use min
+from Rattle.format.specs.Block use State, compressed, first_state
+from Rattle.format.specs.Bytes use bytes, number
+from Rattle.format.specs.Parser use
+    Parser, Turn, again, done, fail, lift, loop, next, pure, require, with, if◌then◌else◌, ◌<?◌, ◌==◌,
+    ◌>>=◌, ◌>>◌, ◌≤?◌
+from Rattle.format.specs.Xxhash use xxh64
+from Rattle.format.types use frame-MAGIC_NUMBER, frame-SKIPPABLE
+from native.List use get_or, length, replicate
+from std.Bool use Bool
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- 3.1.1.1.2: Window_Size, from the Window_Descriptor's Exponent (its high 5 bits) and Mantissa
+abbrev pub window : ℕ → ℕ
+window descriptor =
+    let window_base = 2 ^ (10 + descriptor / 2 ^ 3) in
+    window_base + window_base / 8 * (descriptor % 8)
+
+-- What the next compressed block needs, and the frame's bytes so far
+abbrev pub Blocks : Type 0
+Blocks = State × List ℕ
+
+-- 3.1.1.2.2: a block's content, by its Block_Type: Raw_Block, RLE_Block or Compressed_Block. The
+-- last type is Reserved.
+abbrev pub content : (room kind size : ℕ) → Blocks → Parser Blocks
+content room kind size now =
+    if kind == 0 then (bytes size >>= λ raw. pure (now.0, now.1 ++ raw))
+    else if kind == 1 then (next >>= λ byte. pure (now.0, now.1 ++ replicate size byte))
+    else if kind == 2 then (bytes size >>= λ found. lift (compressed found room now.0 now.1))
+    else fail
+
+-- 3.1.1.2: a Block_Header and the block's content. The header's lowest bit is Last_Block, the next
+-- 2 Block_Type, and the rest Block_Size, which is at most Block_Maximum_Size.
+abbrev pub block : (room : ℕ) → Blocks → Parser (Turn Blocks)
+block room now =
+    number 3 >>= λ header.
+    require (header / 2 ^ 3 ≤? room) >>
+    content room (header / 2 % 4) (header / 2 ^ 3) now >>= λ after.
+    pure (if header % 2 == 1 then done after else again after)
+
+-- The Frame_Header_Descriptor's bits, from the highest: Frame_Content_Size_Flag (2),
+-- Single_Segment_Flag, Unused_Bit, Reserved_Bit, Content_Checksum_Flag, Dictionary_ID_Flag (2).
+
+-- 3.1.1.1.4: the bytes of Frame_Content_Size
+abbrev pub field_size : ℕ → ℕ
+field_size descriptor = get_or (descriptor / 2 ^ 5 % 2 ∷ 2 ∷ 4 ∷ 8 ∷ []) (descriptor / 2 ^ 6) 0
+
+-- Frame_Content_Size, from the number in its field
+abbrev pub content_size : (descriptor size : ℕ) → ℕ
+content_size descriptor size = size + (if field_size descriptor == 2 then 256 else 0)
+
+-- 3.1.1.2.4: Block_Maximum_Size. For a single segment, Window_Size is Frame_Content_Size.
+abbrev pub room : (descriptor window_size size : ℕ) → ℕ
+room descriptor window_size size =
+    min (if descriptor / 2 ^ 5 % 2 == 1 then content_size descriptor size else window_size) (128 * 2 ^ 10)
+
+-- After the last block: the bytes must number Frame_Content_Size, if the frame gives it, and the
+-- Content_Checksum follows if the flag says so. "The low 4 bytes of the checksum are stored in
+-- little-endian format."
+abbrev pub frame_end : (descriptor size : ℕ) → Blocks → Parser (List ℕ)
+frame_end descriptor size last =
+    (if 0 <? field_size descriptor then require (length last.1 == content_size descriptor size) else pure tt) >>
+    (if descriptor / 2 ^ 2 % 2 == 1
+     then (number 4 >>= λ checksum. require (checksum == xxh64 last.1 % 2 ^ 32))
+     else pure tt) >>
+    pure last.1
+
+-- 3.1.1: a frame, after its magic number. We know no dictionary, and the ID 0 means none.
+abbrev pub frame : Parser (List ℕ)
+frame =
+    next >>= λ descriptor.
+    require (descriptor / 2 ^ 3 % 2 == 0) >>
+    (if descriptor / 2 ^ 5 % 2 == 0 then (next >>= λ w. pure (window w)) else pure 0) >>= λ window_size.
+    number (get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) (descriptor % 4) 0) >>= λ dictionary_id.
+    require (dictionary_id == 0) >>
+    number (field_size descriptor) >>= λ size.
+    loop (block (room descriptor window_size size)) (first_state, []) >>= frame_end descriptor size
+
+-- whether the input is used up, without taking any of it
+abbrev pub ended : Parser Bool
+ended input = some (length input == 0, input)
+
+-- a frame, or a skippable frame (3.1.2), after the bytes of those before it; then whether more follow
+abbrev pub frames : List ℕ → Parser (Turn (List ℕ))
+frames out =
+    number 4 >>= λ magic.
+    (if magic == frame-MAGIC_NUMBER then (frame >>= λ found. pure (out ++ found))
+     else (require (magic / 2 ^ 4 == frame-SKIPPABLE) >> number 4 >>= λ size. bytes size >> pure out)) >>= λ after.
+    ended >>= λ empty. pure (if empty then done after else again after)
+
+-- "Zstandard compressed data is made up of one or more frames."
+abbrev pub decode : List ℕ → Option (List ℕ)
+decode stream = with (loop frames [] stream) λ found. some found.0

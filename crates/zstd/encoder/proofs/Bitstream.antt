@@ -1,0 +1,90 @@
+-- The goals of `src/bits.rt`, and what the bits and bytes are.
+from RattleGenerated.Prelude use ThisTarget
+mod Bitstream {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.encoder.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.encoder.specs.Bitstream use Bits, lsb, pack, value
+from Rattle.encoder.crate.proofs.Bits use bit-at, bits-drop, lsb-snoc, pack-long, pack-short
+from RattleLanguage.Target use address_space
+from native.List use drop, get_elem?, length, drop-length
+from native.Nat use div-div-eq-div-mul, div-one, pow-suc
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- put_bits
+
+pub bits-put_bits-bits-init : needs.bits-put_bits-bits-init-goal
+unfolding lsb
+bits-put_bits-bits-init known = (sym (append-nil _), sym (div-one _))
+
+pub bits-put_bits-bits-preserved : needs.bits-put_bits-bits-preserved-goal
+bits-put_bits-bits-preserved known =
+    let v = known.args.value in
+    let c = known.bits.bits-counter in
+    let (was, left) = known.bits.invariant in
+    let next : (c + 1) % address_space known.target ≡ suc c =
+        grind (known.bits-test.is, known.ranges.count, known.wide_words.address_space) in
+    let bit : known.bits.rest % 2 ≡ v / 2 ^ c % 2 = ap (λ r. r % 2) left in
+    let out : known.borrow-push.new ≡ known.args.bits.old ++ lsb (suc c) v =
+        rw (known.push.ensures.value, was, bit, lsb-snoc c v, append_assoc) refl in
+    let rest : known.rest.result ≡ v / 2 ^ suc c =
+        known.rest.is ∙ rw left (div-div-eq-div-mul v (2 ^ c) 2 ∙ ap (λ p. v / p) (sym (pow-suc 2 c))) in
+    rw next (out, rest)
+
+-- ---- pack
+
+pub bits-pack-cast-byte-9 : needs.bits-pack-cast-byte-9-goal
+bits-pack-cast-byte-9 known =
+    let h = known.bytes.invariant.1 in
+    let rest = known.bytes.rest.now in
+    omega (known.byte.is, bit-at rest 0 _ h known.element-rest.is, bit-at rest 1 _ h known.element-rest-2.is,
+      bit-at rest 2 _ h known.element-rest-3.is, bit-at rest 3 _ h known.element-rest-4.is,
+      bit-at rest 4 _ h known.element-rest-5.is, bit-at rest 5 _ h known.element-rest-6.is,
+      bit-at rest 6 _ h known.element-rest-7.is, bit-at rest 7 _ h known.element-rest-8.is)
+
+pub bits-pack-bytes-preserved : needs.bits-pack-bytes-preserved-goal
+bits-pack-bytes-preserved known =
+    let (so_far, h) = known.bytes.invariant in
+    let rest = known.bytes.rest.now in
+    let after : known.index-rest.result.now ≡ drop 8 rest = known.index-rest.ensures.value in
+    let first = pack-long rest known.element-rest.is known.element-rest-2.is known.element-rest-3.is
+      known.element-rest-4.is known.element-rest-5.is known.element-rest-6.is known.element-rest-7.is
+      known.element-rest-8.is in
+    ( rw (known.push.ensures.value, after, append_assoc, known.byte.is, ← first) so_far,
+      rw after (bits-drop 8 rest h) )
+
+pub bits-pack-last-init : needs.bits-pack-last-init-goal
+unfolding value
+bits-pack-last-init known =
+    let (so_far, h) = known.bytes.invariant in
+    let rest = known.bytes.rest.now in
+    let len : known.len-i.result ≡ length rest = known.len-i.ensures.value in
+    let one : length rest - known.len-i.result + 1 ≡ 1 = omega len in
+    ( so_far, h, omega (known.bytes-test.is, known.len.ensures.value), omega len,
+      rw (len, drop-length rest) refl, rw one (omega) )
+
+pub bits-pack-last-preserved : needs.bits-pack-last-preserved-goal
+unfolding value
+bits-pack-last-preserved known =
+    let (so_far, h, short, within, is, below) = known.last.invariant in
+    let rest = known.bytes.rest.now in
+    let i = known.last.i in
+    let front : drop (i - 1) rest ≡ known.element-rest.value ∷ drop (i - 1 + 1) rest =
+        drop_next rest (i - 1) (rw known.i.is at known.element-rest.is) in
+    let back : i - 1 + 1 ≡ i = omega known.last-test.is in
+    let bit = bit-at rest _ _ h known.element-rest.is in
+    let k = length rest - i + 1 in
+    let wider : length rest - known.i.result + 1 ≡ suc k = omega (known.i.is, known.last-test.is, within) in
+    ( so_far, h, short, omega (known.i.is, within),
+      rw (known.last-2.is, known.i.is, front, back) (rw is (omega)),
+      rw (known.last-2.is, wider, pow-suc 2 k) (omega (below, bit)) )
+
+pub bits-pack-returns : needs.bits-pack-returns-goal
+bits-pack-returns known =
+    let (so_far, h, short, within, is, below) = known.last.invariant in
+    let rest = known.bytes.rest.now in
+    let none_left : known.last.i ≡ 0 = omega known.last-test.is in
+    rw (known.push-2.ensures.value, is, none_left, ← pack-short rest short) so_far

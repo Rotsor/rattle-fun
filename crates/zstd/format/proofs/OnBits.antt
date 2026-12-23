@@ -1,0 +1,56 @@
+-- Bytes from their bits: as in rattle/rattle/examples/zlib/format/proofs/Deflate/Blocks.antt
+-- (Copyright 2026 Anthropic PBC, Apache-2.0).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.format.specs.Parsing use After
+from Rattle.format.specs.Bits use bits, from_lsb, lsb
+from native.List use drop, drop-drop, drop-nil, get_elem?, length, length-drop, take
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Bytes : List ℕ → Type 0
+Bytes xs = (i x : ℕ) → get_elem? xs i ≡ some x → x < 256
+
+pub length-bits : (xs : List ℕ) → length (bits xs) ≡ length xs * 8
+length-bits [] = refl
+length-bits (x ∷ xs) = omega (length-bits xs)
+
+pub byte_back : (x : ℕ) → x < 256 → from_lsb (lsb 8 x) ≡ x
+unfolding from_lsb
+byte_back x small = omega
+
+pub same_bytes : (n : ℕ) (xs ys : List ℕ)
+    → Bytes xs
+    → Bytes ys
+    → bits xs ≡ drop (n * 8) (bits ys)
+    → xs ≡ drop n ys
+same_bytes zero [] [] _ _ _ = refl
+same_bytes zero [] (_ ∷ _) _ _ is = absurd cc
+same_bytes zero (_ ∷ _) [] _ _ is = absurd cc
+same_bytes zero (x ∷ xs) (y ∷ ys) p q is =
+    ap₂ ◌∷◌
+      (sym (byte_back x (p 0 x refl)) ∙ ap (λ l. from_lsb (take 8 l)) is ∙ byte_back y (q 0 y refl))
+      (same_bytes zero xs ys (λ i. p (suc i)) (λ i. q (suc i)) (ap (drop 8) is))
+same_bytes (suc n) xs [] p q is =
+    same_bytes n xs [] p q (is ∙ drop-nil _ ∙ sym (drop-nil _)) ∙ drop-nil n
+same_bytes (suc n) xs (y ∷ ys) p q is =
+    let split : suc n * 8 ≡ 8 + n * 8 = omega in
+    same_bytes n xs ys p (λ i. q (suc i))
+      (rw split at is ∙ sym (drop-drop (n * 8) 8 (bits (y ∷ ys))))
+
+pub bytes_left : (whole bytes left : List ℕ)
+    → Bytes whole
+    → Bytes bytes
+    → After 0 (bits bytes) left
+    → bits whole ≡ drop (length left % 8) left
+    → whole ≡ drop (length bytes - length left / 8) bytes
+bytes_left whole bytes left p q (k, _, most, is) aligned =
+    let count : k + length left % 8 ≡ (length bytes - length left / 8) * 8 =
+      omega (ap length is ∙ length-drop k (bits bytes), length-bits bytes) in
+    same_bytes _ whole bytes p q (
+      aligned
+      ∙ ap (drop (length left % 8)) is
+      ∙ drop-drop _ k _
+      ∙ ap (λ n. drop n (bits bytes)) count)
+

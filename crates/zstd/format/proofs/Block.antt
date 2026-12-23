@@ -1,0 +1,57 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Block {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.format.crate.needs {𝓁} as needs
+from Rattle.format.crate.proofs.Literals {𝓁} use takes-literals
+from Rattle.format.specs.Parsing use failed, gave
+from Rattle.format.crate.proofs.Sequences {𝓁} use no_longer
+from Rattle.format.specs.Block use State
+from Rattle.format.specs.Parser use and_then, pair, with, ◌sets◌
+from native.List use length
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pair-some : {A B : Type 0} {r : Option A} {b : B} {v : A} → r ≡ some v → pair r b ≡ some (v, b)
+unfolding pair
+pair-some {b = b} is = ap (λ o. pair o b) is
+
+pair-none : {A B : Type 0} {r : Option A} {b : B} → r ≡ none → pair r b ≡ none
+unfolding pair
+pair-none {b = b} is = ap (λ o. pair o b) is
+
+sets-map : {B C : Type 0} (f : B → C) (r : Option (Unit {0})) (b : B) {d : Option B}
+    → r sets b ≡ d → r sets f b ≡ with d (λ x. some (f x))
+unfolding ◌sets◌ with
+sets-map f none b h = rw (← h) refl
+sets-map f (some u) b h = rw (← h) refl
+
+mod _ where
+  unfolding ◌sets◌ and_then with
+
+  pub block-compressed-returns-in_err-literals : needs.block-compressed-returns-in_err-literals-goal
+  block-compressed-returns-in_err-literals known =
+      let fail = failed known.literals-literals.ensures.value (pair-none known.in_err-literals.is) in
+      rw (known.fields_of-state.is, fail) refl
+
+  pub block-compressed-sequences-sequences-requires :
+      needs.block-compressed-sequences-sequences-requires-goal
+  block-compressed-sequences-sequences-requires known =
+      let lit = gave known.literals-literals.ensures.value (pair-some known.in_ok-literals.is) in
+      omega (known.requires, no_longer (takes-literals known.fields_of-state.tree) lit)
+
+  pub block-compressed-returns-in_err-sequences : needs.block-compressed-returns-in_err-sequences-goal
+  block-compressed-returns-in_err-sequences known =
+      let lit = gave known.literals-literals.ensures.value (pair-some known.in_ok-literals.is) in
+      let fail = sym known.sequences-sequences.ensures.value ∙ pair-none known.in_err-sequences.is in
+      rw (known.fields_of-state.is, lit, fail) refl
+
+  pub block-compressed-returns : needs.block-compressed-returns-goal
+  block-compressed-returns known =
+      let lit = gave known.literals-literals.ensures.value (pair-some known.in_ok-literals.is) in
+      let seq = sym known.sequences-sequences.ensures.value ∙ pair-some known.in_ok-sequences.is in
+      let ran = rw (known.deref.ensures.value, known.deref-2.ensures.value) at
+        (sets-map {B = List ℕ × List ℕ} {C = State × List ℕ} (λ p. ((known.borrow-literals-2.new, known.borrow-sequences.new, p.1), p.0))
+          known.execute.result (known.args.out.new, known.borrow-execute.new) known.execute.ensures.value) in
+      rw (known.end-state, known.fields_of-state.is, lit, seq) ran

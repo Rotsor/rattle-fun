@@ -1,0 +1,88 @@
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.cli.specs.Filter use Exits, OnCourse
+from Rattle.compress.types use NOT_COVERED
+from Rattle.core.specs.Traits.Cmp use list_eq
+from Rattle.encoder.specs use stored_size
+from Rattle.format.specs.Frame use decode
+from Rattle.std.specs.System.Fs.Clauses use IsWrite
+from Rattle.std.specs.System.Io use Exchange, bytes_in
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+-- The reference decoder gives the input back from the stream, which is no longer than raw blocks.
+abbrev pub Compresses : (input stream : List ℕ) → Type 0
+Compresses input stream = (decode stream ≡ some input) × (length stream ≤ stored_size (length input))
+
+-- ---- The arguments. The first is the program's path, and only the next two count.
+
+-- `--exact`
+abbrev pub exact_word : List ℕ
+exact_word = [ 45, 45, 101, 120, 97, 99, 116 ]
+
+abbrev pub is_exact : (word : List ℕ) → Bool
+is_exact word = list_eq eqb word exact_word
+
+abbrev pub is_digit : ℕ → Bool
+is_digit byte = leb 48 byte && leb byte 57
+
+-- `-0` to `-99` name a level. Any other word leaves it as it was.
+abbrev pub level_after : (level : ℕ) (word : List ℕ) → ℕ
+level_after level (dash ∷ digit ∷ []) = cond (eqb dash 45 && is_digit digit) (digit - 48) level
+level_after level (dash ∷ ten ∷ digit ∷ []) =
+    cond (eqb dash 45 && (is_digit ten && is_digit digit)) (10 * (ten - 48) + (digit - 48)) level
+level_after level _ = level
+
+abbrev pub any_exact : List (List ℕ) → Bool
+any_exact [] = false
+any_exact (word ∷ rest) = is_exact word || any_exact rest
+
+abbrev pub last_level : (level : ℕ) → List (List ℕ) → ℕ
+last_level level [] = level
+last_level level (word ∷ rest) = last_level (level_after level word) rest
+
+abbrev pub options_in : (arguments : List (List ℕ)) → List (List ℕ)
+options_in arguments = take 2 (drop 1 arguments)
+
+abbrev pub asks_for_exact : (arguments : List (List ℕ)) → Bool
+asks_for_exact arguments = any_exact (options_in arguments)
+
+abbrev pub level_in : (arguments : List (List ℕ)) → ℕ
+level_in arguments = last_level 3 (options_in arguments)
+
+-- ---- The warning
+
+-- The levels and the sizes of input, in bytes, for which the byte-exact mode is made: up to 15, but
+-- only to 12 for up to 256 KB and to 10 for up to 16 KB, and below 3.5 GiB
+abbrev pub is_covered : (level size : ℕ) → Bool
+is_covered level size =
+    leb level (cond (leb size 16384) 10 (cond (leb size 262144) 12 15)) && ltb size 3758096384
+
+-- A write to standard error. If it says that the level isn't covered, that is so.
+abbrev pub IsWarning : (arguments : List (List ℕ)) (input : List ℕ) → Exchange → Type 0
+IsWarning arguments input call =
+    (text : List ℕ) × IsWrite 2 text call
+    × ((rest : List ℕ) → text ≡ NOT_COVERED ++ rest
+        → is_covered (level_in arguments) (length input) ≡ false)
+
+-- The calls meet the claim; or `--exact` was given, the last call is a warning, and those before it
+-- meet the claim.
+abbrev pub MayWarn : (arguments : List (List ℕ)) (Claim : List Exchange → Type 0)
+    → List Exchange → Type 0
+MayWarn arguments Claim calls =
+    Claim calls
+    ⊎ ((asks_for_exact arguments ≡ true)
+        × (before : List Exchange) × (warning : Exchange) × (before ++ [ warning ] ≡ calls)
+        × IsWarning arguments (bytes_in 0 before) warning
+        × Claim before)
+
+abbrev pub Always : (arguments : List (List ℕ)) → List Exchange → Type 0
+Always arguments = MayWarn arguments (OnCourse Compresses)
+
+abbrev pub Ends : (arguments : List (List ℕ)) (status : ℕ) → List Exchange → Type 0
+Ends arguments status = MayWarn arguments λ calls.
+    Exits (λ input stream. (status ≡ 0) × Compresses input stream) calls status

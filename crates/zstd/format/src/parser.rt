@@ -1,0 +1,18 @@
+//! A parser takes from the front of its input, and gives `None` if that is wrong or ends early.
+
+ghost { use Rattle.format.specs.Parser as twin };
+ghost { from Rattle.format.specs.Parser use ◌leaving◌ };
+ghost { from Prim.Native.Nat use log2 };
+
+pub fn require(holds: bool) -> Option<()>
+    ensures { (input : List ℕ) → result leaving input ≡ twin.require holds input }
+{
+    if holds { Some(()) } else { None }
+}
+
+/// The place of the highest set bit, ⌊log₂ x⌋, and 0 for 0
+pub fn highbit(x: usize) -> usize
+    ensures { result ≡ log2 x }
+{
+    if x == 0 { 0 } else { (63 - x.leading_zeros()) as usize }
+}

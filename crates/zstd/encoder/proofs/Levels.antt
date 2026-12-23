@@ -1,0 +1,17 @@
+-- The goals of `src/levels.rt`
+from RattleGenerated.Prelude use ThisTarget
+mod Levels {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+use Rattle.encoder.crate.needs {𝓁} as needs
+from std.Path use ◌≡◌
+
+pub levels-bits-overflow_sub-result : needs.levels-bits-overflow_sub-result-goal
+levels-bits-overflow_sub-result known =
+    let lz = known.leading_zeros.ensures.value in
+    let cases : (known.args.x ≡ 0) ⊎ (0 < known.args.x) = omega in
+    elim cases [
+      | inl z ↦ omega (lz.of_zero z)
+      | inr p ↦ omega (lz.above_one p)
+    ]

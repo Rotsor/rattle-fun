@@ -1,0 +1,76 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Fse {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.format.crate.given {𝓁} as given
+from Rattle.format.specs.Parsing use Looping
+from Rattle.format.specs.Fse use AllFit, cells, entries, lows, next_value, points, spread, start, walk, zero_flag
+from Rattle.format.specs.Parser use All
+from Rattle.format.specs.Parser use loop
+from native.List use drop, length, replicate
+from std.List use List, [], map, ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub fse-distribution : given.fse-distribution-given
+fse-distribution = record {
+  turns = λ now.
+      (1 ≤ now.remaining)
+      × (now.remaining + points now.values ≡ 2 ^ now.log)
+      × (now.log ≤ 15)
+      × Looping (next_value now.max_symbol) (now.values, now.remaining) now.bits.old
+          (loop (next_value now.max_symbol) ([], 2 ^ now.log) now.bits-initial.old);
+  turns-measure = λ now. length now.bits;
+}
+
+abbrev pub fse-zeros : given.fse-zeros-given
+fse-zeros = record {
+  flags = λ now.
+      (points now.values ≡ points now.args.values)
+      × Looping zero_flag now.values now.bits.old (loop zero_flag now.args.values now.args.bits.old);
+  flags-measure = λ now. length now.bits;
+  loop-values = λ now. now.values ≡ now.values-initial ++ replicate now.for-counter 1;
+}
+
+abbrev pub fse-lows : given.fse-lows-given
+fse-lows = record {
+  loop-symbol = λ now.
+      (points (drop now.symbol now.values.now) ≤ now.high)
+      × (now.high ≤ now.args.size)
+      × (length now.symbols ≡ now.args.size)
+      × (lows now.symbol now.high (drop now.symbol now.values.now) now.symbols
+          ≡ lows 0 now.args.size now.values.now (replicate now.args.size 0));
+}
+
+abbrev pub fse-cells : given.fse-cells-given
+fse-cells = record {
+  loop-symbol = λ now.
+      now.cells ++ cells now.symbol (drop now.symbol now.values.now) ≡ cells 0 now.values.now;
+  copies = λ now.
+      (1 ≤ now.copies-counter)
+      × (now.copies-counter - 1 ≤ now.copies-end - 1)
+      × (now.cells ≡ now.cells-initial ++ replicate (now.copies-counter - 1) now.symbol);
+}
+
+abbrev pub fse-spread : given.fse-spread-given
+fse-spread = record {
+  loop-position = λ now.
+      (now.position < now.size)
+      × (length now.symbols ≡ now.size)
+      × (now.placed ≤ length now.cells)
+      × (walk (now.size - now.for-counter) now.size now.step now.high now.position
+            (drop now.placed now.cells) now.symbols
+          ≡ walk now.size now.size now.step now.high 0 now.cells now.symbols-initial);
+}
+
+abbrev pub fse-impl-Table-new : given.fse-impl-Table-new-given
+fse-impl-Table-new = record {
+  loop-value = λ now. now.next ++ map start now.value-iterator ≡ map start now.args.values.now;
+  loop-symbol = λ now.
+      (now.entries ++ entries now.args.log now.symbol-iterator now.next
+          ≡ entries now.args.log (spread now.args.values.now (2 ^ now.args.log))
+              (map start now.args.values.now))
+      × (length now.entries + length now.symbol-iterator ≡ 2 ^ now.args.log)
+      × (length now.next ≡ length now.args.values.now)
+      × All (λ x. x < length now.args.values.now) now.symbol-iterator
+      × All (λ n. (1 ≤ n) × (n ≤ 2 ^ now.args.log + length now.entries)) now.next
+      × AllFit now.args.log now.entries;
+}

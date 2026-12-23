@@ -1,0 +1,1029 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Fse {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.format.crate.needs {𝓁} as needs
+from Rattle.format.specs.Parsing use
+    err, failed, gave, held, loop-ends, loop-fails, loop-starts, loop-turns, no, ok, read, refused, yes
+from Rattle.format.specs.Parser use All
+from Rattle.format.crate.proofs.Lists use
+    drop-suc, all-append, all-get_or, all-map, all-replicate, all-set, all-weaken, if-cases, points-each,
+    at-get_or, points-append, points-ones, replicate-snoc
+from Rattle.format.crate.proofs.Takes use takes-distribution, takes-next_value, takes-zero_flag
+from Rattle.format.crate.proofs.OnBits use bytes_left
+from Rattle.format.specs.Bits use number
+from Rattle.format.specs.Fse use AllFit, cells, entries, lows, spread, start, table, walk, Entry, update, after_value, distribution, next_value, points, value, zero_flag
+from Rattle.format.specs.Parser use
+    Parser, and_then, loop, pure, require, if◌then◌else◌, ◌<?◌, ◌==◌, ◌>>=◌, ◌leaving◌, ◌≤?◌
+from native.Bits use bit_and-two-pow-sub-one, log2_self-le, lt-log2_self, two-pow-le-two-pow
+from native.Nat use mod-eq_of_lt, mod-lt, mul-le-mul_right, pow-add, pow-succ'
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from RattleLanguage.Target use address_space
+from std.Bool use Bool, false, true
+from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
+from native.List use
+    drop, drop_of_length-le, get_or, length, length-append, length-map, length-replicate, length-set,
+    replicate, set
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from std.Option use Option, none, some
+from native.List use get_elem?
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- value
+
+record Widths (r h w s : ℕ) : Type 0 where
+  few : h < 16
+  low : 2 ^ h ≤ r + 1
+  high : r + 1 < 2 ^ w
+  double : 2 ^ w ≡ 2 * 2 ^ h
+  less : w - 1 ≡ h
+  below : 2 ^ (w - 1) ≡ 2 ^ h
+  wide : 1 * 2 ^ w % 2 ^ 64 ≡ 2 ^ w
+  half : 1 * 2 ^ (w - 1) % 2 ^ 64 ≡ 2 ^ h
+  small : s ≡ 2 ^ w - 1 - (r + 1)
+  small_below : s < 2 ^ h
+  most : 2 ^ w ≤ 65536
+
+widths : (r h w s : ℕ)
+    → r ≤ 2 ^ 15
+    → h ≡ log2 (r + 1)
+    → w ≡ h + 1
+    → s ≡ 1 * 2 ^ w % 2 ^ 64 - 1 - (r + 1)
+    → Widths r h w s
+widths r h w s fits h_is w_is s_is =
+    let at_least = rw (← h_is) at (log2_self-le (r + 1) omega) in
+    let above = rw (← h_is) at (lt-log2_self (r + 1)) in
+    let cases : (h < 16) ⊎ (16 ≤ h) = omega in
+    let few : h < 16 = elim cases [
+      | inl it ↦ it
+      | inr it ↦ absurd (omega (two-pow-le-two-pow 16 h it))
+    ] in
+    let w_suc : w ≡ suc h = omega in
+    let double : 2 ^ w ≡ 2 * 2 ^ h = rw w_suc (pow-succ' 2 h) in
+    let less : w - 1 ≡ h = omega in
+    let below : 2 ^ (w - 1) ≡ 2 ^ h = ap (λ x. 2 ^ x) less in
+    let most_h = two-pow-le-two-pow h 15 omega in
+    let wide : 1 * 2 ^ w % 2 ^ 64 ≡ 2 ^ w = mod-eq_of_lt omega ∙ omega in
+    let half : 1 * 2 ^ (w - 1) % 2 ^ 64 ≡ 2 ^ h = rw below (mod-eq_of_lt omega ∙ omega) in
+    record {
+      few = few; low = at_least; high = rw (← w_suc) at above; double = double; less = omega;
+      below = below; wide = wide; half = half; small = rw wide at s_is; small_below = omega;
+      most = omega;
+    }
+
+pub fse-value-overflow_add-width-2 : needs.fse-value-overflow_add-width-2-goal
+fse-value-overflow_add-width-2 known =
+    let it = widths _ _ _ _ known.requires known.highbit.ensures.value refl refl in
+    rw known.wide_words.address_space (omega it.few)
+
+pub fse-value-overflow_shl-small : needs.fse-value-overflow_shl-small-goal
+fse-value-overflow_shl-small known =
+    let it = widths _ _ _ _ known.requires known.highbit.ensures.value known.width.is refl in
+    grind_qf
+
+pub fse-value-overflow_sub-small : needs.fse-value-overflow_sub-small-goal
+fse-value-overflow_sub-small known =
+    let it = widths _ _ _ _ known.requires known.highbit.ensures.value known.width.is refl in
+    rw (known.wide_words.address_space, it.wide) (omega it.high)
+
+pub fse-value-overflow_sub-small-2 : needs.fse-value-overflow_sub-small-2-goal
+fse-value-overflow_sub-small-2 known =
+    let it = widths _ _ _ _ known.requires known.highbit.ensures.value known.width.is refl in
+    rw (known.wide_words.address_space, it.wide) (omega it.high)
+
+pub fse-value-number-low-requires : needs.fse-value-number-low-requires-goal
+fse-value-number-low-requires known =
+    let it = widths _ _ _ _ known.requires known.highbit.ensures.value known.width.is
+      (rw known.wide_words.address_space at known.small.is) in
+    omega (it.less, it.few)
+
+pub fse-value-overflow_shl-result : needs.fse-value-overflow_shl-result-goal
+fse-value-overflow_shl-result known =
+    let it = widths _ _ _ _ known.requires known.highbit.ensures.value known.width.is
+      (rw known.wide_words.address_space at known.small.is) in
+    grind_qf
+
+pub fse-value-overflow_sub-result-2 : needs.fse-value-overflow_sub-result-2-goal
+fse-value-overflow_sub-result-2 known =
+    let it = widths _ _ _ _ known.requires known.highbit.ensures.value known.width.is
+      (rw known.wide_words.address_space at known.small.is) in
+    rw (known.wide_words.address_space, it.half) (omega it.small_below)
+
+pub fse-value-overflow_add-result : needs.fse-value-overflow_add-result-goal
+fse-value-overflow_add-result known =
+    let it = widths _ _ _ _ known.requires known.highbit.ensures.value known.width.is
+      (rw known.wide_words.address_space at known.small.is) in
+    let low = rw it.below at (known.number-low.ensures.fits _ known.in_ok-low.is) in
+    let high = known.number-high.ensures.fits _ known.in_ok-high.is in
+    let times : known.in_ok-high.field-0 * (2 ^ known.highbit.result - known.small.result)
+        ≤ 1 * (2 ^ known.highbit.result - known.small.result) =
+      mul-le-mul_right _ omega in
+    rw (known.wide_words.address_space, it.half) (omega it.most)
+
+mod _ where
+  unfolding value ◌leaving◌
+
+  pub fse-value-returns-in_err-low-clause-twin :
+      needs.fse-value-returns-in_err-low-clause-twin-goal
+  fse-value-returns-in_err-low-clause-twin known =
+      let w_twin = rw known.highbit.ensures.value at known.width.is in
+      sym (err (rw w_twin at known.number-low.ensures.twin) known.in_err-low.is)
+
+  pub fse-value-returns-then-low-small-clause-twin :
+      needs.fse-value-returns-then-low-small-clause-twin-goal
+  fse-value-returns-then-low-small-clause-twin known =
+      let it = widths _ _ _ _ known.requires known.highbit.ensures.value known.width.is
+        (rw known.wide_words.address_space at known.small.is) in
+      let w_twin = rw known.highbit.ensures.value at known.width.is in
+      let small_twin = rw w_twin at it.small in
+      let r = known.args.remaining in
+      let c : (known.in_ok-low.field-0 <? 2 ^ (log2 (r + 1) + 1) - 1 - (r + 1)) ≡ true =
+        grind (known.if-low-small.is, small_twin) in
+      rw known.end-bits (sym (
+        ok (rw w_twin at known.number-low.ensures.twin) known.in_ok-low.is
+        ∙ ap (λ (p : Parser ℕ). p known.borrow-number.new) (yes c)))
+
+  pub fse-value-returns-in_err-high-clause-twin :
+      needs.fse-value-returns-in_err-high-clause-twin-goal
+  fse-value-returns-in_err-high-clause-twin known =
+      let it = widths _ _ _ _ known.requires known.highbit.ensures.value known.width.is
+        (rw known.wide_words.address_space at known.small.is) in
+      let w_twin = rw known.highbit.ensures.value at known.width.is in
+      let small_twin = rw w_twin at it.small in
+      let r = known.args.remaining in
+      let c : (known.in_ok-low.field-0 <? 2 ^ (log2 (r + 1) + 1) - 1 - (r + 1)) ≡ false =
+        grind (known.if-low-small.is, small_twin) in
+      sym (
+        ok (rw w_twin at known.number-low.ensures.twin) known.in_ok-low.is
+        ∙ ap (λ (p : Parser ℕ). p known.borrow-number.new) (no c)
+        ∙ err known.number-high.ensures.twin known.in_err-high.is)
+
+  pub fse-value-returns-clause-twin : needs.fse-value-returns-clause-twin-goal
+  fse-value-returns-clause-twin known =
+      let it = widths _ _ _ _ known.requires known.highbit.ensures.value known.width.is
+        (rw known.wide_words.address_space at known.small.is) in
+      let w_twin = rw known.highbit.ensures.value at known.width.is in
+      let small_twin = rw w_twin at it.small in
+      let r = known.args.remaining in
+      let h = known.highbit.result in
+      let c : (known.in_ok-low.field-0 <? 2 ^ (log2 (r + 1) + 1) - 1 - (r + 1)) ≡ false =
+        grind (known.if-low-small.is, small_twin) in
+      let p1 : 2 ^ (log2 (r + 1) + 1 - 1) ≡ 2 ^ h =
+        ap (λ x. 2 ^ x) (omega known.highbit.ensures.value) in
+      let p2 : 2 ^ (log2 (r + 1) + 1) ≡ 2 ^ known.width.result = ap (λ x. 2 ^ x) (sym w_twin) in
+      let arith : 1 * 2 ^ (known.width.result - 1) % address_space known.target - known.small.result
+          ≡ 2 ^ (log2 (r + 1) + 1 - 1) - (2 ^ (log2 (r + 1) + 1) - 1 - (r + 1)) =
+        rw (known.wide_words.address_space, it.half, p1, p2) (omega it.small) in
+      ap (λ x. some (known.in_ok-low.field-0 + known.in_ok-high.field-0 * x, known.args.bits.new))
+        arith
+      ∙ sym (
+          ok (rw w_twin at known.number-low.ensures.twin) known.in_ok-low.is
+          ∙ ap (λ (p : Parser ℕ). p known.borrow-number.new) (no c)
+          ∙ ok known.number-high.ensures.twin known.in_ok-high.is)
+
+pub fse-value-returns-then-low-small-clause-fits :
+    needs.fse-value-returns-then-low-small-clause-fits-goal
+fse-value-returns-then-low-small-clause-fits known v is =
+    let it = widths _ _ _ _ known.requires known.highbit.ensures.value known.width.is
+      (rw known.wide_words.address_space at known.small.is) in
+    let same : known.in_ok-low.field-0 ≡ v = cc in
+    omega (it.small_below, it.low, known.if-low-small.is)
+
+pub fse-value-returns-clause-fits : needs.fse-value-returns-clause-fits-goal
+fse-value-returns-clause-fits known v is =
+    let it = widths _ _ _ _ known.requires known.highbit.ensures.value known.width.is
+      (rw known.wide_words.address_space at known.small.is) in
+    let low = rw it.below at (known.number-low.ensures.fits _ known.in_ok-low.is) in
+    let high = known.number-high.ensures.fits _ known.in_ok-high.is in
+    let times : known.in_ok-high.field-0 * (2 ^ known.highbit.result - known.small.result)
+        ≤ 1 * (2 ^ known.highbit.result - known.small.result) =
+      mul-le-mul_right _ omega in
+    let same = rw (known.wide_words.address_space, it.half) at is in
+    let v_is : known.in_ok-low.field-0
+          + known.in_ok-high.field-0 * (2 ^ known.highbit.result - known.small.result)
+        ≡ v = cc in
+    omega (it.small, it.double, it.high)
+
+-- ---- zeros
+
+pub fse-zeros-loop-values-init : needs.fse-zeros-loop-values-init-goal
+unfolding replicate
+fse-zeros-loop-values-init known = sym (append-nil _)
+
+mod _ where
+  unfolding zero_flag ◌leaving◌
+
+  pub fse-zeros-flags-init : needs.fse-zeros-flags-init-goal
+  fse-zeros-flags-init known = (refl, loop-starts zero_flag _ _)
+
+  pub fse-zeros-returns-in_err-repeat-clause-twin :
+      needs.fse-zeros-returns-in_err-repeat-clause-twin-goal
+  fse-zeros-returns-in_err-repeat-clause-twin known =
+      loop-fails _ known.flags.invariant.1 {rest = known.args.bits.new}
+        (err known.number-repeat.ensures.twin known.in_err-repeat.is)
+
+  pub fse-zeros-loop-values-preserved : needs.fse-zeros-loop-values-preserved-goal
+  fse-zeros-loop-values-preserved known =
+      let c = known.loop-values.for-counter in
+      let step : (c + 1) % address_space known.target ≡ suc c =
+        rw known.wide_words.address_space (omega (known.number-repeat.ensures.fits _ known.in_ok-repeat.is)) in
+      rw (step, known.push.ensures.value, known.loop-values.invariant, append_assoc, replicate-snoc)
+        refl
+
+  ended : (c repeat : ℕ) (values before : List ℕ)
+      → c ≤ repeat
+      → repeat ≤ c
+      → values ≡ before ++ replicate c 1
+      → values ≡ before ++ replicate repeat 1
+  ended c repeat values before low high is =
+      let same : c ≡ repeat = omega in is ∙ ap (λ n. before ++ replicate n 1) same
+
+  pub fse-zeros-returns-then-repeat-lt3-clause-twin :
+      needs.fse-zeros-returns-then-repeat-lt3-clause-twin-goal
+  fse-zeros-returns-then-repeat-lt3-clause-twin known =
+      let values = ended _ _ _ _ known.loop-values.is-between known.loop-values-test.is
+        known.loop-values.invariant in
+      let c : (known.in_ok-repeat.field-0 <? 3) ≡ true = grind known.if-repeat-lt3.is in
+      rw (known.end-bits, values) (
+        loop-ends _ known.flags.invariant.1 (
+          ok known.number-repeat.ensures.twin known.in_ok-repeat.is
+          ∙ ap (λ t. some (t, known.borrow-number.new)) (yes c)))
+
+  pub fse-zeros-returns-then-repeat-lt3-clause-points :
+      needs.fse-zeros-returns-then-repeat-lt3-clause-points-goal
+  fse-zeros-returns-then-repeat-lt3-clause-points known more is =
+      let values = ended _ _ _ _ known.loop-values.is-between known.loop-values-test.is
+        known.loop-values.invariant in
+      let same : known.loop-values.values ≡ more = cc in
+      rw (← same, values, points-append, points-ones) (omega known.flags.invariant.0)
+
+  pub fse-zeros-flags-preserved : needs.fse-zeros-flags-preserved-goal
+  fse-zeros-flags-preserved known =
+      let values = ended _ _ _ _ known.loop-values.is-between known.loop-values-test.is
+        known.loop-values.invariant in
+      let c : (known.in_ok-repeat.field-0 <? 3) ≡ false = grind known.if-repeat-lt3.is in
+      let turn = loop-turns _ known.flags.invariant.1 (takes-zero_flag _) (
+        ok known.number-repeat.ensures.twin known.in_ok-repeat.is
+        ∙ ap (λ t. some (t, known.borrow-number.new)) (no c)) in
+      rw values (rw (points-append, points-ones) (omega known.flags.invariant.0), turn.0)
+
+  pub fse-zeros-flags-smaller : needs.fse-zeros-flags-smaller-goal
+  fse-zeros-flags-smaller known =
+      let c : (known.in_ok-repeat.field-0 <? 3) ≡ false = grind known.if-repeat-lt3.is in
+      (loop-turns _ known.flags.invariant.1 (takes-zero_flag _) (
+        ok known.number-repeat.ensures.twin known.in_ok-repeat.is
+        ∙ ap (λ t. some (t, known.borrow-number.new)) (no c))).1
+
+-- ---- after_value
+
+mod _ where
+  unfolding after_value ◌leaving◌ if◌then◌else◌
+
+  pub fse-after_value-returns-then-value-eq0-clause-twin :
+      needs.fse-after_value-returns-then-value-eq0-clause-twin-goal
+  fse-after_value-returns-then-value-eq0-clause-twin known =
+      rw (known.end-bits, known.if-value-eq0.is) refl
+
+  pub fse-after_value-returns-then-value-eq0-clause-points :
+      needs.fse-after_value-returns-then-value-eq0-clause-points-goal
+  fse-after_value-returns-then-value-eq0-clause-points known found is =
+      let same : found ≡ (known.args.values, known.args.remaining - 1) = cc in
+      rw (same, known.if-value-eq0.is) (omega known.requires.0)
+
+  pub fse-after_value-returns-in_err-zeros-clause-twin :
+      needs.fse-after_value-returns-in_err-zeros-clause-twin-goal
+  fse-after_value-returns-in_err-zeros-clause-twin known =
+      rw known.if-value-eq1.is (sym (err known.zeros.ensures.twin known.in_err-zeros.is))
+
+  pub fse-after_value-returns-then-value-eq1-clause-twin :
+      needs.fse-after_value-returns-then-value-eq1-clause-twin-goal
+  fse-after_value-returns-then-value-eq1-clause-twin known =
+      rw known.if-value-eq1.is (sym (ok known.zeros.ensures.twin known.in_ok-zeros.is))
+
+  pub fse-after_value-returns-then-value-eq1-clause-points :
+      needs.fse-after_value-returns-then-value-eq1-clause-points-goal
+  fse-after_value-returns-then-value-eq1-clause-points known found is =
+      let same : found ≡ (known.in_ok-zeros.field-0, known.args.remaining) = cc in
+      let kept = known.zeros.ensures.points _ known.in_ok-zeros.is in
+      rw (same, known.if-value-eq1.is) (omega kept)
+
+  pub fse-after_value-returns-clause-twin : needs.fse-after_value-returns-clause-twin-goal
+  fse-after_value-returns-clause-twin known =
+      let c0 : (known.args.value == 0) ≡ false = grind known.if-value-eq0.is in
+      let c1 : (known.args.value == 1) ≡ false = grind known.if-value-eq1.is in
+      rw (known.end-bits, c0, c1) refl
+
+  pub fse-after_value-returns-clause-points : needs.fse-after_value-returns-clause-points-goal
+  fse-after_value-returns-clause-points known found is =
+      let c0 : (known.args.value == 0) ≡ false = grind known.if-value-eq0.is in
+      let same : found ≡ (known.args.values, known.args.remaining - (known.args.value - 1)) = cc in
+      rw (same, c0) (omega known.requires)
+
+-- ---- distribution
+
+points-push : (values : List ℕ) (v : ℕ)
+    → points (values ++ [ v ]) ≡ points values + (if v == 0 then 1 else v - 1)
+points-push values v = rw (points-append values [ v ]) omega
+
+-- the twin, once the loop has started
+distribution-whole : (max_log max_symbol : ℕ) (old mid : List ℕ) (r : Option ℕ) (low : ℕ)
+    (u : Option Unit) (it : Unit)
+    → r leaving mid ≡ number 4 old
+    → r ≡ some low
+    → ((input : List ℕ) → u leaving input ≡ require (low + 5 ≤? max_log) input)
+    → u ≡ some it
+    → distribution max_log max_symbol old
+      ≡ and_then (loop (next_value max_symbol) ([], 2 ^ (low + 5)) mid)
+          (λ found. pure (found.0, low + 5))
+unfolding distribution
+distribution-whole max_log max_symbol old mid r low u it call is checks held_is =
+    ok call is ∙ ok (checks mid) held_is
+
+mod _ where
+  unfolding distribution ◌leaving◌
+
+  pub fse-distribution-returns-in_err-number-clause-twin :
+      needs.fse-distribution-returns-in_err-number-clause-twin-goal
+  fse-distribution-returns-in_err-number-clause-twin known =
+      sym (err known.number.ensures.twin known.in_err-number.is)
+
+  pub fse-distribution-returns-in_err-require-clause-twin :
+      needs.fse-distribution-returns-in_err-require-clause-twin-goal
+  fse-distribution-returns-in_err-require-clause-twin known =
+      sym (
+        ok known.number.ensures.twin known.in_ok-number.is
+        ∙ err (rw known.log.is at (known.require.ensures.value known.borrow-number.new))
+            known.in_err-require.is)
+
+pub fse-distribution-turns-init : needs.fse-distribution-turns-init-goal
+fse-distribution-turns-init known =
+    let log = known.log.result in
+    let c = held known.require.ensures.value known.in_ok-require.is in
+    let fits : log ≤ 15 = grind (c, known.requires) in
+    let most = two-pow-le-two-pow log 15 fits in
+    let least = two-pow-le-two-pow 0 log omega in
+    let remaining_is : known.remaining.result ≡ 2 ^ log =
+      known.remaining.is ∙ rw known.wide_words.address_space (mod-eq_of_lt omega ∙ omega) in
+    rw (remaining_is, known.new-values.ensures.value)
+      (omega, omega, fits, loop-starts _ _ _)
+
+mod _ where
+  unfolding next_value ◌leaving◌ and_then
+
+  pub fse-distribution-returns-in_err-require-2-clause-twin :
+      needs.fse-distribution-returns-in_err-require-2-clause-twin-goal
+  fse-distribution-returns-in_err-require-2-clause-twin known =
+      let whole = rw (← known.log.is) at (distribution-whole known.args.max_log
+        known.args.max_symbol known.args.bits.old known.borrow-number.new known.number.result
+        known.in_ok-number.field-0 known.require.result known.in_ok-require.field-0
+        known.number.ensures.twin known.in_ok-number.is
+        (rw known.log.is at known.require.ensures.value) known.in_ok-require.is) in
+      let fails = loop-fails _ known.turns.invariant.3 {rest = known.args.bits.new}
+        (err (rw known.len.ensures.value at (known.require-2.ensures.value known.turns.bits))
+          known.in_err-require-2.is) in
+      sym (whole ∙ ap (λ a. and_then a (λ found. pure (found.0, known.log.result))) (sym fails))
+
+  pub fse-distribution-returns-in_err-value-clause-twin :
+      needs.fse-distribution-returns-in_err-value-clause-twin-goal
+  fse-distribution-returns-in_err-value-clause-twin known =
+      let whole = rw (← known.log.is) at (distribution-whole known.args.max_log
+        known.args.max_symbol known.args.bits.old known.borrow-number.new known.number.result
+        known.in_ok-number.field-0 known.require.result known.in_ok-require.field-0
+        known.number.ensures.twin known.in_ok-number.is
+        (rw known.log.is at known.require.ensures.value) known.in_ok-require.is) in
+      let fails = loop-fails _ known.turns.invariant.3 {rest = known.args.bits.new} (
+        ok (rw known.len.ensures.value at (known.require-2.ensures.value known.turns.bits))
+          known.in_ok-require-2.is
+        ∙ err known.value-value.ensures.twin known.in_err-value.is) in
+      sym (whole ∙ ap (λ a. and_then a (λ found. pure (found.0, known.log.result))) (sym fails))
+
+  pub fse-distribution-returns-in_err-more-clause-twin :
+      needs.fse-distribution-returns-in_err-more-clause-twin-goal
+  fse-distribution-returns-in_err-more-clause-twin known =
+      let whole = rw (← known.log.is) at (distribution-whole known.args.max_log
+        known.args.max_symbol known.args.bits.old known.borrow-number.new known.number.result
+        known.in_ok-number.field-0 known.require.result known.in_ok-require.field-0
+        known.number.ensures.twin known.in_ok-number.is
+        (rw known.log.is at known.require.ensures.value) known.in_ok-require.is) in
+      let fails = loop-fails _ known.turns.invariant.3 {rest = known.args.bits.new} (
+        ok (rw known.len.ensures.value at (known.require-2.ensures.value known.turns.bits))
+          known.in_ok-require-2.is
+        ∙ ok known.value-value.ensures.twin known.in_ok-value.is
+        ∙ err (rw known.push.ensures.value at known.after_value-more.ensures.twin)
+            known.in_err-more.is) in
+      sym (whole ∙ ap (λ a. and_then a (λ found. pure (found.0, known.log.result))) (sym fails))
+
+  pub fse-distribution-returns-then-left-eq0-clause-twin :
+      needs.fse-distribution-returns-then-left-eq0-clause-twin-goal
+  fse-distribution-returns-then-left-eq0-clause-twin known =
+      let whole = rw (← known.log.is) at (distribution-whole known.args.max_log
+        known.args.max_symbol known.args.bits.old known.borrow-number.new known.number.result
+        known.in_ok-number.field-0 known.require.result known.in_ok-require.field-0
+        known.number.ensures.twin known.in_ok-number.is
+        (rw known.log.is at known.require.ensures.value) known.in_ok-require.is) in
+      let c : (known.in_ok-more.field-0.1 == 0) ≡ true = grind known.if-left-eq0.is in
+      let ends = loop-ends _ known.turns.invariant.3 (
+        ok (rw known.len.ensures.value at (known.require-2.ensures.value known.turns.bits))
+          known.in_ok-require-2.is
+        ∙ ok known.value-value.ensures.twin known.in_ok-value.is
+        ∙ ok (rw known.push.ensures.value at known.after_value-more.ensures.twin)
+            known.in_ok-more.is
+        ∙ ap (λ t. some (t, known.borrow-after_value.new)) (yes c)) in
+      rw known.end-bits (
+        sym (whole ∙ ap (λ a. and_then a (λ found. pure (found.0, known.log.result))) (sym ends)))
+
+  pub fse-distribution-turns-smaller : needs.fse-distribution-turns-smaller-goal
+  fse-distribution-turns-smaller known =
+      let c : (known.in_ok-more.field-0.1 == 0) ≡ false = grind known.if-left-eq0.is in
+      (loop-turns _ known.turns.invariant.3 (takes-next_value _ _ known.turns.invariant.0) (
+        ok (rw known.len.ensures.value at (known.require-2.ensures.value known.turns.bits))
+          known.in_ok-require-2.is
+        ∙ ok known.value-value.ensures.twin known.in_ok-value.is
+        ∙ ok (rw known.push.ensures.value at known.after_value-more.ensures.twin)
+            known.in_ok-more.is
+        ∙ ap (λ t. some (t, known.borrow-after_value.new)) (no c))).1
+
+  pub fse-distribution-turns-preserved : needs.fse-distribution-turns-preserved-goal
+  fse-distribution-turns-preserved known =
+      let c : (known.in_ok-more.field-0.1 == 0) ≡ false = grind known.if-left-eq0.is in
+      let turn = loop-turns _ known.turns.invariant.3 (takes-next_value _ _ known.turns.invariant.0) (
+        ok (rw known.len.ensures.value at (known.require-2.ensures.value known.turns.bits))
+          known.in_ok-require-2.is
+        ∙ ok known.value-value.ensures.twin known.in_ok-value.is
+        ∙ ok (rw known.push.ensures.value at known.after_value-more.ensures.twin)
+            known.in_ok-more.is
+        ∙ ap (λ t. some (t, known.borrow-after_value.new)) (no c)) in
+      let counted = known.after_value-more.ensures.points _ known.in_ok-more.is in
+      let pushed = points-push known.turns.values known.in_ok-value.field-0 in
+      (omega known.if-left-eq0.is,
+        omega (counted, rw (← known.push.ensures.value) at pushed, known.turns.invariant.1),
+        known.turns.invariant.2, turn.0)
+
+-- ---- description
+
+mod _ where
+  unfolding ◌leaving◌
+
+  pub fse-description-returns-in_err-found-clause-twin :
+      needs.fse-description-returns-in_err-found-clause-twin-goal
+  fse-description-returns-in_err-found-clause-twin known =
+      sym (err (rw known.bits-bits.ensures.value at known.distribution-found.ensures.twin)
+        known.in_err-found.is)
+
+  pub fse-description-returns-clause-twin : needs.fse-description-returns-clause-twin-goal
+  fse-description-returns-clause-twin known =
+      let call = rw known.bits-bits.ensures.value at known.distribution-found.ensures.twin in
+      let after = (takes-distribution _ _).after _ _ (gave call known.in_ok-found.is) in
+      let whole = known.whole_bytes-input in
+      rw (known.end-input,
+          bytes_left _ _ _ whole.range-items known.ranges.input-items after whole.ensures.value)
+        (sym (ok call known.in_ok-found.is))
+
+-- ---- reading a table
+
+pub allfit-at : (log : ℕ) (es : List Entry) (i : ℕ)
+    → AllFit log es
+    → i < length es
+    → ((get_or es i (0, 0, 0)).1 ≤ log)
+      × ((get_or es i (0, 0, 0)).2 + 2 ^ (get_or es i (0, 0, 0)).1 ≤ 2 ^ log)
+allfit-at log [] i fits h = absurd omega
+allfit-at log (e ∷ es) zero fits h = (fits.0, fits.1)
+allfit-at log (e ∷ es) (suc i) fits h = allfit-at log es i fits.2 omega
+
+pub fse-impl-Table-symbol-returns : needs.fse-impl-Table-symbol-returns-goal
+fse-impl-Table-symbol-returns known =
+    rw (known.fields_of-self.is, ← known.deref.ensures.value,
+        at-get_or _ _ _ known.element-value.is, known.fields_of-value.is)
+      refl
+
+pub fse-impl-Table-baseline-returns : needs.fse-impl-Table-baseline-returns-goal
+fse-impl-Table-baseline-returns known =
+    rw (known.fields_of-self.is, ← known.deref.ensures.value,
+        at-get_or _ _ _ known.element-value.is, known.fields_of-value.is)
+      refl
+
+pub fse-impl-Table-bits-returns : needs.fse-impl-Table-bits-returns-goal
+fse-impl-Table-bits-returns known =
+    rw (known.fields_of-self.is, ← known.deref.ensures.value,
+        at-get_or _ _ _ known.element-value.is, known.fields_of-value.is)
+      refl
+
+mod _ where
+  unfolding update ◌leaving◌
+
+  pub fse-impl-Table-update-number-requires : needs.fse-impl-Table-update-number-requires-goal
+  fse-impl-Table-update-number-requires known =
+      let inv = known.invariant_of-self.fits in
+      let at = rw (← known.deref-entry.ensures.value, at-get_or _ _ _ known.element-value.is,
+          known.fields_of-entry.is)
+        at (allfit-at _ _ known.args.state inv.2 (omega (rw known.fields_of-self.is at known.requires, inv.1))) in
+      omega (at.0, inv.0)
+
+  pub fse-impl-Table-update-returns-in_err-number-clause-twin :
+      needs.fse-impl-Table-update-returns-in_err-number-clause-twin-goal
+  fse-impl-Table-update-returns-in_err-number-clause-twin known =
+      rw (known.fields_of-self.is, ← known.deref-entry.ensures.value,
+          at-get_or _ _ _ known.element-value.is, known.fields_of-entry.is)
+        (sym (err known.number.ensures.twin known.in_err-number.is))
+
+  pub fse-impl-Table-update-overflow_add-result :
+      needs.fse-impl-Table-update-overflow_add-result-goal
+  fse-impl-Table-update-overflow_add-result known =
+      let inv = known.invariant_of-self.fits in
+      let at = rw (← known.deref-entry.ensures.value, at-get_or _ _ _ known.element-value.is,
+          known.fields_of-entry.is)
+        at (allfit-at _ _ known.args.state inv.2 (omega (rw known.fields_of-self.is at known.requires, inv.1))) in
+      let extra = known.number.ensures.fits _ known.in_ok-number.is in
+      let most = two-pow-le-two-pow known.fields_of-self.log 20 inv.0 in
+      rw known.wide_words.address_space (omega (at.1, extra))
+
+  pub fse-impl-Table-update-returns-clause-twin :
+      needs.fse-impl-Table-update-returns-clause-twin-goal
+  fse-impl-Table-update-returns-clause-twin known =
+      rw (known.fields_of-self.is, ← known.deref-entry.ensures.value,
+          at-get_or _ _ _ known.element-value.is, known.fields_of-entry.is)
+        (sym (ok known.number.ensures.twin known.in_ok-number.is))
+
+  pub fse-impl-Table-update-returns-clause-fits :
+      needs.fse-impl-Table-update-returns-clause-fits-goal
+  fse-impl-Table-update-returns-clause-fits known next is =
+      let inv = known.invariant_of-self.fits in
+      let at = rw (← known.deref-entry.ensures.value, at-get_or _ _ _ known.element-value.is,
+          known.fields_of-entry.is)
+        at (allfit-at _ _ known.args.state inv.2 (omega (rw known.fields_of-self.is at known.requires, inv.1))) in
+      let extra = known.number.ensures.fits _ known.in_ok-number.is in
+      let same : known.fields_of-entry.baseline + known.in_ok-number.field-0 ≡ next = cc in
+      rw known.fields_of-self.is (omega (at.1, extra))
+
+-- ---- spreading the symbols
+
+-- a zero still to come takes a cell
+zero-ahead : (values : List ℕ) (i high : ℕ)
+    → get_elem? values i ≡ some 0
+    → points (drop i values) ≤ high
+    → 1 + points (drop (i + 1) values) ≤ high
+unfolding points if◌then◌else◌
+zero-ahead values i high is fits = rw (drop_next values i is) at fits
+
+pub fse-lows-overflow_sub-high : needs.fse-lows-overflow_sub-high-goal
+fse-lows-overflow_sub-high known =
+    let at = rw known.if-values-eq0.is at known.element-values.is in
+    omega (zero-ahead known.args.values.now known.loop-symbol.symbol known.loop-symbol.high at
+      known.loop-symbol.invariant.0)
+
+pub fse-lows-in_bounds-value : needs.fse-lows-in_bounds-value-goal
+fse-lows-in_bounds-value known =
+    let inv = known.loop-symbol.invariant in
+    let at = rw known.if-values-eq0.is at known.element-values.is in
+    let fits = zero-ahead known.args.values.now known.loop-symbol.symbol known.loop-symbol.high at inv.0 in
+    let len : length known.deref_mut.result.old ≡ known.args.size =
+      rw known.deref_mut.ensures.before inv.2 in
+    omega (known.high.is, len, inv.1, fits)
+
+pub fse-lows-returns : needs.fse-lows-returns-goal
+unfolding lows
+fse-lows-returns known =
+    let inv = known.loop-symbol.invariant in
+    let gone = drop_of_length-le known.args.values.now {i = known.loop-symbol.symbol}
+      (omega (known.len.ensures.value, known.loop-symbol-test.is)) in
+    rw gone at inv.3
+
+pub fse-cells-returns : needs.fse-cells-returns-goal
+unfolding cells
+fse-cells-returns known =
+    let inv = known.loop-symbol.invariant in
+    let gone = drop_of_length-le known.args.values.now {i = known.loop-symbol.symbol}
+      (omega (known.len.ensures.value, known.loop-symbol-test.is)) in
+    rw (gone, append-nil) at inv
+
+pub fse-spread-returns : needs.fse-spread-returns-goal
+unfolding spread walk
+fse-spread-returns known =
+    let inv = known.loop-position.invariant in
+    let done : known.size.result - known.loop-position.for-counter ≡ 0 =
+      omega known.loop-position-test.is in
+    let most = two-pow-le-two-pow known.args.log 20 known.requires.1 in
+    let size : known.size.result ≡ 2 ^ known.args.log =
+      known.size.is ∙ rw known.wide_words.address_space omega in
+    let step : known.step.result ≡ 2 ^ known.args.log / 2 + 2 ^ known.args.log / 8 + 3 =
+      rw (← size) (known.step.is ∙ omega) in
+    rw (done, known.cells-cells.ensures.value, known.lows-high.ensures.value, step, size) at inv.3
+
+-- one symbol further, in the specs
+step-zero : (values : List ℕ) (s : ℕ)
+    → get_elem? values s ≡ some 0
+    → (points (drop s values) ≡ 1 + points (drop (suc s) values))
+      × ((h : ℕ) (syms : List ℕ) → lows s h (drop s values) syms
+          ≡ lows (suc s) (h - 1) (drop (suc s) values) (set syms (h - 1) s))
+unfolding points lows if◌then◌else◌
+step-zero values s is = rw (drop-suc values s is) (refl, λ h syms. refl)
+
+step-other : (values : List ℕ) (s : ℕ) {v : ℕ}
+    → get_elem? values s ≡ some v
+    → (v == 0) ≡ false
+    → (points (drop s values) ≡ (v - 1) + points (drop (suc s) values))
+      × ((h : ℕ) (syms : List ℕ) → lows s h (drop s values) syms
+          ≡ lows (suc s) h (drop (suc s) values) syms)
+unfolding points lows if◌then◌else◌
+step-other values s is c = rw (drop-suc values s is, c) (refl, λ h syms. refl)
+
+cells-step : (values : List ℕ) (s : ℕ) {v : ℕ}
+    → get_elem? values s ≡ some v
+    → cells s (drop s values) ≡ replicate (v - 1) s ++ cells (suc s) (drop (suc s) values)
+unfolding cells
+cells-step values s is = rw (drop-suc values s is) refl
+
+length-if : (c : Bool) (a b : ℕ × List ℕ) (n : ℕ)
+    → length a.1 ≡ n → length b.1 ≡ n → length (if c then a else b).1 ≡ n
+unfolding if◌then◌else◌
+length-if true a b n p q = p
+length-if false a b n p q = q
+
+length-lows : (s h : ℕ) (vs syms : List ℕ) → length (lows s h vs syms).1 ≡ length syms
+unfolding lows
+length-lows s h [] syms = refl
+length-lows s h (v ∷ vs) syms =
+    length-if (v == 0) _ _ _
+      (length-lows (suc s) (h - 1) vs (set syms (h - 1) s) ∙ length-set syms (h - 1) s)
+      (length-lows (suc s) h vs syms)
+
+walk-skip : (t size step high p : ℕ) (cs syms : List ℕ)
+    → high ≤ p
+    → walk (suc t) size step high p cs syms ≡ walk t size step high ((p + step) % size) cs syms
+unfolding walk if◌then◌else◌
+walk-skip t size step high p [] syms h = refl
+walk-skip t size step high p (c ∷ cs) syms h =
+    let f : (p <? high) ≡ false = grind in
+    rw f refl
+
+walk-empty : (t size step high p : ℕ) (syms : List ℕ)
+    → walk (suc t) size step high p [] syms ≡ walk t size step high ((p + step) % size) [] syms
+unfolding walk
+walk-empty t size step high p syms = refl
+
+walk-place : (t size step high p c : ℕ) (cs syms : List ℕ)
+    → p < high
+    → walk (suc t) size step high p (c ∷ cs) syms
+      ≡ walk t size step high ((p + step) % size) cs (set syms p c)
+unfolding walk if◌then◌else◌
+walk-place t size step high p c cs syms h =
+    let f : (p <? high) ≡ true = grind in
+    rw f refl
+
+pub fse-lows-loop-symbol-preserved : needs.fse-lows-loop-symbol-preserved-goal
+fse-lows-loop-symbol-preserved known =
+    let inv = known.loop-symbol.invariant in
+    let s = known.loop-symbol.symbol in
+    let small = rw known.wide_words.address_space at known.len.range in
+    let next : (s + 1) % address_space known.target ≡ suc s =
+      rw known.wide_words.address_space (omega (small, known.loop-symbol-test.is)) in
+    rw next (elim known.if-values-eq0.branch [
+      | inl way ↦
+          let zero = step-zero known.args.values.now s
+            (rw way.if-values-eq0.is at known.element-values.is) in
+          let written : known.if-values-eq0.symbols
+              ≡ set known.loop-symbol.symbols (known.loop-symbol.high - 1) s =
+            way.symbols-is ∙ sym way.deref_mut.ensures.after ∙ way.end-value
+            ∙ rw (way.deref_mut.ensures.before, way.high.is) refl in
+          rw (way.high-is, way.high.is, written)
+            (omega (inv.0, zero.0), omega inv.1,
+              length-set known.loop-symbol.symbols (known.loop-symbol.high - 1) s ∙ inv.2,
+              sym (zero.1 known.loop-symbol.high known.loop-symbol.symbols) ∙ inv.3)
+      | inr way ↦
+          let c : (known.element-values.value == 0) ≡ false = grind way.if-values-eq0.is in
+          let other = step-other known.args.values.now s known.element-values.is c in
+          rw (way.high-is, way.symbols-is)
+            (omega (inv.0, other.0), inv.1, inv.2,
+              sym (other.1 known.loop-symbol.high known.loop-symbol.symbols) ∙ inv.3)
+    ])
+
+pub fse-cells-copies-init : needs.fse-cells-copies-init-goal
+unfolding replicate
+fse-cells-copies-init known = (omega, omega, sym (append-nil _))
+
+pub fse-cells-copies-preserved : needs.fse-cells-copies-preserved-goal
+fse-cells-copies-preserved known =
+    let inv = known.copies.invariant in
+    let c = known.copies.copies-counter in
+    let small = rw known.wide_words.address_space at known.ranges-values.copies-end in
+    let next : (c + 1) % address_space known.target ≡ suc c =
+      rw known.wide_words.address_space (omega (small, known.copies-test.is)) in
+    let one : suc c - 1 ≡ suc (c - 1) = omega inv.0 in
+    rw (next, known.push.ensures.value, inv.2, append_assoc, replicate-snoc, one)
+      (omega, omega known.copies-test.is, refl)
+
+pub fse-cells-loop-symbol-preserved : needs.fse-cells-loop-symbol-preserved-goal
+fse-cells-loop-symbol-preserved known =
+    let inv = known.loop-symbol.invariant in
+    let copies = known.copies.invariant in
+    let s = known.loop-symbol.symbol in
+    let small = rw known.wide_words.address_space at known.len.range in
+    let next : (s + 1) % address_space known.target ≡ suc s =
+      rw known.wide_words.address_space (omega (small, known.loop-symbol-test.is)) in
+    let same : known.copies.copies-counter - 1 ≡ known.element-values.value - 1 =
+      omega (copies.1, known.copies-test.is) in
+    rw (next, copies.2, same, append_assoc,
+        ← cells-step known.args.values.now s known.element-values.is)
+      inv
+
+pub fse-spread-loop-position-init : needs.fse-spread-loop-position-init-goal
+fse-spread-loop-position-init known =
+    let size : known.size.result ≡ 2 ^ known.args.log =
+      known.size.is ∙ rw known.wide_words.address_space
+        (omega (two-pow-le-two-pow known.args.log 20 known.requires.1)) in
+    let least = two-pow-le-two-pow 0 known.args.log omega in
+    let whole : known.size.result - 0 ≡ known.size.result = omega in
+    rw (whole, known.lows-high.ensures.value)
+      (omega (size, least),
+        length-lows 0 known.size.result known.args.values.now (replicate known.size.result 0)
+        ∙ length-replicate known.size.result 0,
+        omega, refl)
+
+pub fse-spread-loop-position-preserved : needs.fse-spread-loop-position-preserved-goal
+fse-spread-loop-position-preserved known =
+    let inv = known.loop-position.invariant in
+    let i = known.loop-position.for-counter in
+    let p = known.loop-position.position in
+    let most = two-pow-le-two-pow known.args.log 20 known.requires.1 in
+    let least = two-pow-le-two-pow 0 known.args.log omega in
+    let size : known.size.result ≡ 2 ^ known.args.log =
+      known.size.is ∙ rw known.wide_words.address_space (omega most) in
+    let next : (i + 1) % address_space known.target ≡ suc i =
+      rw known.wide_words.address_space (omega (known.loop-position-test.is, size, most)) in
+    let left : known.size.result - i ≡ suc (known.size.result - suc i) =
+      omega known.loop-position-test.is in
+    let moved : known.position.result ≡ (p + known.step.result) % known.size.result =
+      known.position.is ∙ rw size (bit_and-two-pow-sub-one known.args.log _) in
+    let inside : (p + known.step.result) % known.size.result < known.size.result =
+      mod-lt _ (omega (size, least)) in
+    let was = rw left at inv.3 in
+    rw (next, moved) (elim known.after-if-position-high.branch [
+      | inl way ↦
+          let at = rw way.deref-deref_mut.ensures.value at way.element-value.is in
+          let c = way.element-value.value in
+          let written : known.after-if-position-high.symbols ≡ set known.loop-position.symbols p c =
+            way.symbols-is ∙ sym way.deref_mut.ensures.after ∙ way.end-value
+            ∙ rw way.deref_mut.ensures.before refl in
+          rw (written, way.placed-is, way.placed.is)
+            (inside, length-set known.loop-position.symbols p c ∙ inv.1,
+              omega (way.if-placed-len.is, way.len.ensures.value),
+              sym (walk-place _ _ _ _ _ _ _ _ way.if-position-high.is)
+              ∙ rw (drop_next _ _ at) at was)
+      | inr way ↦ rw (way.symbols-is, way.placed-is) (inside, inv.1, inv.2,
+          elim way.not-then-position-high.branch [
+            | inl w ↦ sym (walk-skip _ _ _ _ _ _ _ w.if-position-high.is) ∙ was
+            | inr w ↦
+                let gone = drop_of_length-le known.cells-cells.result {i = known.loop-position.placed}
+                  (omega (w.if-placed-len.is, w.len.ensures.value)) in
+                rw gone (sym (walk-empty _ _ _ _ _ _) ∙ rw gone at was)
+          ])
+    ])
+
+-- ---- the table
+
+-- the spread is as long as the table, and holds the symbols
+lows-below : (L s h : ℕ) (vs syms : List ℕ)
+    → s + length vs ≤ L → All (λ x. x < L) syms → All (λ x. x < L) (lows s h vs syms).1
+unfolding lows
+lows-below L s h [] syms fits all = all
+lows-below L s h (v ∷ vs) syms fits all =
+    if-cases (λ (r : ℕ × List ℕ). All (λ x. x < L) r.1) (v == 0) _ _
+      (λ c. lows-below L (suc s) (h - 1) vs (set syms (h - 1) s) (omega fits)
+        (all-set _ syms (h - 1) s all (omega fits)))
+      (λ c. lows-below L (suc s) h vs syms (omega fits) all)
+
+cells-below : (L s : ℕ) (vs : List ℕ) → s + length vs ≤ L → All (λ x. x < L) (cells s vs)
+unfolding cells
+cells-below L s [] fits = tt
+cells-below L s (v ∷ vs) fits =
+    all-append _ (replicate (v - 1) s) _ (all-replicate _ (v - 1) s (omega fits))
+      (cells-below L (suc s) vs (omega fits))
+
+walk-below : (L t size step high p : ℕ) (cs syms : List ℕ)
+    → All (λ x. x < L) cs → All (λ x. x < L) syms
+    → All (λ x. x < L) (walk t size step high p cs syms)
+unfolding walk
+walk-below L zero size step high p cs syms a b = b
+walk-below L (suc t) size step high p [] syms a b =
+    walk-below L t size step high ((p + step) % size) [] syms a b
+walk-below L (suc t) size step high p (c ∷ cs) syms a b =
+    if-cases (λ r. All (λ x. x < L) r) (p <? high) _ _
+      (λ _. walk-below L t size step high ((p + step) % size) cs (set syms p c) a.1
+        (all-set _ syms p c b a.0))
+      (λ _. walk-below L t size step high ((p + step) % size) (c ∷ cs) syms a b)
+
+length-walk : (t size step high p : ℕ) (cs syms : List ℕ)
+    → length (walk t size step high p cs syms) ≡ length syms
+unfolding walk
+length-walk zero size step high p cs syms = refl
+length-walk (suc t) size step high p [] syms =
+    length-walk t size step high ((p + step) % size) [] syms
+length-walk (suc t) size step high p (c ∷ cs) syms =
+    if-cases (λ r. length r ≡ length syms) (p <? high) _ _
+      (λ _. length-walk t size step high ((p + step) % size) cs (set syms p c)
+        ∙ length-set syms p c)
+      (λ _. length-walk t size step high ((p + step) % size) (c ∷ cs) syms)
+
+pub spread-below : (values : List ℕ) (size : ℕ)
+    → 1 ≤ length values → All (λ x. x < length values) (spread values size)
+unfolding spread
+spread-below values size one =
+    let low = lows 0 size values (replicate size 0) in
+    walk-below (length values) size size (size / 2 + size / 8 + 3) low.0 0 (cells 0 values) low.1
+      (cells-below (length values) 0 values omega)
+      (lows-below (length values) 0 size values (replicate size 0) omega
+        (all-replicate _ size 0 one))
+
+length-spread : (values : List ℕ) (size : ℕ) → length (spread values size) ≡ size
+unfolding spread
+length-spread values size =
+    let low = lows 0 size values (replicate size 0) in
+    length-walk size size (size / 2 + size / 8 + 3) low.0 0 (cells 0 values) low.1
+    ∙ length-lows 0 size values (replicate size 0) ∙ length-replicate size 0
+
+start-small : (v : ℕ) → v ≤ 1 → start v ≡ 1
+unfolding if◌then◌else◌
+start-small v h = let c : (v ≤? 1) ≡ true = grind in rw c refl
+
+start-big : (v : ℕ) → 1 < v → start v ≡ v - 1
+unfolding if◌then◌else◌
+start-big v h = let c : (v ≤? 1) ≡ false = grind in rw c refl
+
+start-bounds : (v top : ℕ) → v - 1 ≤ top → 1 ≤ top → (1 ≤ start v) × (start v ≤ top)
+start-bounds v top a b =
+    let cases : (v ≤ 1) ⊎ (1 < v) = omega in
+    elim cases [
+      | inl h ↦ rw (start-small v h) (omega, b)
+      | inr h ↦ rw (start-big v h) (omega, a)
+    ]
+
+-- an entry whose number n is in [1, 2^(log+1)) reads b bits to a state in [n 2^b, (n + 1) 2^b)
+entry-fits : (log n : ℕ) → 1 ≤ n → n < 2 * 2 ^ log
+    → (log2 n ≤ log) × (2 ^ log ≤ n * 2 ^ (log - log2 n))
+      × (n * 2 ^ (log - log2 n) - 2 ^ log + 2 ^ (log - log2 n) ≤ 2 ^ log)
+      × (n * 2 ^ (log - log2 n) < 2 * 2 ^ log)
+entry-fits log n one below =
+    let h = log2 n in
+    let lo = log2_self-le n one in
+    let hi = rw (pow-succ' 2 h) at (lt-log2_self n) in
+    let cases : (h ≤ log) ⊎ (log + 1 ≤ h) = omega in
+    let fits : h ≤ log = elim cases [
+      | inl it ↦ it
+      | inr it ↦
+          let up = two-pow-le-two-pow (log + 1) h it in
+          let twice : 2 ^ (log + 1) ≡ 2 * 2 ^ log = pow-add 2 log 1 ∙ omega in
+          absurd (omega (up, twice, lo, below))
+    ] in
+    let b = log - h in
+    let sum : log ≡ h + b = omega fits in
+    let whole : 2 ^ log ≡ 2 ^ h * 2 ^ b = ap (λ k. 2 ^ k) sum ∙ pow-add 2 h b in
+    let lower = mul-le-mul_right (2 ^ b) lo in
+    let room : n + 1 ≤ 2 * 2 ^ h = omega hi in
+    let upper = mul-le-mul_right (2 ^ b) room in
+    let one_b = two-pow-le-two-pow 0 b omega in
+    (fits, omega (whole, lower), omega (whole, lower, upper), omega (whole, upper, one_b))
+
+allfit-snoc : (log : ℕ) (es : List Entry) (e : Entry)
+    → AllFit log es → e.1 ≤ log → e.2 + 2 ^ e.1 ≤ 2 ^ log → AllFit log (es ++ [ e ])
+allfit-snoc log [] e all a b = (a, b, tt)
+allfit-snoc log (x ∷ es) e all a b = (all.0, all.1, allfit-snoc log es e all.2 a b)
+
+entries-step : (log s n : ℕ) (after next : List ℕ)
+    → get_or next s 0 ≡ n
+    → entries log (s ∷ after) next
+      ≡ (s, log - log2 n, n * 2 ^ (log - log2 n) - 2 ^ log) ∷ entries log after (set next s (n + 1))
+unfolding entries
+entries-step log s n after next is = rw is refl
+
+pub fse-impl-Table-new-loop-value-preserved : needs.fse-impl-Table-new-loop-value-preserved-goal
+fse-impl-Table-new-loop-value-preserved known =
+    let rest = rw known.in-Some.is at known.next.ensures.value.lower in
+    let v = known.in-Some.field-0.now in
+    let value : known.if-value-le1.value ≡ start v = elim known.if-value-le1.branch [
+      | inl way ↦ way.value-is ∙ sym (start-small v way.if-value-le1.is)
+      | inr way ↦ way.value-is ∙ sym (start-big v way.if-value-le1.is)
+    ] in
+    rw (known.push.ensures.value, value, append_assoc) (rw rest at known.loop-value.invariant)
+
+pub fse-impl-Table-new-loop-symbol-init : needs.fse-impl-Table-new-loop-symbol-init-goal
+fse-impl-Table-new-loop-symbol-init known =
+    let empty = (rw known.in-None.is at known.next.ensures.value.lower).0 in
+    let next : known.loop-value.next ≡ map start known.args.values.now =
+      sym (append-nil _) ∙ rw empty at known.loop-value.invariant in
+    let log = known.args.log in
+    let most = two-pow-le-two-pow 0 log omega in
+    let each = all-map _ _ start known.args.values.now
+      (λ v h. let it = start-bounds v (2 ^ log) (omega (h, known.requires.1)) most in
+        (it.0, omega it.1))
+      (points-each known.args.values.now) in
+    rw (known.new-entries.ensures.value, known.into_iter-2.ensures.value,
+        known.spread-symbols.ensures.value, next)
+      (refl, omega (length-spread known.args.values.now (2 ^ log)),
+        length-map known.args.values.now start,
+        spread-below known.args.values.now (2 ^ log) known.requires.0, each, tt)
+
+-- what the next number of a state's symbol is, and that it fits
+mod _ where
+  pub fse-impl-Table-new-overflow_add-deref_mut :
+      needs.fse-impl-Table-new-overflow_add-deref_mut-goal
+  fse-impl-Table-new-overflow_add-deref_mut known =
+      let rest = rw known.in-Some-next.is at known.next-2.ensures.value.lower in
+      let inv = rw rest at known.loop-symbol.invariant in
+      let s = known.in-Some-next.field-0.now in
+      let next = known.loop-symbol.next in
+      let a = rw known.deref_mut.ensures.before at known.element-value-2.is in
+      let bound = rw (at-get_or next s 0 a) at
+        (all-get_or _ next s inv.4 (omega (inv.3.0, inv.2))) in
+      let most = two-pow-le-two-pow known.args.log 20 known.requires.2 in
+      rw known.wide_words.address_space (omega (bound.1, inv.1, most))
+
+  pub fse-impl-Table-new-overflow_sub-bits : needs.fse-impl-Table-new-overflow_sub-bits-goal
+  fse-impl-Table-new-overflow_sub-bits known =
+      let rest = rw known.in-Some-next.is at known.next-2.ensures.value.lower in
+      let inv = rw rest at known.loop-symbol.invariant in
+      let s = known.in-Some-next.field-0.now in
+      let next = known.loop-symbol.next in
+      let a = rw known.deref-number.ensures.value at known.element-value.is in
+      let bound = rw (at-get_or next s 0 a) at
+        (all-get_or _ next s inv.4 (omega (inv.3.0, inv.2))) in
+      let fits = entry-fits known.args.log known.element-value.value bound.0 (omega (bound.1, inv.1)) in
+      rw known.highbit.ensures.value fits.0
+
+  pub fse-impl-Table-new-overflow_sub-number : needs.fse-impl-Table-new-overflow_sub-number-goal
+  fse-impl-Table-new-overflow_sub-number known =
+      let rest = rw known.in-Some-next.is at known.next-2.ensures.value.lower in
+      let inv = rw rest at known.loop-symbol.invariant in
+      let s = known.in-Some-next.field-0.now in
+      let log = known.args.log in
+      let n = known.element-value.value in
+      let next = known.loop-symbol.next in
+      let a = rw known.deref-number.ensures.value at known.element-value.is in
+      let bound = rw (at-get_or next s 0 a) at
+        (all-get_or _ next s inv.4 (omega (inv.3.0, inv.2))) in
+      let fits = entry-fits log n bound.0 (omega (bound.1, inv.1)) in
+      let most = two-pow-le-two-pow log 20 known.requires.2 in
+      let bits : known.bits.result ≡ log - log2 n = known.bits.is ∙ rw known.highbit.ensures.value refl in
+      let shifted : n * 2 ^ known.bits.result % address_space known.target ≡ n * 2 ^ (log - log2 n) =
+        rw (bits, known.wide_words.address_space) (mod-eq_of_lt (omega (fits.3, most))) in
+      let size : known.size.result ≡ 2 ^ log =
+        known.size.is ∙ rw known.wide_words.address_space (omega most) in
+      rw (shifted, size) fits.1
+
+  pub fse-impl-Table-new-loop-symbol-preserved :
+      needs.fse-impl-Table-new-loop-symbol-preserved-goal
+  fse-impl-Table-new-loop-symbol-preserved known =
+      let rest = rw known.in-Some-next.is at known.next-2.ensures.value.lower in
+      let inv = rw rest at known.loop-symbol.invariant in
+      let s = known.in-Some-next.field-0.now in
+      let log = known.args.log in
+      let n = known.element-value.value in
+      let next = known.loop-symbol.next in
+      let es = known.loop-symbol.entries in
+      let a = rw known.deref-number.ensures.value at known.element-value.is in
+      let a2 = rw known.deref_mut.ensures.before at known.element-value-2.is in
+      let number : get_or next s 0 ≡ n = at-get_or next s 0 a in
+      let same : known.element-value-2.value ≡ n = sym (at-get_or next s 0 a2) ∙ number in
+      let written : known.borrow-deref_mut.new ≡ set next s (n + 1) =
+        sym known.deref_mut.ensures.after ∙ known.end-value
+        ∙ rw (known.deref_mut.ensures.before, same) refl in
+      let bound = rw number at (all-get_or _ next s inv.4 (omega (inv.3.0, inv.2))) in
+      let fits = entry-fits log n bound.0 (omega (bound.1, inv.1)) in
+      let most = two-pow-le-two-pow log 20 known.requires.2 in
+      let b = log - log2 n in
+      let bits : known.bits.result ≡ b = known.bits.is ∙ rw known.highbit.ensures.value refl in
+      let shifted : n * 2 ^ known.bits.result % address_space known.target ≡ n * 2 ^ b =
+        rw (bits, known.wide_words.address_space) (mod-eq_of_lt (omega (fits.3, most))) in
+      let size : known.size.result ≡ 2 ^ log =
+        known.size.is ∙ rw known.wide_words.address_space (omega most) in
+      let e : Entry = (s, b, n * 2 ^ b - 2 ^ log) in
+      let pushed : known.borrow-push-2.new ≡ es ++ [ e ] =
+        rw (shifted, size, bits) at known.push-2.ensures.value in
+      let longer : length (es ++ [ e ]) ≡ length es + 1 = length-append es [ e ] in
+      rw (pushed, written)
+        (rw append_assoc (rw (entries-step log s n known.borrow-next-2.new next number) at inv.0),
+          omega (longer, inv.1),
+          length-set next s (n + 1) ∙ inv.2,
+          inv.3.1,
+          all-set _ next s (n + 1)
+            (all-weaken _ _ next (λ x h. (h.0, omega (h.1, longer))) inv.4)
+            (omega, omega (bound.1, longer)),
+          allfit-snoc log es e inv.5 (omega fits.0) fits.2)
+
+pub fse-impl-Table-new-returns : needs.fse-impl-Table-new-returns-goal
+unfolding table entries
+fse-impl-Table-new-returns known =
+    let empty = (rw known.in-None-next.is at known.next-2.ensures.value.lower).0 in
+    let inv = rw (empty, append-nil) at known.loop-symbol.invariant.0 in
+    ap (λ es. (known.args.log, es)) inv
+
+pub fse-distribution-returns-then-left-eq0-clause-valid :
+    needs.fse-distribution-returns-then-left-eq0-clause-valid-goal
+fse-distribution-returns-then-left-eq0-clause-valid known found is =
+    let same : found ≡ (known.in_ok-more.field-0.0, known.log.result) = cc in
+    let counted = known.after_value-more.ensures.points _ known.in_ok-more.is in
+    let pushed = points-push known.turns.values known.in_ok-value.field-0 in
+    let c = held known.require.ensures.value known.in_ok-require.is in
+    let fits : known.log.result ≤ known.args.max_log = grind c in
+    rw same
+      (omega (counted, rw (← known.push.ensures.value) at pushed, known.turns.invariant.1,
+        known.if-left-eq0.is),
+       fits)

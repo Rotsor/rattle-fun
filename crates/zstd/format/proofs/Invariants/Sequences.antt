@@ -1,0 +1,46 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Sequences {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.format.crate.given {𝓁} as given
+from Rattle.format.specs.Sequences use Probabilities, copy_back, decoding, runs, values
+from native.List use length
+from std.List use [], ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub sequences-values : given.sequences-values-given
+sequences-values = record {
+  loop-probability = λ now.
+      (now.values ++ values now.probability-iterator ≡ values now.args.probabilities.now)
+      × Probabilities now.probability-iterator;
+}
+
+abbrev pub sequences-copy_back : given.sequences-copy_back-given
+sequences-copy_back = record {
+  copies = λ now.
+      (copy_back (now.args.count - now.copies-counter) now.args.offset now.out.old
+        ≡ copy_back now.args.count now.args.offset now.args.out.old)
+      × (now.args.offset ≤ length now.out.old);
+}
+
+abbrev pub sequences-decode : given.sequences-decode-given
+sequences-decode = record {
+  sequences = λ now.
+      (now.literals_length_state < 2 ^ now.literals_lengths.now.0)
+      × (now.offset_state < 2 ^ now.offsets.now.0)
+      × (now.match_length_state < 2 ^ now.match_lengths.now.0)
+      × (decoding now.literals_lengths.now now.offsets.now now.match_lengths.now (now.args.count - now.i)
+            (now.literals_length_state, now.offset_state, now.match_length_state) now.sequences now.bits
+          ≡ decoding now.literals_lengths.now now.offsets.now now.match_lengths.now now.args.count
+            (now.literals_length_state-initial, now.offset_state-initial, now.match_length_state-initial)
+            [] now.bits-initial);
+}
+
+abbrev pub sequences-execute : given.sequences-execute-given
+sequences-execute = record {
+  loop-sequence = λ now.
+      (runs now.args.room (length now.args.out.old) now.sequence-iterator
+          (now.literals.now, now.recent.old, now.out.old)
+        ≡ runs now.args.room (length now.args.out.old) now.args.sequences.now
+          (now.args.literals.now, now.args.recent.old, now.args.out.old))
+      × (length now.args.out.old ≤ length now.out.old);
+}

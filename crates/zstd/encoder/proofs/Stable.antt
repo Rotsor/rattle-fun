@@ -1,0 +1,159 @@
+-- What comes after a parse: a parser that reads a value from d reads it from d ++ s too, and leaves
+-- s after what it left. The literals' tree (`Literals.antt`) and the FSE descriptions of the
+-- sequences section (`description-append`, for `custom_section` in `src/sequences.rt`) are read so.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.format.specs.Bits use bits, lsb, number, on_bits
+from Rattle.format.specs.Fse use after_value, description, distribution, next_value, value, zero_flag, zeros
+from Rattle.format.specs.Parser use
+    Parser, Turn, again, at_most, done, fail, loop, and_then, lift, next, pure, require, times, with,
+    if◌then◌else◌, ◌>>=◌
+from Rattle.format.specs.Parsing use then_gave
+from native.List use drop, drop-append_of_le, length, length-append
+from std.Bool use Bool, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Stable : {A : Type 0} → Parser A → Type 0
+Stable {A} p = (d s : List ℕ) (found : A × List ℕ) → p d ≡ some found → p (d ++ s) ≡ some (found.0, found.1 ++ s)
+
+-- what the parse gave, then s after what it left
+abbrev pub later : {A : Type 0} → List ℕ → Option (A × List ℕ) → Option (A × List ℕ)
+later s o = and_then o (λ y q. some (y, q ++ s))
+
+pub stable-next : Stable next
+unfolding next and_then
+stable-next [] s found e = absurd cc
+stable-next (a ∷ t) s found e = ap (later s) e
+
+pub stable-pure : {A : Type 0} (x : A) → Stable (pure x)
+unfolding and_then
+stable-pure x d s found e = ap (later s) e
+
+pub stable-fail : {A : Type 0} → Stable (fail {A = A})
+stable-fail d s found e = absurd (cc e)
+
+pub stable-lift : {A : Type 0} (o : Option A) → Stable (lift o)
+unfolding with and_then
+stable-lift none d s found e = absurd cc
+stable-lift (some y) d s found e = ap (later s) e
+
+pub stable-if : {A : Type 0} (b : Bool) {p q : Parser A} → Stable p → Stable q → Stable (if b then p else q)
+unfolding if◌then◌else◌
+stable-if true sp sq = sp
+stable-if false sp sq = sq
+
+pub stable-bind : {A B : Type 0} {p : Parser A} {K : A → Parser B} → Stable p → ((x : A) → Stable (K x))
+    → Stable (p >>= K)
+unfolding and_then
+stable-bind {p = p} {K = K} sp sk d s found e =
+    let (y, q, one, two) = then_gave (p d) K found e in
+    rw (sp d s (y, q) one, sk y q s found two) refl
+
+pub stable-require : (b : Bool) → Stable (require b)
+stable-require b = stable-if b (stable-pure _) stable-fail
+
+pub stable-times : {A : Type 0} (n : ℕ) {p : Parser A} → Stable p → Stable (times n p)
+unfolding times
+stable-times zero sp = stable-pure _
+stable-times (suc n) sp = stable-bind sp λ x. stable-bind (stable-times n sp) λ xs. stable-pure _
+
+pub stable-number : (k : ℕ) → Stable (number k)
+unfolding number
+stable-number k = stable-bind (stable-times k stable-next) λ digits. stable-pure _
+
+-- ---- loops
+
+mod _ {S : Type 0} (step : S → Parser (Turn S)) where
+  pub stable-at_most : ((s : S) → Stable (step s)) → (turns : ℕ) (t : Turn S) → Stable (at_most step turns t)
+  unfolding at_most
+  stable-at_most st turns (done s) = stable-pure s
+  stable-at_most st zero (again s) = stable-fail
+  stable-at_most st (suc turns) (again s) = stable-bind (st s) λ t. stable-at_most st turns t
+
+  -- A turn more changes nothing.
+  pub at_most-more : (turns : ℕ) (t : Turn S) (input : List ℕ) (found : S × List ℕ)
+      → at_most step turns t input ≡ some found → at_most step (suc turns) t input ≡ some found
+  unfolding at_most and_then
+  at_most-more turns (done s) input found e = e
+  at_most-more zero (again s) input found e = absurd (cc e)
+  at_most-more (suc turns) (again s) input found e =
+      let (t, rest, one, two) = then_gave (step s input) (at_most step turns) found e in
+      rw one (at_most-more turns t rest found two)
+
+  pub at_most-add : (j turns : ℕ) (t : Turn S) (input : List ℕ) (found : S × List ℕ)
+      → at_most step turns t input ≡ some found → at_most step (turns + j) t input ≡ some found
+  at_most-add zero turns t input found e =
+      let same : turns + 0 ≡ turns = omega in
+      rw same e
+  at_most-add (suc j) turns t input found e =
+      let same : turns + suc j ≡ suc (turns + j) = omega in
+      rw same (at_most-more (turns + j) t input found (at_most-add j turns t input found e))
+
+  pub stable-loop : ((s : S) → Stable (step s)) → (s : S) → Stable (loop step s)
+  stable-loop st s d rest found e =
+      let longer = stable-at_most st (suc (length d)) (again s) d rest found e in
+      let more = at_most-add (length rest) (suc (length d)) (again s) (d ++ rest) (found.0, found.1 ++ rest) longer in
+      let turns : suc (length d) + length rest ≡ suc (length (d ++ rest)) = omega (length-append d rest) in
+      rw turns at more
+
+-- ---- the FSE table description (RFC 8878, 4.1.1)
+
+-- the bits of bytes, as the decoder reads them
+bits-of-append : (p q : List ℕ) → bits (p ++ q) ≡ bits p ++ bits q
+bits-of-append [] q = refl
+bits-of-append (x ∷ p) q =
+    ap (λ (l : List ℕ). lsb 8 x ++ l) (bits-of-append p q) ∙ sym (append_assoc (lsb 8 x) (bits p) (bits q))
+
+length-bits : (p : List ℕ) → length (bits p) ≡ length p * 8
+length-bits [] = refl
+length-bits (x ∷ p) = rw (length-append (lsb 8 x) (bits p), length-bits p) omega
+
+pub stable-value : (remaining : ℕ) → Stable (value remaining)
+unfolding value
+stable-value remaining =
+    stable-bind (stable-number _) λ low.
+      stable-if _ (stable-pure low) (stable-bind (stable-number 1) λ high. stable-pure _)
+
+pub stable-zero_flag : (values : List ℕ) → Stable (zero_flag values)
+unfolding zero_flag
+stable-zero_flag values = stable-bind (stable-number 2) λ repeat. stable-pure _
+
+pub stable-after_value : (values : List ℕ) (remaining v : ℕ) → Stable (after_value values remaining v)
+unfolding after_value
+stable-after_value values remaining v =
+    stable-if _ (stable-pure _)
+      (stable-if _ (stable-bind (stable-loop zero_flag stable-zero_flag values) λ vs. stable-pure _) (stable-pure _))
+
+pub stable-next_value : (max_symbol : ℕ) (now : List ℕ × ℕ) → Stable (next_value max_symbol now)
+unfolding next_value
+stable-next_value max_symbol now =
+    stable-bind (stable-require _) λ _.
+      stable-bind (stable-value now.1) λ v.
+        stable-bind (stable-after_value (now.0 ++ [ v ]) now.1 v) λ after. stable-pure _
+
+pub stable-distribution : (max_log max_symbol : ℕ) → Stable (distribution max_log max_symbol)
+unfolding distribution
+stable-distribution max_log max_symbol =
+    stable-bind (stable-number 4) λ low.
+      stable-bind (stable-require _) λ _.
+        stable-bind (stable-loop (next_value max_symbol) (stable-next_value max_symbol) _) λ found. stable-pure _
+
+-- A parser of bits, on the bytes
+pub stable-on_bits : {A : Type 0} {p : Parser A} → Stable p → Stable (on_bits p)
+unfolding and_then
+stable-on_bits {p = p} sp d s found e =
+    let (y, q, one, two) = then_gave (p (bits d)) (λ x bits_left. some (x, drop (length d - length bits_left / 8) d)) found e in
+    let more : p (bits (d ++ s)) ≡ some (y, q ++ bits s) = rw (bits-of-append d s) (sp (bits d) (bits s) (y, q) one) in
+    let k = length d - length q / 8 in
+    let at : length (d ++ s) - length (q ++ bits s) / 8 ≡ k =
+        omega (length-append d s, length-append q (bits s), length-bits s) in
+    let dropped : drop k (d ++ s) ≡ drop k d ++ s = drop-append_of_le k d s (omega) in
+    rw (more, at, dropped) (ap (later s) two)
+
+-- A description is read the same whatever follows it.
+pub description-append : (max_log max_symbol : ℕ) (d s : List ℕ) (found : (List ℕ × ℕ) × List ℕ)
+    → description max_log max_symbol d ≡ some found
+    → description max_log max_symbol (d ++ s) ≡ some (found.0, found.1 ++ s)
+description-append max_log max_symbol = stable-on_bits (stable-distribution max_log max_symbol)

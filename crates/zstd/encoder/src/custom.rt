@@ -1,0 +1,234 @@
+//! FSE_Compressed_Mode (3.1.1.3.2.1): tables made for a block's own codes. Nothing is proved of
+//! how they are made: `sequences::custom_section` reads them as the decoder does.
+
+use format::{description, Table};
+
+use crate::bits::put_bits;
+use crate::codes::high_bit;
+use core::slice::chunk_at_mut;
+
+/// The three table descriptions that follow Symbol_Compression_Modes in a section of
+/// FSE_Compressed_Mode for all three codes, from the counts of the `n` sequences' codes: at c,
+/// 64 + c and 128 + c, those of literals lengths, offsets and match lengths
+pub fn descriptions(counts: &[usize; 192], n: usize) -> Option<Vec<u8>> {
+    if n == 0 {
+        return None;
+    }
+    let mut out = describe(&counts[..36], n, 9);
+    out.extend_from_slice(&describe(&counts[64..96], n, 8));
+    out.extend_from_slice(&describe(&counts[128..181], n, 9));
+    Some(out)
+}
+
+/// A backward bitstream (4.1, 4.2.2), written forward: the bits held go in from the lowest up,
+/// and `flush` moves the whole bytes among them to `bytes`, at `pos`, by storing 8 bytes at once.
+/// At most 64 bits can be held, so a flush must come before more than 56 bits are put.
+#[derive(Drop)]
+pub struct Writer {
+    bytes: Vec<u8>,
+    pos: usize,
+    held: u64,
+    count: usize,
+}
+
+impl Writer {
+    /// A stream after the bytes, which will likely need `room` more
+    pub fn after(mut bytes: Vec<u8>, room: usize) -> Writer {
+        let pos = bytes.len();
+        bytes.resize(pos.saturating_add(room).saturating_add(8), 0);
+        Writer { bytes, pos, held: 0, count: 0 }
+    }
+
+    /// Adds the `width` low bits of the value above the bits held
+    #[inline(always)]
+    pub fn put(&mut self, value: usize, width: usize) {
+        let low = value as u64 & (1u64 << (width % 64)).wrapping_sub(1);
+        self.held = self.held | low << (self.count % 64);
+        self.count = self.count.wrapping_add(width);
+    }
+
+    /// The same, for a value known to be below 2^width
+    #[inline(always)]
+    pub fn put_exact(&mut self, value: usize, width: usize) {
+        self.held = self.held | (value as u64) << (self.count % 64);
+        self.count = self.count.wrapping_add(width);
+    }
+
+    /// Moves the whole bytes held to `bytes`
+    #[inline(always)]
+    pub fn flush(&mut self) {
+        let len = self.bytes.len();
+        if len < 8 || self.pos > len - 8 {
+            self.bytes.resize(len.saturating_mul(2).saturating_add(16), 0);
+        }
+        let len = self.bytes.len();
+        if len >= 8 && self.pos <= len - 8 {
+            *chunk_at_mut::<u8, 8>(&mut self.bytes, self.pos) = self.held.to_le_bytes();
+        }
+        let whole = self.count / 8;
+        self.pos = self.pos.wrapping_add(whole);
+        self.held = self.held >> (whole.wrapping_mul(8) % 64);
+        self.count = self.count % 8;
+    }
+
+    /// Ends the stream: "the compressor writes a single 1 bit and then fills the rest of the byte
+    /// with zero bits"
+    pub fn close(mut self) -> Vec<u8> {
+        self.put(1, 1);
+        self.end()
+    }
+
+    /// The bytes, the last filled with zero bits
+    pub fn end(mut self) -> Vec<u8> {
+        self.flush();
+        let end = if self.count > 0 { self.pos.wrapping_add(1) } else { self.pos };
+        let mut bytes = self.bytes;
+        bytes.truncate(end);
+        bytes
+    }
+}
+
+/// The table that the decoder makes of a description
+pub fn table(bytes: &[u8], max_log: usize, max_symbol: usize) -> Option<Table> {
+    if max_log > 15 {
+        return None;
+    }
+    let mut input = bytes;
+    let (values, log) = description(&mut input, max_log, max_symbol)?;
+    if values.is_empty() {
+        return None;
+    }
+    Some(Table::new(&values, log))
+}
+
+/// Accuracy_Log for `n` codes, of which the last that occurs is `last`: at most `max`, as in
+/// libzstd's FSE_optimalTableLog
+fn accuracy(n: usize, last: usize, max: usize) -> usize {
+    let mut log = max;
+    let from_size = high_bit(n.saturating_sub(1)).saturating_sub(2);
+    if from_size < log {
+        log = from_size;
+    }
+    let least = (high_bit(n) + 1).min(high_bit(last) + 2);
+    if least > log {
+        log = least;
+    }
+    if log < 5 {
+        5
+    } else if log > max {
+        max
+    } else {
+        log
+    }
+}
+
+/// The description (4.1.1) of the counts, in 2^log points, at most `max`: each code that occurs
+/// gets at least 1 point, and the most frequent what is left over.
+pub fn describe(counts: &[usize], total: usize, max: usize) -> Vec<u8> {
+    let mut last = 0;
+    'last: for s in 0..counts.len() {
+        if counts[s] > 0 {
+            last = s;
+        }
+    }
+    let log = accuracy(total, last, max);
+    if log > 15 || total == 0 {
+        return Vec::new();
+    }
+    let size: usize = 1 << log;
+    // the points of each code, and the most frequent code
+    let mut points = Vec::new();
+    let mut sum = 0usize;
+    let mut largest = 0;
+    let mut most = 0;
+    'points: for s in 0..last.wrapping_add(1) {
+        let c = if s < counts.len() { counts[s] } else { 0 };
+        let p = if c == 0 {
+            0
+        } else {
+            (c.wrapping_mul(size).wrapping_add(total / 2) / total).max(1)
+        };
+        points.push(p);
+        sum = sum.wrapping_add(p);
+        if c > most {
+            most = c;
+            largest = s;
+        }
+    }
+    if largest < points.len() {
+        if sum < size {
+            points[largest] = points[largest].wrapping_add(size - sum);
+        } else if sum - size < points[largest] {
+            points[largest] = points[largest] - (sum - size);
+        } else {
+            return Vec::new();
+        }
+    }
+    let mut bits = Vec::new();
+    put_bits(&mut bits, log.saturating_sub(5), 4);
+    let mut remaining = size;
+    // how many of the codes after a 0 are 0 too, and so written in its repeat flags
+    let mut skip = 0;
+    'codes: for s in 0..points.len() {
+        if skip > 0 {
+            skip -= 1;
+        } else if remaining > 0 {
+            let p = points[s];
+            put_value(&mut bits, p.wrapping_add(1), remaining);
+            if p == 0 {
+                let mut zeros = 0usize;
+                let mut run = true;
+                'zeros: for j in s + 1..points.len() {
+                    if run && points[j] == 0 {
+                        zeros = zeros.wrapping_add(1);
+                    } else {
+                        run = false;
+                    }
+                }
+                // 2-bit flags, each but the last a 3
+                let mut left = zeros;
+                'flags: for _ in 0..zeros / 3 + 1 {
+                    put_bits(&mut bits, left.min(3), 2);
+                    left = left.saturating_sub(3);
+                }
+                skip = zeros;
+            } else {
+                remaining = remaining.saturating_sub(p);
+            }
+        }
+    }
+    bytes(&bits)
+}
+
+/// A value up to remaining + 1, as the decoder reads it (Table 20): in as many bits as that takes,
+/// but 1 fewer for the small ones
+fn put_value(bits: &mut Vec<u8>, value: usize, remaining: usize) {
+    let width = high_bit(remaining.wrapping_add(1)) + 1;
+    let half = 1usize.wrapping_shl((width - 1) as u32);
+    let small = half.wrapping_mul(2).wrapping_sub(1).wrapping_sub(remaining.wrapping_add(1));
+    if value < small {
+        put_bits(bits, value, width - 1);
+    } else if value < half {
+        put_bits(bits, value, width - 1);
+        put_bits(bits, 0, 1);
+    } else {
+        put_bits(bits, value.wrapping_sub(half).wrapping_add(small), width - 1);
+        put_bits(bits, 1, 1);
+    }
+}
+
+/// The bits as bytes, the first the lowest bit of the first byte, the last byte filled with zeros
+fn bytes(bits: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    'bytes: for i in 0..(bits.len() + 7) / 8 {
+        let mut byte: usize = 0;
+        'bits: for j in 0..8 {
+            let at = 8 * i + j;
+            if at < bits.len() && bits[at] != 0 {
+                byte = byte | 1 << j;
+            }
+        }
+        out.push((byte % 256) as u8);
+    }
+    out
+}

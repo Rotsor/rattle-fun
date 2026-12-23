@@ -1,0 +1,165 @@
+-- RFC 8878, 3.1.1.3.2: the Sequences_Section of a compressed block, and 3.1.1.4 and 3.1.1.5:
+-- Sequence Execution.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Integer use positive_part
+from Rattle.format.specs.Back use number as back_number, stream as bits_of
+from Rattle.format.specs.Bytes use bytes, number
+from Rattle.format.specs.Fse use Entry, Table, description, entry, first, rle, table, update
+from Rattle.format.specs.Parser use
+    Parser, and_then, next, pure, require, with, if◌then◌else◌, ◌<?◌, ◌==◌, ◌>>=◌, ◌>>◌, ◌≤?◌
+from Rattle.format.specs.Tables use
+    literals_length_baselines, literals_length_bits, literals_length_default,
+    literals_length_default_log, match_length_baselines, match_length_bits, match_length_default,
+    match_length_default_log, offset_default, offset_default_log
+from native.List use get_or, length
+from std.Bool use Bool, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- ---- The section (3.1.1.3.2.1)
+
+-- Number_of_Sequences
+abbrev pub count : Parser ℕ
+count = next >>= λ byte0.
+    if byte0 <? 128 then pure byte0
+    else if byte0 <? 255 then (next >>= λ byte1. pure ((byte0 - 128) * 2 ^ 8 + byte1))
+    else (number 2 >>= λ n. pure (n + 32512))
+
+-- the literals length, offset and match length tables, of the last block that had them
+abbrev pub Tables : Type 0
+Tables = Option Table × Option Table × Option Table
+
+-- the values of a default distribution: each probability plus 1
+abbrev pub values : List ℤ → List ℕ
+values probabilities = map (λ p. positive_part (p +ℤ pos 1)) probabilities
+
+-- Each state's symbol is at most `max`.
+abbrev pub Symbols : ℕ → List Entry → Type 0
+Symbols max [] = Unit {0}
+Symbols max (e ∷ es) = (e.0 ≤ max) × Symbols max es
+
+abbrev pub Below : ℕ → Option Table → Type 0
+Below max none = Unit {0}
+Below max (some t) = Symbols max t.1
+
+-- each probability at least -1, and small
+abbrev pub Probabilities : List ℤ → Type 0
+Probabilities [] = Unit {0}
+Probabilities (p ∷ ps) = (pos 0 ≤ℤ p +ℤ pos 1) × (p +ℤ pos 1 ≤ℤ pos 256) × Probabilities ps
+
+abbrev pub present : Option Table → Bool
+present none = false
+present (some _) = true
+
+-- 3.1.1.3.2.1.1: Compression_Mode: Predefined_Mode, RLE_Mode, FSE_Compressed_Mode or Repeat_Mode
+abbrev pub choose : (mode max_log max_symbol : ℕ) (default : List ℤ) (default_log : ℕ)
+    → Option Table → Parser (Option Table)
+choose mode max_log max_symbol default default_log previous =
+    if mode == 0 then pure (some (table (values default) default_log))
+    else if mode == 1 then (next >>= λ symbol. require (symbol ≤? max_symbol) >> pure (some (rle symbol)))
+    else if mode == 2 then (description max_log max_symbol >>= λ found. pure (some (table found.0 found.1)))
+    else (require (present previous) >> pure previous)
+
+-- Literals_Length_Value, Offset_Value and Match_Length_Value
+abbrev pub Sequence : Type 0
+Sequence = ℕ × ℕ × ℕ
+
+-- 3.1.1.3.2.1.2: the codes are the states' symbols, and their extra bits come in the order
+-- offset, match length, literals length.
+abbrev pub sequence : (ll of ml : Table) → ℕ × ℕ × ℕ → Parser Sequence
+sequence ll of ml states =
+    let lc = (entry ll states.0).0 in
+    let oc = (entry of states.1).0 in
+    let mc = (entry ml states.2).0 in
+    back_number oc >>= λ ob.
+    back_number (get_or match_length_bits mc 0) >>= λ mb.
+    back_number (get_or literals_length_bits lc 0) >>= λ lb.
+    pure (get_or literals_length_baselines lc 0 + lb, 2 ^ oc + ob, get_or match_length_baselines mc 0 + mb)
+
+-- The sequences after those of `acc`, `left` more, the first from `states`. After each but the
+-- last, the states update in the order literals length, match length, offset.
+unfoldable pub decoding : (ll of ml : Table) (left : ℕ) (states : ℕ × ℕ × ℕ) (acc : List Sequence)
+    → Parser (List Sequence)
+decoding ll of ml zero states acc = pure acc
+decoding ll of ml (suc n) states acc =
+    sequence ll of ml states >>= λ s.
+    if n == 0 then pure (acc ++ [ s ])
+    else (update ll states.0 >>= λ l. update ml states.2 >>= λ m. update of states.1 >>= λ o.
+          decoding ll of ml n (l, o, m) (acc ++ [ s ]))
+
+-- The states start in the order literals length, offset, match length. "At the end, the
+-- bitstream shall be entirely consumed."
+abbrev pub decode : ℕ → Tables → List ℕ → Option (List Sequence)
+decode count tables bytes =
+    with tables.0 λ ll. with tables.1 λ of. with tables.2 λ ml.
+    with (bits_of bytes) λ bits.
+    and_then
+      ((first ll >>= λ l. first of >>= λ o. first ml >>= λ m. decoding ll of ml count (l, o, m) []) bits)
+      λ found rest. if length rest == 0 then some found else none
+
+-- The sequences, and the tables that a later block may repeat. The modes byte holds those of
+-- literals lengths, offsets and match lengths, from the highest bits, and then 2 reserved bits.
+abbrev pub sequences : Tables → List ℕ → Option (List Sequence × Tables)
+sequences tables input =
+    and_then (count input) λ n rest.
+    if n == 0 then (if length rest == 0 then some ([], tables) else none)
+    else and_then
+      ((next >>= λ modes. require (modes % 4 == 0) >>
+        choose (modes / 2 ^ 6) 9 35 literals_length_default literals_length_default_log tables.0 >>= λ ll.
+        choose (modes / 2 ^ 4 % 4) 8 31 offset_default offset_default_log tables.1 >>= λ of.
+        choose (modes / 2 ^ 2 % 4) 9 52 match_length_default match_length_default_log tables.2 >>= λ ml.
+        pure (ll, of, ml)) rest)
+      λ new bytes. with (decode n new bytes) λ found. some (found, new)
+
+-- ---- Repeat Offsets (3.1.1.5)
+
+-- The offset of an Offset_Value, and the three most recent offsets after it, the most recent
+-- first. 1 to 3 are Repeated_Offset1 to 3, but when the literals length is 0, Repeated_Offset2,
+-- Repeated_Offset3 and Repeated_Offset1 - 1. The offset moves to the front, and those that were
+-- in front of it move back one.
+abbrev pub offset : (offset_value literals_length : ℕ) → List ℕ → Option (ℕ × List ℕ)
+offset offset_value literals_length recent =
+    if 3 <? offset_value
+    then some (offset_value - 3, [ offset_value - 3, get_or recent 0 0, get_or recent 1 0 ])
+    else (
+      let index = if literals_length == 0 then offset_value else offset_value - 1 in
+      let found = if index == 3 then get_or recent 0 0 - 1 else get_or recent index 0 in
+      if found == 0 then none
+      else some (found,
+        if index == 1 then [ found, get_or recent 0 0, get_or recent 2 0 ]
+        else if 1 <? index then [ found, get_or recent 0 0, get_or recent 1 0 ]
+        else recent))
+
+-- ---- Sequence Execution (3.1.1.4)
+
+-- `length` bytes, each from `offset` back, so that a match may reach into itself
+unfoldable pub copy_back : (length offset : ℕ) → List ℕ → List ℕ
+copy_back zero offset out = out
+copy_back (suc n) offset out = copy_back n offset (out ++ [ get_or out (length out - offset) 0 ])
+
+-- A sequence: its literals, then its match, from the literals left, the recent offsets and the
+-- bytes so far. The block's bytes, from `start`, are at most `room`.
+abbrev pub run : (room start : ℕ) → Sequence → List ℕ × List ℕ × List ℕ → Option (List ℕ × List ℕ × List ℕ)
+run room start s now =
+    and_then (bytes s.0 now.0) λ literals rest.
+    let out = now.2 ++ literals in
+    with (offset s.1 s.0 now.1) λ found.
+    if found.0 ≤? length out
+    then (if length out - start + s.2 ≤? room then some (rest, found.1, copy_back s.2 found.0 out) else none)
+    else none
+
+unfoldable pub runs : (room start : ℕ) → List Sequence → List ℕ × List ℕ × List ℕ
+    → Option (List ℕ × List ℕ × List ℕ)
+runs room start [] now = some now
+runs room start (s ∷ ss) now = with (run room start s now) λ next. runs room start ss next
+
+-- the frame's bytes after the block's, and the recent offsets; the last literals follow the last
+-- sequence
+abbrev pub execute : (literals : List ℕ) (sequences : List Sequence) (recent : List ℕ) (room : ℕ)
+    → List ℕ → Option (List ℕ × List ℕ)
+execute literals sequences recent room out =
+    with (runs room (length out) sequences (literals, recent, out)) λ now.
+    let all = now.2 ++ now.0 in
+    if length all - length out ≤? room then some (all, now.1) else none

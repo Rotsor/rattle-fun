@@ -1,0 +1,26 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Frame {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+use Rattle.format.crate.given {𝓁} as given
+from Rattle.format.specs.Parsing use Looping
+from Rattle.format.specs.Block use first_state
+from Rattle.format.specs.Frame use block, frames
+from Rattle.format.specs.Parser use loop
+from native.List use length, replicate
+from std.List use List, [], ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub frame-decode : given.frame-decode-given
+frame-decode = record {
+  frames = λ now. Looping frames now.out now.input.now (loop frames [] now.args.stream.now);
+  frames-measure = λ now. length now.input;
+}
+
+abbrev pub frame-frame : given.frame-frame-given
+frame-frame = record {
+  blocks = λ now.
+      Looping (block now.room) (now.state, now.out) now.input.old.now
+        (loop (block now.room) (first_state, []) now.input-initial.old.now);
+  blocks-measure = λ now. length now.input;
+  copies = λ now. now.out ≡ now.out-initial ++ replicate now.copies-counter now.byte;
+}

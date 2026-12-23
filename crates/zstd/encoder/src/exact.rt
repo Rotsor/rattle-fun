@@ -1,0 +1,221 @@
+//! The byte-exact mode: the frame that libzstd 1.4.8's one-shot `ZSTD_compress(dst, cap, src, n,
+//! level)` writes, for a `cap` of at least `ZSTD_compressBound(n)`. Ported from
+//! `lib/compress/zstd_compress.c` (`ZSTD_writeFrameHeader`, `ZSTD_compress_frameChunk`,
+//! `ZSTD_compressBlock_internal` and `ZSTD_entropyCompressSequences`). That file is Copyright (c)
+//! 2016-2020, Yann Collet, Facebook, Inc., all rights reserved, under the BSD license of libzstd's
+//! `LICENSE`.
+//!
+//! The searches are those of `fast.rt` and `lazy.rt`, with libzstd's own Offset_Values, and the
+//! sections are written by `exact_huf.rt` and `exact_fse.rt`. Nothing is proved of `frame`: `exact`
+//! decodes what it gives with the reference decoder, and compares that with the data. That the bytes
+//! are libzstd's isn't proved; `tests/against_libzstd.py` and `tests/exact.py` test it.
+
+use format::decode;
+
+use crate::exact_fse::{no_tables, Section};
+use crate::exact_fse as fse;
+use crate::exact_huf as huf;
+use crate::levels::{exact_matcher, is_ported, search, Matcher, LAZY};
+use crate::{BLOCK, MAGIC_NUMBER};
+
+ghost { use Rattle.format.specs.Frame as twin };
+
+/// Why there is no exact frame
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Inexact {
+    /// libzstd uses a search that isn't ported (btopt, btultra or btultra2) at this level for an input
+    /// of this size, or the input is of 3.5 GiB or more
+    NotPorted,
+    /// The frame that was made failed its check, which would be a bug: it doesn't decode to the data,
+    /// or is too long
+    Failed,
+}
+
+/// Whether `exact` is made for the level and an input of `size` bytes: levels 0 (the default, 3) to
+/// 15, but only to 12 for up to 256 KB and to 10 for up to 16 KB
+pub fn covers(level: usize, size: usize) -> bool {
+    is_ported(level, size)
+}
+
+/// The frame that libzstd 1.4.8's `ZSTD_compress` writes at the level, or why there is none. The
+/// contract says that it decodes to the data, and how long it is at most, not that it is libzstd's.
+pub fn exact(data: &[u8], level: usize) -> Result<Vec<u8>, Inexact>
+    ensures decodes { (frame : List ℕ) → result ≡ Ok frame → twin.decode frame ≡ Some data.now }
+    ensures short { (frame : List ℕ) → result ≡ Ok frame → length frame ≤ specs.stored_size (length data.now) }
+{
+    if !covers(level, data.len()) {
+        return Err(Inexact::NotPorted);
+    }
+    let Some(out) = frame(data, level) else {
+        return Err(Inexact::Failed);
+    };
+    if out.len() > data.len() && out.len() - data.len() > 18 + 3 * (data.len() / BLOCK + 1) {
+        return Err(Inexact::Failed);
+    }
+    let Some(back) = decode(&out) else {
+        return Err(Inexact::Failed);
+    };
+    if back.as_slice() == data {
+        Ok(out)
+    } else {
+        Err(Inexact::Failed)
+    }
+}
+
+/// The parts of the state that a block kept leaves the next: ZSTD_entropyCTables_t
+#[derive(Drop)]
+struct Entropy {
+    tree: Option<huf::Codes>,
+    tables: fse::Tables,
+}
+
+/// ZSTD_compress: the frame, or none where libzstd fails
+fn frame(data: &[u8], level: usize) -> Option<Vec<u8>> {
+    let size = data.len();
+    let mut matcher = exact_matcher(level, size)?;
+    let mut out = header(size, matcher.wlog);
+    let mut entropy = Entropy { tree: None, tables: no_tables() };
+    let mut rep = (1, 4, 8);
+    let mut start = 0;
+    'blocks: loop {
+        let end = if size - start > BLOCK { start + BLOCK } else { size };
+        let last = end == size;
+        let (next, after) = block(data, start, end, last, &mut matcher, rep, &mut entropy, out)?;
+        out = next;
+        if last {
+            return Some(out);
+        }
+        start = end;
+        rep = after;
+    }
+}
+
+/// ZSTD_writeFrameHeader, with the content's size and no checksum, after the magic number
+fn header(size: usize, wlog: usize) -> Vec<u8> {
+    // room for all of the frame, whose pages cost nothing until they are used
+    let mut out = Vec::with_capacity(size.saturating_add(size / 256).saturating_add(131200));
+    put(&mut out, MAGIC_NUMBER as usize, 4);
+    let single = size <= 1 << (wlog % 64);
+    let (flag, value, bytes) = if size < 256 {
+        (0, size, if single { 1 } else { 0 })
+    } else if size < 65536 + 256 {
+        (1, size - 256, 2)
+    } else if size < 0xFFFF_FFFF {
+        (2, size, 4)
+    } else {
+        (3, size, 8)
+    };
+    out.push(((if single { 32 } else { 0 }) + (flag << 6)) as u8);
+    if !single {
+        out.push((wlog.wrapping_sub(10) % 32 * 8) as u8);
+    }
+    put(&mut out, value, bytes);
+    out
+}
+
+/// Appends the `count` lowest bytes of the value, the lowest first.
+fn put(out: &mut Vec<u8>, value: usize, count: usize) {
+    let mut rest = value;
+    'bytes: for _ in 0..count {
+        out.push((rest % 256) as u8);
+        rest = rest >> 8;
+    }
+}
+
+/// ZSTD_compressBlock_internal, and its block's header: appends the block from `start` to `end`, and
+/// gives the decoder's recent offsets after it. A block that isn't kept as a compressed one leaves
+/// the offsets and the entropy tables as they were, but not the search's tables.
+fn block(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    last: bool,
+    matcher: &mut Matcher,
+    rep: (usize, usize, usize),
+    entropy: &mut Entropy,
+    out: Vec<u8>,
+) -> Option<(Vec<u8>, (usize, usize, usize))>
+    requires { (start ≤ end) × (end ≤ length data.now) × (end - start ≤ 131072) }
+{
+    let size = end - start;
+    let flag = if last { 1 } else { 0 };
+    let head = out.len();
+    let mut out = out;
+    // "don't even attempt compression below a certain srcSize"
+    if size >= 7 {
+        put(&mut out, 0, 3);
+        let offsets = matcher.offsets;
+        let (lits, seqs, after) = search::<true>(data, start, end, matcher, rep)?;
+        let (next, kept) = sections(out, &lits, &seqs, matcher.strategy, entropy)?;
+        out = next;
+        let length = out.len().wrapping_sub(head).wrapping_sub(3);
+        // ZSTD_entropyCompressSequences: whether it saves enough
+        let is_short = kept.is_some() && length < size.wrapping_sub(huf::min_gain(size));
+        // "We don't want to emit our first block as a RLE even if it qualifies because doing so will
+        // cause the decoder (cli only) to throw"
+        let is_run = start > 0 && (!is_short || length < 25) && all_same(&data[start..end]);
+        if is_short && !is_run {
+            if let Some((tree, tables)) = kept {
+                if let Some(tree) = tree {
+                    entropy.tree = Some(tree);
+                }
+                if let Some(tables) = tables {
+                    entropy.tables = tables;
+                }
+            }
+            let mut rest = flag | 2 << 1 | (length % (1 << 20)) << 3;
+            'header: for i in 0..3 {
+                let at = head.wrapping_add(i);
+                if at < out.len() {
+                    out[at] = (rest % 256) as u8;
+                }
+                rest = rest >> 8;
+            }
+            return Some((out, after));
+        }
+        matcher.offsets = offsets;
+        out.truncate(head);
+        if is_run {
+            put(&mut out, flag | 1 << 1 | size << 3, 3);
+            out.push(data[start]);
+            return Some((out, rep));
+        }
+    }
+    // ZSTD_noCompressBlock
+    put(&mut out, flag | size << 3, 3);
+    out.extend_from_slice(&data[start..end]);
+    Some((out, rep))
+}
+
+/// ZSTD_entropyCompressSequences_internal: appends the two sections, and gives the new tree and tables
+/// that they have, if any; or nothing, where libzstd leaves the block raw
+fn sections(
+    out: Vec<u8>,
+    lits: &[u8],
+    seqs: &[(usize, usize, usize)],
+    strategy: usize,
+    entropy: &Entropy,
+) -> Option<(Vec<u8>, Option<(Option<huf::Codes>, Option<fse::Tables>)>)> {
+    let (mut out, tree) = huf::section(out, lits, &entropy.tree, strategy >= LAZY);
+    match fse::section(seqs, &entropy.tables, strategy)? {
+        Section::Written(bytes, tables) => {
+            out.extend_from_slice(&bytes);
+            Some((out, Some((tree, tables))))
+        }
+        Section::Refused => Some((out, None)),
+    }
+}
+
+/// ZSTD_isRLE
+fn all_same(bytes: &[u8]) -> bool {
+    if bytes.len() == 0 {
+        return false;
+    }
+    let first = bytes[0];
+    'bytes: for &b in bytes {
+        if b != first {
+            return false;
+        }
+    }
+    true
+}

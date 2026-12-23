@@ -1,0 +1,20 @@
+-- Bytes from the front of the input, and little-endian numbers in them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌
+from Rattle.format.specs.Parser use Parser, pure, if◌then◌else◌, ◌>>=◌, ◌≤?◌
+from native.List use drop, length, take
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+
+-- the next n bytes
+unfoldable pub bytes : ℕ → Parser (List ℕ)
+bytes n input = if n ≤? length input then some (take n input, drop n input) else none
+
+-- the number that the bytes stand for, the lowest first
+unfoldable pub from_le : List ℕ → ℕ
+from_le [] = 0
+from_le (b ∷ bs) = b + 256 * from_le bs
+
+-- a number in n bytes, the lowest first
+unfoldable pub number : ℕ → Parser ℕ
+number n = bytes n >>= λ bs. pure (from_le bs)

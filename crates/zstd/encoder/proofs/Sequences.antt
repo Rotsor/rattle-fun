@@ -1,0 +1,170 @@
+-- The goals of `src/sequences.rt`: the backward pass writes what the decoder's twin reads, and the
+-- section holds it.
+from RattleGenerated.Prelude use ThisTarget
+mod Sequences {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+use Rattle.encoder.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
+from Rattle.encoder.crate.proofs.Bits use bits-append, bits-lsb
+from Rattle.encoder.crate.proofs.Decoding use bits3, decodes-init, decodes-step, encodes-final
+from Rattle.encoder.crate.proofs.Section use custom-read, free, section-read
+from Rattle.encoder.crate.proofs.Writer {𝓁} use Bits-written, bytes-of, closed, lsb-one, written-add, written-zero
+from Rattle.encoder.specs use Bits, Decodes, Encodes, Info, Infos, Leads, count_bytes, lsb, pack, written
+from Rattle.format.specs.Fse use Table, description, entry, table
+from Rattle.format.specs.Sequences use Sequence, sequences
+from Rattle.format.specs.Parser use if◌then◌else◌, ◌<?◌
+from Rattle.format.specs.Tables use
+    literals_length_baselines, literals_length_bits, match_length_baselines, match_length_bits
+from native.Bits use two-pow-pos
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from Rattle.format.specs.Parser use pair, ◌leaving◌
+from native.List use drop, get_elem?, get_or, get_or-append, get_or-append_right, length, length-append, length-eq-zero_iff, take, take_of_length-le
+from native.Nat use mod-eq_of_lt, mod-le, mod-lt, pow-le-pow_right
+from Rattle.encoder.crate.proofs.Bytes use read-get_or
+from RattleLanguage.Target use address_space
+from std.Bool use false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use none, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- bitstream
+
+pub sequences-bitstream-seqs-init : needs.sequences-bitstream-seqs-init-goal
+sequences-bitstream-seqs-init known =
+    let n_is = known.len-n.ensures.value in
+    let empty = known.new-bits.ensures.value in
+    (omega n_is, rw empty tt, two-pow-pos _, two-pow-pos _, two-pow-pos _, λ _. empty,
+     rw (n_is, empty) (decodes-init known.args.ll.now known.args.of.now known.args.ml.now known.args.seqs.now (0, 0, 0)))
+
+-- The code reads format's tables, which are those of its specs.
+pub sequences-bitstream-seqs-preserved : needs.sequences-bitstream-seqs-preserved-goal
+unfolding literals_length_baselines literals_length_bits match_length_baselines match_length_bits
+sequences-bitstream-seqs-preserved known =
+    let seqs = known.args.seqs.now in
+    let lt = known.args.ll.now in
+    let ot = known.args.of.now in
+    let mt = known.args.ml.now in
+    let (i_le, bits_ok, l_small, o_small, m_small, empty, dec) = known.seqs.invariant in
+    let i = known.i.result in
+    let n_is : known.len-n.result ≡ length seqs = known.len-n.ensures.value in
+    let suc_i : known.seqs.i ≡ suc i = omega (known.i.is, known.seqs-test.is) in
+    let x = known.element-seqs.value in
+    let lcode = known.in_ok-lc.field-0 in
+    let mcode = known.in_ok-mc.field-0 in
+    let ocode = known.in_ok-oc.field-0 in
+    let nl = known.in_ok-nl.field-0 in
+    let nf = known.in_ok-no.field-0 in
+    let nm = known.in_ok-nm.field-0 in
+    let (vl, bl, small_l) = known.code-lc.ensures.value lcode.0 lcode.1 lcode.2 known.in_ok-lc.is in
+    let (vm, bm, small_m) = known.code-mc.ensures.value mcode.0 mcode.1 mcode.2 known.in_ok-mc.is in
+    let (vo, small_o) = known.offset_code-oc.ensures.value ocode.0 ocode.1 known.in_ok-oc.is in
+    let leads_l : Leads lt nl lcode.0 known.seqs.sl = known.state-nl.ensures.value nl known.in_ok-nl.is in
+    let leads_o : Leads ot nf ocode.0 known.seqs.so = known.state-no.ensures.value nf known.in_ok-no.is in
+    let leads_m : Leads mt nm mcode.0 known.seqs.sm = known.state-nm.ensures.value nm known.in_ok-nm.is in
+    let vl' : get_or literals_length_baselines lcode.0 0 + lcode.1 ≡ x.0 = vl in
+    let bl' : get_or literals_length_bits lcode.0 0 ≡ lcode.2 = bl in
+    let vm' : get_or match_length_baselines mcode.0 0 + mcode.1 ≡ x.2 = vm in
+    let bm' : get_or match_length_bits mcode.0 0 ≡ mcode.2 = bm in
+    let ends : known.borrow-put_bits-4.new
+        ≡ ((known.if-i-n.bits ++ lsb lcode.2 lcode.1) ++ lsb mcode.2 mcode.1) ++ lsb ocode.0 ocode.1 =
+        rw (known.put_bits-4.ensures.value, known.put_bits-3.ensures.value, known.put_bits-2.ensures.value) refl in
+    let which : ((length seqs ≤ suc i) × (known.if-i-n.bits ≡ known.seqs.bits))
+        ⊎ ((suc i < length seqs)
+           × (known.if-i-n.bits ≡ ((known.seqs.bits ++ lsb (entry ot nf).1 (known.seqs.so - (entry ot nf).2))
+                ++ lsb (entry mt nm).1 (known.seqs.sm - (entry mt nm).2)) ++ lsb (entry lt nl).1 (known.seqs.sl - (entry lt nl).2))) =
+      elim known.if-i-n.branch [
+        | inl way ↦ inr (omega (way.if-i-n.is, n_is),
+            rw (way.bits-is, way.put_bits-then-i-n-2.ensures.value, way.put_bits-then-i-n.ensures.value,
+                way.put_bits.ensures.value, way.bits.ensures.value, way.baseline.ensures.value,
+                way.bits-then-i-n.ensures.value, way.baseline-then-i-n.ensures.value,
+                way.bits-then-i-n-2.ensures.value, way.baseline-then-i-n-2.ensures.value) refl)
+        | inr way ↦ inl (omega (way.if-i-n.is, n_is), way.bits-is)
+      ] in
+    let b_bits : Bits known.if-i-n.bits =
+      elim which [
+        | inl last ↦ rw last.1 bits_ok
+        | inr more ↦ rw more.1 (bits3 _ _ _ _ _ _ _ bits_ok)
+      ] in
+    let step = decodes-step lt ot mt seqs i known.seqs.sl known.seqs.so known.seqs.sm nl nf nm x.0 x.1 x.2
+        known.seqs.bits known.if-i-n.bits lcode.0 lcode.1 lcode.2 mcode.0 mcode.1 mcode.2 ocode.0 ocode.1
+        known.element-seqs.is (omega (suc_i, i_le)) leads_l leads_o leads_m vl' vo vm' bl' small_l bm' small_m small_o
+        which (λ few. empty (rw suc_i few)) (rw suc_i at dec) in
+    (omega (known.i.is, i_le), rw ends (bits3 _ _ _ _ _ _ _ b_bits), leads_l.0, leads_o.0, leads_m.0,
+     λ many. absurd (omega (many, suc_i, i_le)), rw ends step)
+
+pub sequences-bitstream-returns : needs.sequences-bitstream-returns-goal
+sequences-bitstream-returns known w same =
+    let seqs = known.args.seqs.now in
+    let lt = known.args.ll.now in
+    let ot = known.args.of.now in
+    let mt = known.args.ml.now in
+    let (i_le, bits_ok, l_small, o_small, m_small, empty, dec) = known.seqs.invariant in
+    let zero : known.seqs.i ≡ 0 = omega known.seqs-test.is in
+    let is_w : known.borrow-put_bits-7.new ≡ w = some-injective _ _ same in
+    let ends : known.borrow-put_bits-7.new
+        ≡ ((known.seqs.bits ++ lsb mt.0 known.seqs.sm) ++ lsb ot.0 known.seqs.so) ++ lsb lt.0 known.seqs.sl =
+        rw (known.put_bits-7.ensures.value, known.put_bits-6.ensures.value, known.put_bits-5.ensures.value,
+            known.log.ensures.value, known.log-2.ensures.value, known.log-3.ensures.value) refl in
+    rw (← is_w, ends)
+      (bits3 _ _ _ _ _ _ _ bits_ok,
+       encodes-final lt ot mt seqs known.seqs.sl known.seqs.so known.seqs.sm known.seqs.bits l_small o_small m_small
+         (rw zero at dec))
+
+-- ---- section
+
+pub sequences-count_bytes-returns : needs.sequences-count_bytes-returns-goal
+unfolding if◌then◌else◌
+sequences-count_bytes-returns known =
+    let n = known.args.n in
+    let empty = known.new-out.ensures.value in
+    elim known.if-n-lt128.branch [
+      | inl way ↦
+          let c1 : (n <? 128) ≡ true = grind way.if-n-lt128.is in
+          rw (way.out-is, way.push.ensures.value, empty, c1) refl
+      | inr way ↦
+          let c1 : (n <? 128) ≡ false = grind way.if-n-lt128.is in
+          elim way.if-n-lt32512.branch [
+            | inl two ↦
+                let c2 : (n <? 32512) ≡ true = grind two.if-n-lt32512.is in
+                rw (way.out-is, two.out-is, two.push-then-n-lt32512-2.ensures.value,
+                    two.push-then-n-lt32512.ensures.value, empty, c1, c2) refl
+            | inr three ↦
+                let c2 : (n <? 32512) ≡ false = grind three.if-n-lt32512.is in
+                rw (way.out-is, three.out-is, three.push-else-n-lt32512-3.ensures.value,
+                    three.push-else-n-lt32512-2.ensures.value, three.push-else-n-lt32512.ensures.value, empty, c1,
+                    c2) refl
+          ]
+    ]
+
+-- No sequences: Number_of_Sequences 0 ends the section.
+pub sequences-section-returns-then-len-eq0 : needs.sequences-section-returns-then-len-eq0-goal
+unfolding sequences Rattle.format.specs.Parser.and_then Rattle.format.specs.Parser.next if◌then◌else◌
+sequences-section-returns-then-len-eq0 known bytes is tables =
+    let none : known.args.seqs.now ≡ [] =
+        (length-eq-zero_iff known.args.seqs.now).0 (omega (known.len.ensures.value, known.if-len-eq0.is)) in
+    let out : bytes ≡ [ 0 ] = sym (some-injective _ _ is) ∙ known.push.ensures.value ∙ ap (◌++ [ 0 ]) known.new-out.ensures.value in
+    (tables, rw (none, out) refl)
+
+pub sequences-predefined_section-returns : needs.sequences-predefined_section-returns-goal
+sequences-predefined_section-returns known bytes same tables =
+    let seqs = known.args.seqs.now in
+    let n = known.len-n.result in
+    let n_is : n ≡ length seqs = known.len-n.ensures.value in
+    let (ll_is, of_is, ml_is) = known.requires in
+    let w = known.in_ok-bits.field-0 in
+    let (bits, enc) = known.bitstream-bits.ensures.value w known.in_ok-bits.is in
+    let packed : known.deref-2.result.now ≡ pack w =
+        known.deref-2.ensures.value ∙ known.pack.ensures.value ∙ ap pack known.deref.ensures.value in
+    let all : known.borrow-extend_from_slice.new ≡ (count_bytes (length seqs) ++ [ 0 ]) ++ pack w =
+        rw (equal_appends known.extend_from_slice.ensures.value, known.push.ensures.value,
+            known.count_bytes-out.ensures.value, n_is, packed) refl in
+    let is_bytes : known.borrow-extend_from_slice.new ≡ bytes = some-injective _ _ same in
+    rw (← is_bytes, all)
+      (section-read seqs w tables (omega (known.if-n-eq0.is, n_is)) (omega (known.if-n.is, n_is)) bits
+         (rw (ll_is, of_is, ml_is) at enc))
+
+
+-- ---- the block's own tables
+

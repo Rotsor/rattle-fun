@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# `compress`, from standard input to standard output, by `encoder::compress`. It reads and writes
+# through the zlib example's proved `cli` crate.
+rattle_binary(
+    name = "compress",
+    o3 = True,
+    deps = [
+        "//zstd/encoder",
+        "//zstd/format",
+        "@rattle//examples/zlib/cli",
+        "@rattle//library/std",
+    ],
+)

@@ -1,0 +1,141 @@
+-- RFC 8878, 4.1: FSE, its table description and its decoding table.
+--
+-- A distribution gives each symbol, from 0 to the last present one, its *value*: its probability
+-- plus 1, as the description stores it. So 0 is the probability -1, "less than 1", and 1 is a
+-- probability of 0.
+
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+use Rattle.format.specs.Back as back
+from Rattle.format.specs.Bits use number, on_bits
+from Rattle.format.specs.Parser use
+    Parser, Turn, again, done, loop, pure, require, if◌then◌else◌, ◌<?◌, ◌==◌, ◌>>=◌, ◌≤?◌
+from native.List use get_or, length, replicate, set
+from std.List use List, [], map, ◌++◌, ◌∷◌
+
+-- ---- The table description (4.1.1)
+
+-- The probability points that the values take: "less than 1" takes 1.
+abbrev pub points : List ℕ → ℕ
+points [] = 0
+points (v ∷ vs) = (if v == 0 then 1 else v - 1) + points vs
+
+-- A value from 0 to remaining + 1, in as many bits as that takes, but 1 fewer for the small ones
+-- (Table 20).
+unfoldable pub value : (remaining : ℕ) → Parser ℕ
+value remaining =
+    let width = log2 (remaining + 1) + 1 in
+    let small = 2 ^ width - 1 - (remaining + 1) in
+    number (width - 1) >>= λ low.
+      if low <? small then pure low
+      else number 1 >>= λ high. pure (low + high * (2 ^ (width - 1) - small))
+
+-- After a probability of 0, a 2-bit flag says how many more follow, and another flag follows a 3.
+unfoldable pub zero_flag : List ℕ → Parser (Turn (List ℕ))
+zero_flag values = number 2 >>= λ repeat.
+    let more = values ++ replicate repeat 1 in
+    pure (if repeat <? 3 then done more else again more)
+
+abbrev pub zeros : List ℕ → Parser (List ℕ)
+zeros = loop zero_flag
+
+-- What follows a symbol's value v, which `values` ends with: the values with the zeros that may
+-- follow, and the points that are left
+unfoldable pub after_value : (values : List ℕ) (remaining v : ℕ) → Parser (List ℕ × ℕ)
+after_value values remaining v =
+    if v == 0 then pure (values, remaining - 1)
+    else if v == 1 then (zeros values >>= λ vs. pure (vs, remaining))
+    else pure (values, remaining - (v - 1))
+
+-- The next symbol's value, then the points that are left. It is done when none are left.
+unfoldable pub next_value : (max_symbol : ℕ) → List ℕ × ℕ → Parser (Turn (List ℕ × ℕ))
+next_value max_symbol now =
+    require (length now.0 ≤? max_symbol) >>= λ _.
+      value now.1 >>= λ v.
+        after_value (now.0 ++ [ v ]) now.1 v >>= λ after.
+          pure (if after.1 == 0 then done after else again after)
+
+-- A distribution and its Accuracy_Log, for symbols up to `max_symbol`
+unfoldable pub distribution : (max_log max_symbol : ℕ) → Parser (List ℕ × ℕ)
+distribution max_log max_symbol = number 4 >>= λ low.
+    require (low + 5 ≤? max_log) >>= λ _.
+      loop (next_value max_symbol) ([], 2 ^ (low + 5)) >>= λ found. pure (found.0, low + 5)
+
+-- It takes a round number of bytes.
+abbrev pub description : (max_log max_symbol : ℕ) → Parser (List ℕ × ℕ)
+description max_log max_symbol = on_bits (distribution max_log max_symbol)
+
+-- ---- The decoding table (4.1)
+
+-- A state's symbol, how many bits the next state takes, and the baseline that they add to
+abbrev pub Entry : Type 0
+Entry = ℕ × ℕ × ℕ
+
+-- Accuracy_Log, and the entry of each of the 2^log states
+abbrev pub Table : Type 0
+Table = ℕ × List Entry
+
+-- RLE_Mode: one state, of one symbol, that reads no bits
+abbrev pub rle : ℕ → Table
+rle symbol = (0, [ (symbol, 0, 0) ])
+
+-- Each "less than 1" symbol takes one cell from the end of the table, the first symbol the last.
+unfoldable pub lows : (symbol high : ℕ) (values symbols : List ℕ) → ℕ × List ℕ
+lows symbol high [] symbols = (high, symbols)
+lows symbol high (v ∷ vs) symbols =
+    if v == 0 then lows (suc symbol) (high - 1) vs (set symbols (high - 1) symbol)
+    else lows (suc symbol) high vs symbols
+
+-- each other symbol, as many times as its probability
+unfoldable pub cells : (symbol : ℕ) → List ℕ → List ℕ
+cells symbol [] = []
+cells symbol (v ∷ vs) = replicate (v - 1) symbol ++ cells (suc symbol) vs
+
+-- The cells go to the positions 0, step, 2 step, ... modulo the size, skipping those from `high`.
+unfoldable pub walk : (turns size step high position : ℕ) (cells symbols : List ℕ) → List ℕ
+walk zero size step high position cells symbols = symbols
+walk (suc turns) size step high position [] symbols =
+    walk turns size step high ((position + step) % size) [] symbols
+walk (suc turns) size step high position (c ∷ cs) symbols =
+    if position <? high
+    then walk turns size step high ((position + step) % size) cs (set symbols position c)
+    else walk turns size step high ((position + step) % size) (c ∷ cs) symbols
+
+-- the symbol of each state
+unfoldable pub spread : List ℕ → ℕ → List ℕ
+spread values size =
+    let low = lows 0 size values (replicate size 0) in
+    walk size size (size / 2 + size / 8 + 3) low.0 0 (cells 0 values) low.1
+
+-- A symbol's first number: its probability, or 1 for one that is "less than 1". (A symbol of
+-- probability 0 gets no state, and 1 too.)
+abbrev pub start : ℕ → ℕ
+start v = if v ≤? 1 then 1 else v - 1
+
+-- The states of a symbol, in order, get its next numbers from its first. Each reads enough bits
+-- to reach the number's power of 2 from the number.
+unfoldable pub entries : (log : ℕ) (symbols next : List ℕ) → List Entry
+entries log [] next = []
+entries log (s ∷ ss) next =
+    let number = get_or next s 0 in
+    let bits = log - log2 number in
+    (s, bits, number * 2 ^ bits - 2 ^ log) ∷ entries log ss (set next s (number + 1))
+
+-- the table of a distribution whose points add up to 2^log
+unfoldable pub table : List ℕ → ℕ → Table
+table values log = (log, entries log (spread values (2 ^ log)) (map start values))
+
+-- Each entry reads at most `log` bits, and leads to a state below 2^log.
+abbrev pub AllFit : ℕ → List Entry → Type 0
+AllFit log [] = Unit {0}
+AllFit log (e ∷ es) = (e.1 ≤ log) × (e.2 + 2 ^ e.1 ≤ 2 ^ log) × AllFit log es
+
+-- ---- Decoding
+
+abbrev pub entry : Table → ℕ → Entry
+entry t state = get_or t.1 state (0, 0, 0)
+
+abbrev pub first : Table → Parser ℕ
+first t = back.number t.0
+
+unfoldable pub update : Table → ℕ → Parser ℕ
+update t state = back.number (entry t state).1 >>= λ extra. pure ((entry t state).2 + extra)

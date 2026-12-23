@@ -1,0 +1,14 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Literals {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌-◌
+use Rattle.format.crate.given {𝓁} as given
+from Rattle.format.specs.Parsing use gather
+from Rattle.format.specs.Huffman use symbol
+from std.Path use ◌≡◌
+
+abbrev pub literals-stream : given.literals-stream-given
+literals-stream = record {
+  symbols = λ now.
+      gather (symbol now.args.code.now) (now.args.count - now.symbols-counter) now.out.old now.bits
+      ≡ gather (symbol now.args.code.now) now.args.count now.args.out.old now.bits-initial;
+}

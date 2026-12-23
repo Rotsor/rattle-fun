@@ -1,0 +1,50 @@
+//! Bytes from the front of the input, and little-endian numbers in them.
+
+use crate::parser::require;
+
+ghost { use Rattle.format.specs.Bytes as twin };
+ghost { from Rattle.format.specs.Parser use next, seen, ◌leaving◌ };
+
+pub fn next(input: &mut &[u8]) -> Option<u8>
+    ensures { result leaving input.new.now ≡ next input.old.now }
+{
+    let [first, rest @ ..] = *input else {
+        return None
+    };
+    *input = rest;
+    Some(*first)
+}
+
+/// The next `n` bytes
+pub fn take<'a>(input: &mut &'a [u8], n: usize) -> Option<&'a [u8]>
+    ensures { seen result leaving input.new.now ≡ twin.bytes n input.old.now }
+{
+    require(n <= input.len())?;
+    let (front, rest) = (*input).split_at(n);
+    *input = rest;
+    Some(front)
+}
+
+/// A number in `n` bytes, the lowest first, for n ≤ 8
+pub fn number(input: &mut &[u8], n: usize) -> Option<usize>
+    requires { n ≤ 8 }
+    ensures twin { result leaving input.new.now ≡ twin.number n input.old.now }
+    ensures fits { (v : ℕ) → result ≡ Some v → v < 2 ^ (8 * n) }
+{
+    Some(little_endian(take(input, n)?))
+}
+
+/// The number in up to 8 bytes, the lowest first
+pub fn little_endian(bytes: &[u8]) -> usize
+    requires { length bytes.now ≤ 8 }
+    ensures twin { result ≡ twin.from_le bytes.now }
+    ensures fits { result < 2 ^ (8 * length bytes.now) }
+{
+    let mut value = 0;
+    let mut place: usize = 0;
+    for &byte in bytes {
+        value += (byte as usize) << place;
+        place += 8;
+    }
+    value
+}

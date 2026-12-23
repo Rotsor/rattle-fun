@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# A zstd compressor (RFC 8878), proved against the reference decoder `//zstd/format`: the
+# reference decodes whatever it writes to the data.
+rattle_library(
+    name = "encoder",
+    deps = [
+        "//zstd/format",
+        "@rattle//library/std",
+    ],
+)

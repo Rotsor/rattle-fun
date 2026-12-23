@@ -1,0 +1,172 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+mod Events
+mod Guarantee
+from Prim.Native.Nat use ℕ
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+use Rattle.compress.crate.needs {𝓁} as needs
+from Rattle.compress.crate.proofs.Events use any_write, ends_in_bytes, failed, still_ended, wrote_more
+from Rattle.compress.specs use Compresses, MayWarn, asks_for_exact, exact_word, is_covered, level_in
+from Rattle.compress.types use NOT_COVERED
+from Rattle.core.contracts {𝓁} use cmp-scalars-impl-PartialEq-for-u8-members as u8_equal
+from Rattle.core.specs.Traits.Cmp use list_eq
+from native.Bool use eqb
+from Rattle.std.specs.Lemmas.Claims use only_own
+from Rattle.std.specs.Lemmas.Io use append_assoc, take-drop, write_adds_no_input, write_adds_output
+from Rattle.std.specs.System.Io use Exchange, Writes, bytes_in, bytes_out, count_of, decode
+from Rattle.std.specs.System.Env use arguments as arguments_in
+from Rattle.std.types use io-Errno
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleStatements.Proofs.OwnCalls use own_steps
+from native.List use drop, length
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- `write_output`, as in the zlib example's `cli/proofs/Lib.antt`
+
+abbrev as_result : ℤ → Result ℕ io-Errno
+as_result = decode Ok λ code. Err (record { field-0 = code })
+
+was_count : (answer : ℤ) (count : ℕ) → as_result answer ≡ Ok count → answer ≡ pos count
+was_count (pos _) _ is = cc
+was_count (negsuc _) _ is = absurd cc
+
+was_error :
+    (answer : ℤ) (it : io-Errno) → as_result answer ≡ Err it → (code : ℕ) × (answer ≡ negsuc code)
+was_error (pos _) _ is = absurd cc
+was_error (negsuc code) _ _ = (code, refl)
+
+pub write_output-write-count-always : needs.write_output-write-count-always-goal
+write_output-write-count-always known =
+    let (moved, ended, all) = known.loop-waiting.invariant in
+    own_steps λ after it.
+      let wrote = bytes_out 1 after in
+      let rest = drop (count_of it.call) known.loop-waiting.waiting.now in
+      let whole : wrote ++ rest ≡ known.args.output.now =
+        rw (write_adds_output it, append_assoc, take-drop) all in
+      (any_write moved it,
+        inr (still_ended moved it ended, rest,
+          ends_in_bytes wrote rest (rw whole known.ranges.output-items),
+          (write_adds_no_input it 0 ∙ append-nil _ ∙ moved.read, whole)))
+
+pub write_output-returns-else-write : needs.write_output-returns-else-write-goal
+write_output-returns-else-write known =
+    let (it, is) = known.write-count.ensures.io in
+    let bad = failed it.call it.is_next (was_error it.call.result _ (sym is ∙ known.in-Err.is)) in
+    record {
+      plain = tt;
+      io = (any_write known.loop-waiting.invariant.0 it, (λ well. absurd (bad well), λ _. refl));
+    }
+
+pub write_output-loop-waiting-preserved : needs.write_output-loop-waiting-preserved-goal
+write_output-loop-waiting-preserved known =
+    let (moved, ended, all) = known.loop-waiting.invariant in
+    let (it, is) = known.write-count.ensures.io in
+    let more = wrote_more moved it _ (was_count it.call.result known.in-Ok.field-0 cc) in
+    rw (more.wrote, known.index-waiting.ensures.value, append_assoc, take-drop)
+      (more, still_ended moved it ended, all)
+
+pub write_output-returns : needs.write_output-returns-goal
+write_output-returns known =
+    let (moved, ended, all) = known.loop-waiting.invariant in
+    record {
+      plain = tt;
+      io = (moved.only, (λ _. (ended, (refl, moved.read, grind append-nil)), λ bad. absurd (bad moved.well)));
+    }
+
+-- ---- The options
+
+same_test : (test : ℕ → ℕ → Bool) → ((x y : ℕ) → test x y ≡ eqb x y)
+    → (xs ys : List ℕ) → list_eq test xs ys ≡ list_eq eqb xs ys
+same_test _ _ [] [] = refl
+same_test _ _ [] (_ ∷ _) = refl
+same_test _ _ (_ ∷ _) [] = refl
+same_test test each (x ∷ xs) (y ∷ ys) = λ i. each x y i && same_test test each xs ys i
+
+pub is_exact-returns : needs.is_exact-returns-goal
+is_exact-returns known =
+    known.eq.ensures.value ∙ same_test u8_equal.eq (λ x y. grind) known.args.word.now exact_word
+
+-- ---- `main`: the claim for the calls so far, with the status that it gives
+
+pub main-returns-else-read_input : needs.main-returns-else-read_input-goal
+main-returns-else-read_input known _ ends = record { plain = tt; io = rw (only_own ends) (inl grind) }
+
+pub main-returns-then-not-wants_exact : needs.main-returns-then-not-wants_exact-goal
+main-returns-then-not-wants_exact known _ ends =
+    record { plain = tt; io = rw (only_own ends) (inl grind) }
+
+pub main-returns-in-Ok : needs.main-returns-in-Ok-goal
+main-returns-in-Ok known _ ends = record { plain = tt; io = rw (only_own ends) (inl grind) }
+
+-- The write of the warning, after calls that meet the claim
+warns : {arguments : List (List ℕ)} {Claim : List Exchange → Type 0} {before after : List Exchange}
+    {input text : List ℕ}
+    → asks_for_exact arguments ≡ true
+    → bytes_in 0 before ≡ input
+    → ((rest : List ℕ) → text ≡ NOT_COVERED ++ rest
+        → is_covered (level_in arguments) (length input) ≡ false)
+    → Claim before
+    → Writes 2 text before after
+    → MayWarn arguments Claim after
+warns {arguments} {before = before} {text = text} asks is_input is_honest claim it =
+    inr (asks, before, it.call, it.is_next,
+        (text,
+          record {
+            request = λ i. record {
+              name = sym it.name i;
+              arguments = sym it.arguments i;
+              sent = sym it.sent i;
+            };
+            at_most = it.at_most;
+          },
+          λ rest begins.
+            ap (λ (bytes : List ℕ). is_covered (level_in arguments) (length bytes)) is_input
+            ∙ is_honest rest begins),
+        claim)
+
+is_covered_at : {level size : ℕ} {own given : List (List ℕ)} {input : List ℕ}
+    → level ≡ level_in own
+    → own ≡ given
+    → size ≡ length input
+    → is_covered level size ≡ false
+    → is_covered (level_in given) (length input) ≡ false
+is_covered_at is_level are_given is_size is =
+    (λ i. is_covered ((sym (is_level ∙ ap level_in are_given)) i) (sym is_size i)) ∙ is
+
+none_failed : {status : ℕ} (well : Bool) → (¬ (well ≡ true) → status ≡ 1) → status ≡ 0 → well ≡ true
+none_failed true _ _ = refl
+none_failed false bad is_done = absurd (omega (bad λ is. absurd (cc only is)))
+
+pub main-write-always : needs.main-write-always-goal
+main-write-always known =
+    let (only, ends) = known.write_output-status.ensures.io in
+    let well = none_failed _ ends.1 known.if-status-eq0.is in
+    let read : bytes_in 0 known.write_output-status.io ≡ known.in-Some.field-0 = grind in
+    let right : Compresses known.in-Some.field-0 (bytes_out 1 known.write_output-status.io) = grind in
+    own_steps λ _ it.
+      warns {arguments = arguments_in known.this-call.ends} grind read
+        (λ rest begins.
+          is_covered_at known.options-level.ensures.level known.args-1.ensures.value known.len.ensures.value
+            (known.warning.ensures.honest rest (sym known.deref-then-status-eq0.ensures.value ∙ begins)))
+        (only, inr ((ends.0 well).0, [], refl, rw (read, append-nil) right)) it
+
+pub main-returns : needs.main-returns-goal
+main-returns known _ ends =
+    record {
+      plain = tt;
+      io = rw (only_own ends) (elim known.if-status-eq0.branch [
+        | inl way ↦
+            let read : bytes_in 0 known.write_output-status.io ≡ known.in-Some.field-0 = grind in
+            warns {arguments = arguments_in known.this-call.ends} {before = known.write_output-status.io}
+              grind read
+              (λ rest begins.
+                is_covered_at known.options-level.ensures.level known.args-1.ensures.value way.len.ensures.value
+                  (way.warning.ensures.honest rest (sym way.deref-then-status-eq0.ensures.value ∙ begins)))
+              grind (rw way.io-is way.write.ensures.io.0)
+        | inr way ↦ inl grind
+      ]);
+    }

@@ -1,0 +1,59 @@
+-- Little-endian numbers, as the encoder writes them and the decoder reads them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.encoder.specs use little_endian
+from Rattle.format.specs.Bytes use bytes, from_le, number
+from Rattle.format.specs.Parser use and_then, if◌then◌else◌, ◌>>=◌, ◌≤?◌
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, length, take
+from native.List use drop-append_of_le, length-append, take-append_of_le, take-length, drop-length
+from native.Nat use div-div-eq-div-mul, div-one, div-lt_iff_lt-mul, mod-add-div, pow-suc
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Bool use true
+from std.Option use some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub length-little_endian : (k v : ℕ) → length (little_endian k v) ≡ k
+unfolding little_endian
+length-little_endian zero v = refl
+length-little_endian (suc k) v = grind (length-little_endian k (v / 256))
+
+-- One more byte comes last.
+pub little_endian-snoc : (k v : ℕ) → little_endian (suc k) v ≡ little_endian k v ++ [ v / 256 ^ k % 256 ]
+unfolding little_endian
+little_endian-snoc zero v = rw (div-one v) refl
+little_endian-snoc (suc k) v =
+    let deeper : v / 256 / 256 ^ k ≡ v / 256 ^ suc k =
+        div-div-eq-div-mul v 256 (256 ^ k) ∙ ap (λ p. v / p) (grind (pow-suc 256 k)) in
+    rw (little_endian-snoc k (v / 256), deeper) refl
+
+pub from_le-little_endian : (k v : ℕ) → v < 256 ^ k → from_le (little_endian k v) ≡ v
+unfolding from_le little_endian
+from_le-little_endian zero v small = omega
+from_le-little_endian (suc k) v small =
+    let fewer : v / 256 < 256 ^ k = (div-lt_iff_lt-mul omega).1 (rw (pow-suc 256 k) at small) in
+    rw (from_le-little_endian k (v / 256) fewer) (omega (mod-add-div v 256))
+
+-- the bytes in front
+pub bytes-front : (front rest : List ℕ) → bytes (length front) (front ++ rest) ≡ some (front, rest)
+unfolding bytes if◌then◌else◌
+bytes-front front rest =
+    let fits : (length front ≤? length (front ++ rest)) ≡ true = grind (length-append front rest) in
+    rw (fits, take-append_of_le (length front) front rest omega, take-length front,
+        drop-append_of_le (length front) front rest omega, drop-length front) refl
+
+pub number-little_endian : (k v : ℕ) (rest : List ℕ) → v < 256 ^ k
+    → number k (little_endian k v ++ rest) ≡ some (v, rest)
+unfolding number and_then
+number-little_endian k v rest small =
+    let front : bytes k (little_endian k v ++ rest) ≡ some (little_endian k v, rest) =
+        rw (length-little_endian k v) at (bytes-front (little_endian k v) rest) in
+    rw (front, from_le-little_endian k v small) refl
+
+-- No bytes: a Dictionary_ID of none
+pub number-zero : (rest : List ℕ) → number 0 rest ≡ some (0, rest)
+unfolding little_endian
+number-zero rest = number-little_endian 0 0 rest omega
+
+-- An element that `[i]` read is the one that `get_or` gives.
+pub read-get_or : (l : List ℕ) (i v : ℕ) → i < length l → get_elem? l i ≡ some v → get_or l i 0 ≡ v
+read-get_or l i v inside read = some-injective _ _ (sym (get_elem?-eq-get_or l 0 inside) ∙ read)

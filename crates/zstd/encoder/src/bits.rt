@@ -1,0 +1,43 @@
+//! A backward bitstream (RFC 8878, 4.1 and 4.2.2), written forward: the decoder reads the bits
+//! from the last written to the first.
+
+ghost { from Rattle.format.specs.Parser use All };
+
+/// Appends the `count` lowest bits of the value, the lowest first. The decoder reads them highest
+/// first.
+pub fn put_bits(bits: &mut Vec<u8>, value: usize, count: usize)
+    ensures { bits.new ≡ bits.old ++ specs.lsb count value }
+{
+    let mut rest = value;
+    'bits: for _ in 0..count {
+        bits.push((rest % 2) as u8);
+        rest /= 2;
+    }
+}
+
+/// The bytes of the bits, the first bit the lowest of the first byte. "After writing the last bit
+/// containing information, the compressor writes a single 1 bit and then fills the rest of the
+/// byte with zero bits."
+pub fn pack(bits: &[u8]) -> Vec<u8>
+    requires { specs.Bits bits.now }
+    ensures { result ≡ specs.pack bits.now }
+{
+    let mut out = Vec::new();
+    let mut rest = bits;
+    'bytes: while rest.len() >= 8 {
+        let byte = rest[0] as usize + 2 * rest[1] as usize + 4 * rest[2] as usize
+            + 8 * rest[3] as usize + 16 * rest[4] as usize + 32 * rest[5] as usize
+            + 64 * rest[6] as usize + 128 * rest[7] as usize;
+        out.push(byte as u8);
+        rest = &rest[8..];
+    }
+    // the bits left, then the 1, highest first
+    let mut last: usize = 1;
+    let mut i = rest.len();
+    'last: while i > 0 {
+        i -= 1;
+        last = 2 * last + rest[i] as usize;
+    }
+    out.push(last as u8);
+    out
+}

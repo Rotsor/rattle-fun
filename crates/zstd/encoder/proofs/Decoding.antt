@@ -1,0 +1,123 @@
+-- The decoder's twin reads what the backward pass writes: each sequence's extra bits, then the
+-- updates of the states to the next sequence's, and at the end the first states.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from Rattle.encoder.crate.proofs.Bits use bits-append, bits-lsb
+from Rattle.encoder.crate.proofs.Reading use number-lsb
+from Rattle.encoder.specs use Bits, Decodes, Encodes, Leads, lsb
+from Rattle.format.specs.Back use number
+from Rattle.format.specs.Fse use Table, entry, first, update
+from Rattle.format.specs.Parser use and_then, pure, if◌then◌else◌, ◌==◌, ◌>>=◌
+from Rattle.format.specs.Sequences use Sequence, decoding, sequence
+from Rattle.format.specs.Tables use
+    literals_length_baselines, literals_length_bits, match_length_baselines, match_length_bits
+from native.List use
+    drop, drop-eq-get_or-cons, drop-length, drop_of_length-le, get_elem?, get_elem?-eq-get_or, get_or, length
+from std.Bool use false, true
+from std.List use List, [], append-nil, append_assoc, reverse, reverse-append, reverse_aux, ◌++◌, ◌∷◌
+from std.Option use some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Three pieces appended after b, read from the end
+pub rev3 : (b e1 e2 e3 rest : List ℕ)
+    → reverse (((b ++ e1) ++ e2) ++ e3) ++ rest ≡ reverse e3 ++ (reverse e2 ++ (reverse e1 ++ (reverse b ++ rest)))
+rev3 b e1 e2 e3 rest = simp (reverse-append, append_assoc)
+
+pub bits3 : (b : List ℕ) (k1 v1 k2 v2 k3 v3 : ℕ) → Bits b → Bits (((b ++ lsb k1 v1) ++ lsb k2 v2) ++ lsb k3 v3)
+bits3 b k1 v1 k2 v2 k3 v3 h =
+    bits-append _ _ (bits-append _ _ (bits-append _ _ h (bits-lsb k1 v1)) (bits-lsb k2 v2)) (bits-lsb k3 v3)
+
+-- A state's update: its bits, then its baseline
+pub update-leads : (t : Table) (s c next : ℕ) (rest : List ℕ) → Leads t s c next
+    → update t s (reverse (lsb (entry t s).1 (next - (entry t s).2)) ++ rest) ≡ some (next, rest)
+unfolding update and_then
+update-leads t s c next rest (inside, symbol, low, high) =
+    let small : next - (entry t s).2 < 2 ^ (entry t s).1 = omega (low, high) in
+    let back : (entry t s).2 + (next - (entry t s).2) ≡ next = omega low in
+    rw (number-lsb (entry t s).1 (next - (entry t s).2) rest small, back) refl
+
+-- A sequence: the extra bits of its offset, match length and literals length
+pub sequence-read : (lt ot mt : Table) (nl nf nm lc lb lk mc mb mk oc ob : ℕ) (rest : List ℕ)
+    → (entry lt nl).0 ≡ lc → (entry ot nf).0 ≡ oc → (entry mt nm).0 ≡ mc
+    → get_or literals_length_bits lc 0 ≡ lk → lb < 2 ^ lk
+    → get_or match_length_bits mc 0 ≡ mk → mb < 2 ^ mk → ob < 2 ^ oc
+    → sequence lt ot mt (nl, nf, nm) (reverse (lsb oc ob) ++ (reverse (lsb mk mb) ++ (reverse (lsb lk lb) ++ rest)))
+        ≡ some ((get_or literals_length_baselines lc 0 + lb, 2 ^ oc + ob, get_or match_length_baselines mc 0 + mb), rest)
+unfolding and_then
+sequence-read lt ot mt nl nf nm lc lb lk mc mb mk oc ob rest el eo em bl small_l bm small_m small_o =
+    rw (el, eo, em, bl, bm,
+        number-lsb oc ob (reverse (lsb mk mb) ++ (reverse (lsb lk lb) ++ rest)) small_o,
+        number-lsb mk mb (reverse (lsb lk lb) ++ rest) small_m,
+        number-lsb lk lb rest small_l) refl
+
+-- Before the loop: no sequence is left to read.
+pub decodes-init : (lt ot mt : Table) (seqs : List Sequence) (states : ℕ × ℕ × ℕ)
+    → Decodes lt ot mt seqs (length seqs) states []
+unfolding decoding reverse reverse_aux
+decodes-init lt ot mt seqs states acc rest =
+    let none_left : length seqs - length seqs ≡ 0 = omega in
+    rw (none_left, drop-length seqs, append-nil acc) refl
+
+-- One more sequence, the i-th, (x, y, z): its extra bits after its updates, if it isn't the last.
+pub decodes-step :
+    (lt ot mt : Table) (seqs : List Sequence) (i : ℕ) (sl so sm nl nf nm x y z : ℕ) (w b : List ℕ)
+    (lc lb lk mc mb mk oc ob : ℕ)
+    → get_elem? seqs i ≡ some (x, y, z) → suc i ≤ length seqs
+    → Leads lt nl lc sl → Leads ot nf oc so → Leads mt nm mc sm
+    → get_or literals_length_baselines lc 0 + lb ≡ x → 2 ^ oc + ob ≡ y → get_or match_length_baselines mc 0 + mb ≡ z
+    → get_or literals_length_bits lc 0 ≡ lk → lb < 2 ^ lk
+    → get_or match_length_bits mc 0 ≡ mk → mb < 2 ^ mk → ob < 2 ^ oc
+    → ((length seqs ≤ suc i) × (b ≡ w))
+      ⊎ ((suc i < length seqs)
+         × (b ≡ ((w ++ lsb (entry ot nf).1 (so - (entry ot nf).2)) ++ lsb (entry mt nm).1 (sm - (entry mt nm).2))
+                  ++ lsb (entry lt nl).1 (sl - (entry lt nl).2)))
+    → ((length seqs ≤ suc i) → w ≡ [])
+    → Decodes lt ot mt seqs (suc i) (sl, so, sm) w
+    → Decodes lt ot mt seqs i (nl, nf, nm) (((b ++ lsb lk lb) ++ lsb mk mb) ++ lsb oc ob)
+unfolding decoding and_then if◌then◌else◌ reverse reverse_aux
+decodes-step lt ot mt seqs i sl so sm nl nf nm x y z w b lc lb lk mc mb mk oc ob
+    at fits leads_l leads_o leads_m vl vo vm bl small_l bm small_m small_o which empty before acc rest =
+    let n = length seqs in
+    let (l_in, l_sym, l_low, l_high) = leads_l in
+    let (o_in, o_sym, o_low, o_high) = leads_o in
+    let (m_in, m_sym, m_low, m_high) = leads_m in
+    let count : n - i ≡ suc (n - suc i) = omega fits in
+    let item : get_or seqs i (0, 0, 0) ≡ (x, y, z) =
+        some-injective _ _ (sym (get_elem?-eq-get_or seqs (0, 0, 0) (omega fits)) ∙ at) in
+    let dropped : drop i seqs ≡ (x, y, z) ∷ drop (suc i) seqs =
+        rw item at (drop-eq-get_or-cons seqs i (0, 0, 0) (omega fits)) in
+    let read = rw (vl, vo, vm) at
+        (sequence-read lt ot mt nl nf nm lc lb lk mc mb mk oc ob (reverse b ++ rest) l_sym o_sym m_sym bl small_l bm small_m small_o) in
+    elim which [
+      | inl last ↦
+          let (few, same) = last in
+          let zero_left : (n - suc i == 0) ≡ true = grind (few, fits) in
+          rw (count, rev3 b (lsb lk lb) (lsb mk mb) (lsb oc ob) rest, dropped, read, zero_left, same, empty few,
+              drop_of_length-le seqs few) refl
+      | inr more ↦
+          let (many, is) = more in
+          let left : (n - suc i == 0) ≡ false = grind many in
+          let uo = lsb (entry ot nf).1 (so - (entry ot nf).2) in
+          let um = lsb (entry mt nm).1 (sm - (entry mt nm).2) in
+          let ul = lsb (entry lt nl).1 (sl - (entry lt nl).2) in
+          rw (count, rev3 b (lsb lk lb) (lsb mk mb) (lsb oc ob) rest, dropped, read, left, is, rev3 w uo um ul rest,
+              update-leads lt nl lc sl (reverse um ++ (reverse uo ++ (reverse w ++ rest))) leads_l,
+              update-leads mt nm mc sm (reverse uo ++ (reverse w ++ rest)) leads_m,
+              update-leads ot nf oc so (reverse w ++ rest) leads_o,
+              before (acc ++ [ (x, y, z) ]) rest, append_assoc acc [ (x, y, z) ] (drop (suc i) seqs)) refl
+    ]
+
+-- After the loop: the first states, then the sequences
+pub encodes-final : (lt ot mt : Table) (seqs : List Sequence) (sl so sm : ℕ) (w : List ℕ)
+    → sl < 2 ^ lt.0 → so < 2 ^ ot.0 → sm < 2 ^ mt.0
+    → Decodes lt ot mt seqs 0 (sl, so, sm) w
+    → Encodes lt ot mt seqs (((w ++ lsb mt.0 sm) ++ lsb ot.0 so) ++ lsb lt.0 sl)
+unfolding and_then
+encodes-final lt ot mt seqs sl so sm w small_l small_o small_m dec rest =
+    let all : length seqs - 0 ≡ length seqs = omega in
+    let whole = rw all at (dec [] rest) in
+    rw (rev3 w (lsb mt.0 sm) (lsb ot.0 so) (lsb lt.0 sl) rest,
+        number-lsb lt.0 sl (reverse (lsb ot.0 so) ++ (reverse (lsb mt.0 sm) ++ (reverse w ++ rest))) small_l,
+        number-lsb ot.0 so (reverse (lsb mt.0 sm) ++ (reverse w ++ rest)) small_o,
+        number-lsb mt.0 sm (reverse w ++ rest) small_m, whole) refl

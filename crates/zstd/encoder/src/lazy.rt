@@ -1,0 +1,570 @@
+//! libzstd 1.4.8's lazy searches, ported tie-break for tie-break: `lazy` is
+//! `ZSTD_compressBlock_lazy_generic` (`lib/compress/zstd_lazy.c`) with the hash chains of
+//! `ZSTD_HcFindBestMatch_generic` (`find`), or the binary trees of `ZSTD_BtFindBestMatch`
+//! (`find_in_tree`), for a depth of 0 (greedy), 1 (lazy) or 2 (lazy2, and btlazy2 with the trees), as
+//! one call of `ZSTD_compress` runs it: no dictionary, and the whole input in one window. That file
+//! is Copyright (c) 2016-2020, Yann Collet, Facebook, Inc., all rights reserved, under the BSD
+//! license of libzstd's `LICENSE`.
+//!
+//! The tables hold libzstd's indexes, a position plus 1, modulo 2^32, and 0 for none. A candidate
+//! has to be below the position's index and at least `low`, libzstd's `lowLimit`; past 4 GiB, where
+//! the indexes start again from 0, the search only finds positions since they did.
+//!
+//! As in `fast.rt`, nothing is proved of the tables: each match is counted from its first byte.
+//! Two things differ from libzstd, for speed, and can't change what is found: before it counts a
+//! candidate, `find` compares the 4 bytes that end where a longer match would, not only the last
+//! of them; and a candidate's first 8 bytes are counted without a call.
+
+use crate::fast::{catch_up, checked, count, extend, hash, kept, read32, read64, same4};
+use crate::matches::value_of;
+
+/// ZSTD_DUBT_UNSORTED_MARK
+const UNSORTED: u32 = 1;
+
+ghost { from Rattle.core.specs.Numbers.Bits use little_endian };
+
+/// ZSTD_highbit32: the place of the highest 1 of x
+#[inline(always)]
+fn high(x: usize) -> usize
+    requires { 1 ≤ x }
+    ensures { result ≤ 63 }
+{
+    63 - (x as u64).leading_zeros() as usize
+}
+
+/// The lowest 32 bits
+#[inline(always)]
+fn low32(x: usize) -> u32
+    ensures { result ≤ x }
+{
+    (x % 4294967296) as u32
+}
+
+/// The hash chains or, for a search with `TREE`, the binary trees. `table` has the last index of
+/// each hash of `key`. For chains, `chain` has the one before each index with its hash, by its
+/// lowest bits. For trees it has two links for each index: to one whose bytes are smaller, and to
+/// one whose bytes are larger; or, until it is sorted, the one before it with its hash, and
+/// `UNSORTED`. The positions before `next`, libzstd's `nextToUpdate`, are in them.
+#[derive(Drop)]
+pub struct Tables {
+    table: Vec<u32>,
+    chain: Vec<u32>,
+    hlog: usize,
+    mask: usize,
+    key: u64,
+    /// The size of the window
+    window: usize,
+    /// How many positions of a chain are tried
+    tries: usize,
+    next: usize,
+    ghost fits: {
+        (1 ≤ hlog) × (hlog ≤ 32) × (length table ≡ 2 ^ hlog) × (mask < length chain) × (mask % 2 ≡ 1) × (mask < 2 ^ 32)
+        × (window < 2 ^ 31)
+    },
+}
+
+impl Tables {
+    /// Empty tables
+    pub fn new(hlog: usize, clog: usize, key: u64, wlog: usize, tries: usize) -> Tables
+        requires { (1 ≤ hlog) × (hlog ≤ 32) × (1 ≤ clog) × (clog ≤ 32) × (wlog ≤ 30) }
+    {
+        Tables {
+            table: vec![0; 1 << hlog],
+            chain: vec![0; 1 << clog],
+            hlog,
+            mask: (1 << clog) - 1,
+            key,
+            window: 1 << wlog,
+            tries,
+            next: 0,
+        }
+    }
+
+    /// ZSTD_buildSeqStore: before a block at `start`, after a very long match, only its last
+    /// positions go in the tables.
+    pub fn skip(&mut self, start: usize) {
+        let next = self.next;
+        if next < start && start - next > 384 {
+            let more = start - next - 384;
+            self.next = start - (if more < 192 { more } else { 192 });
+        }
+    }
+}
+
+/// `count`, out of line
+#[inline(never)]
+fn more(data: &[u8], c: usize, p: usize, end: usize) -> usize
+    requires { (c < p) × (p ≤ end) × (end ≤ length data.now) }
+    ensures { (p + result ≤ end) × specs.Repeats data.now p (p - c) result }
+{
+    count(data, c, p, end)
+}
+
+/// The same, `first` being the 8 bytes at `p`
+#[inline(always)]
+fn count_first(data: &[u8], c: usize, p: usize, end: usize, first: u64) -> usize
+    requires {
+        (c < p) × (p + 8 ≤ end) × (end ≤ length data.now) × (little_endian 8 first ≡ take 8 (drop p data.now))
+    }
+    ensures { (p + result ≤ end) × specs.Repeats data.now p (p - c) result }
+{
+    let diff = read64(data, c) ^ first;
+    if diff != 0 {
+        return (diff.trailing_zeros() / 8) as usize;
+    }
+    8 + more(data, c + 8, p + 8, end)
+}
+
+/// ZSTD_HcFindBestMatch_generic: the longest match at `p` among the last positions with its hash,
+/// up to `tries` of them, and how far back it is; or a length of 3. First it puts the positions up
+/// to `p` in the tables.
+#[inline(always)]
+fn find(data: &[u8], p: usize, end: usize, t: &mut Tables) -> (usize, usize)
+    requires { (p + 8 ≤ end) × (end ≤ length data.now) }
+    ensures {
+        3 < result.0 → (1 ≤ result.1) × (result.1 ≤ p) × (result.1 < 2 ^ 32) × (p + result.0 ≤ end)
+            × specs.Repeats data.now p result.1 result.0
+    }
+{
+    let (hlog, mask, key, window, tries) = (t.hlog, t.mask, t.key, t.window, t.tries);
+    let mut next = t.next;
+    t.next = p;
+    let table = t.table.as_mut_slice();
+    let chain = t.chain.as_mut_slice();
+    'insert: while next < p {
+        let h = hash(data, next, key, hlog);
+        next += 1;
+        chain[next & mask] = table[h];
+        table[h] = low32(next);
+    }
+    let mut m = table[hash(data, p, key, hlog)] as usize;
+    // the window, and the positions whose links are still in the chains, as indexes
+    let curr = low32(p + 1) as usize;
+    let most = if p < window { p } else { window };
+    let low = if most < curr { curr - most } else { 0 };
+    let span = curr - low;
+    let min_chain = if curr > mask + 1 { curr - (mask + 1) } else { 0 };
+    let first = read64(data, p);
+    let mut best = 3;
+    let mut far = 0;
+    // a longer match has the best one's last 3 bytes and the byte after: those, and where they are
+    // for the candidate of index 1
+    let mut want = read32(data, p);
+    let mut at = p + 1 - curr;
+    let mut left = tries;
+    'chain: while left > 0 && m.wrapping_sub(low) < span {
+        if read32(data, m + at - 1) == want {
+            let d = curr - m;
+            let n = count_first(data, p - d, p, end, first);
+            if n > best {
+                best = n;
+                far = d;
+                if p + n == end {
+                    return (best, far);
+                }
+                want = read32(data, p + n - 3);
+                at = p + n - 2 - curr;
+            }
+        }
+        if m <= min_chain {
+            break 'chain;
+        }
+        m = chain[m & mask] as usize;
+        left -= 1;
+    }
+    (best, far)
+}
+
+/// `find`, out of line, for `better`
+#[inline(never)]
+fn find_apart(data: &[u8], p: usize, end: usize, t: &mut Tables) -> (usize, usize)
+    requires { (p + 8 ≤ end) × (end ≤ length data.now) }
+    ensures {
+        3 < result.0 → (1 ≤ result.1) × (result.1 ≤ p) × (result.1 < 2 ^ 32) × (p + result.0 ≤ end)
+            × specs.Repeats data.now p result.1 result.0
+    }
+{
+    find(data, p, end, t)
+}
+
+/// ZSTD_insertDUBT1: sorts the index `curr`, of the position `p`, into the tree of those with its
+/// hash, in `left` steps at most. The links of the indexes up to `limit` aren't followed.
+#[inline(always)]
+fn sort(
+    data: &[u8],
+    p: usize,
+    end: usize,
+    curr: usize,
+    chain: &mut [u32],
+    half: usize,
+    window: usize,
+    tries: usize,
+    limit: usize,
+)
+    requires {
+        (p < end) × (end ≤ length data.now) × (1 ≤ curr) × (curr ≤ p + 1) × (2 * half + 1 < length chain.old)
+    }
+    ensures { length chain.new ≡ length chain.old }
+{
+    let base = p + 1 - curr;
+    let low = if curr - 1 > window { curr - window } else { 1 };
+    // where the next smaller one goes, and the next larger one, and how many bytes the ones found so
+    // far share with this one
+    let mut smaller = 2 * (curr & half);
+    let mut larger = smaller + 1;
+    let mut m = chain[smaller] as usize;
+    let mut same_smaller = 0;
+    let mut same_larger = 0;
+    let mut left = tries;
+    'down: while left > 0 && m > low && m < curr {
+        left -= 1;
+        let next = 2 * (m & half);
+        let c = base + m - 1;
+        let same = if same_smaller < same_larger { same_smaller } else { same_larger };
+        let n = same + count(data, c + same, p + same, end);
+        if p + n == end {
+            break 'down;
+        }
+        if data[c + n] < data[p + n] {
+            chain[smaller] = m as u32;
+            same_smaller = n;
+            if m <= limit {
+                smaller = larger;
+                break 'down;
+            }
+            smaller = next + 1;
+            m = chain[next + 1] as usize;
+        } else {
+            chain[larger] = m as u32;
+            same_larger = n;
+            if m <= limit {
+                larger = smaller;
+                break 'down;
+            }
+            larger = next;
+            m = chain[next] as usize;
+        }
+    }
+    chain[smaller] = 0;
+    chain[larger] = 0;
+}
+
+/// ZSTD_BtFindBestMatch: as `find`, with the trees (libzstd's DUBT). First it puts the positions up
+/// to `p` in the tables, unsorted; then it sorts the last ones with the hash of `p`; then it looks for
+/// `p` in their tree, and sorts it in on the way. The bytes that a tree's order says are the same
+/// aren't compared, so at the end the match found is counted from its first byte.
+#[inline(never)]
+fn find_in_tree(data: &[u8], p: usize, end: usize, t: &mut Tables) -> (usize, usize)
+    requires { (p + 8 ≤ end) × (end ≤ length data.now) × (end ≤ p + 131072) }
+    ensures {
+        3 < result.0 → (1 ≤ result.1) × (result.1 ≤ p) × (result.1 < 2 ^ 32) × (p + result.0 ≤ end)
+            × specs.Repeats data.now p result.1 result.0
+    }
+{
+    let (hlog, half, key, window, tries) = (t.hlog, t.mask / 2, t.key, t.window, t.tries);
+    let mut next = t.next;
+    if p < next {
+        return (0, 0);
+    }
+    let table = t.table.as_mut_slice();
+    let chain = t.chain.as_mut_slice();
+    'insert: while next < p {
+        let h = hash(data, next, key, hlog);
+        next += 1;
+        let slot = 2 * (next & half);
+        chain[slot] = table[h];
+        chain[slot + 1] = UNSORTED;
+        table[h] = low32(next);
+    }
+    let h = hash(data, p, key, hlog);
+    let newest = table[h] as usize;
+    let curr = low32(p + 1) as usize;
+    let base = p + 1 - curr;
+    let low = if curr > window + 1 { curr - window } else { 1 };
+    let oldest = if half < curr { curr - half } else { 0 };
+    let limit = if oldest < low { low } else { oldest };
+    // the last ones, unsorted: their second links become a chain back
+    let mut m = newest;
+    let mut before = 0;
+    let mut left = tries;
+    'unsorted: while left > 1 && m > limit && m < curr && chain[2 * (m & half) + 1] == UNSORTED {
+        let slot = 2 * (m & half);
+        chain[slot + 1] = before;
+        before = m as u32;
+        m = chain[slot] as usize;
+        left -= 1;
+    }
+    if m > limit && m < curr && chain[2 * (m & half) + 1] == UNSORTED {
+        let slot = 2 * (m & half);
+        chain[slot] = 0;
+        chain[slot + 1] = 0;
+    }
+    'sorting: while before != 0 && left < tries {
+        let m = before as usize;
+        if m >= curr {
+            break 'sorting;
+        }
+        before = chain[2 * (m & half) + 1];
+        sort(data, base + m - 1, end, m, chain, half, window, left, limit);
+        left += 1;
+    }
+    // down the tree
+    table[h] = curr as u32;
+    let mut smaller = 2 * (curr & half);
+    let mut larger = smaller + 1;
+    let mut same_smaller = 0;
+    let mut same_larger = 0;
+    let mut best = 0;
+    let mut far = 0;
+    let mut cost = 29;
+    let mut reach = p + 9;
+    let mut m = newest;
+    let mut left = tries;
+    'down: while left > 0 && m > low && m < curr {
+        left -= 1;
+        let next = 2 * (m & half);
+        let c = base + m - 1;
+        let same = if same_smaller < same_larger { same_smaller } else { same_larger };
+        let n = same + count(data, c + same, p + same, end);
+        if n > best {
+            if c + n > reach {
+                reach = c + n;
+            }
+            // libzstd takes the first offset as is and the second plus 2
+            if 4 * (n - best) + cost > high(curr - m + 1) {
+                best = n;
+                far = curr - m;
+                cost = high(far + 3);
+            }
+            if p + n == end {
+                break 'down;
+            }
+        }
+        if data[c + n] < data[p + n] {
+            chain[smaller] = m as u32;
+            same_smaller = n;
+            if m <= oldest {
+                smaller = larger;
+                break 'down;
+            }
+            smaller = next + 1;
+            m = chain[next + 1] as usize;
+        } else {
+            chain[larger] = m as u32;
+            same_larger = n;
+            if m <= oldest {
+                larger = smaller;
+                break 'down;
+            }
+            larger = next;
+            m = chain[next] as usize;
+        }
+    }
+    chain[smaller] = 0;
+    chain[larger] = 0;
+    // not again the positions of a repeated pattern
+    t.next = reach - 8;
+    if best < 4 || count(data, p - far, p, end) < best {
+        return (0, 0);
+    }
+    (best, far)
+}
+
+/// The match found so far (where it starts, how far back it is, how long, and its cost: 0 for a
+/// repeat of `off1`, else the highest bit of its Offset_Value), or one that repeats `off1` at `ip`,
+/// if that isn't what is found already, and it saves more, a byte counting for `weight`
+#[inline(always)]
+fn repeat(
+    data: &[u8],
+    ip: usize,
+    end: usize,
+    off1: usize,
+    weight: usize,
+    found: (usize, usize, usize, usize),
+) -> (usize, usize, usize, usize)
+    requires {
+        (ip + 8 ≤ end) × (end ≤ length data.now) × (end ≤ ip + 131072) × (off1 ≤ ip) × (off1 < 2 ^ 32)
+        × (weight ≤ 4) × (found.2 ≤ 131072) × (found.3 ≤ 63)
+    }
+    ensures { (low : ℕ) → low ≤ ip → specs.Found data.now low end found → specs.Found data.now low end result }
+{
+    let (_, _, m, cost) = found;
+    if cost > 0 && off1 > 0 && same4(data, ip - off1, ip) {
+        let r = extend(data, ip, ip - off1, 4, end);
+        if r * weight + cost > m * weight + 1 {
+            return (ip, off1, r, 0);
+        }
+    }
+    found
+}
+
+/// The longest match at `ip` in the chains or trees, and whether it saves more than the one found so
+/// far, by more than `edge`
+#[inline(always)]
+fn longer<const TREE: bool>(
+    data: &[u8],
+    ip: usize,
+    end: usize,
+    edge: usize,
+    found: (usize, usize, usize, usize),
+    t: &mut Tables,
+) -> ((usize, usize, usize, usize), bool)
+    requires {
+        (ip + 8 ≤ end) × (end ≤ length data.now) × (end ≤ ip + 131072) × (edge ≤ 7) × (found.2 ≤ 131072)
+        × (found.3 ≤ 63)
+    }
+    ensures { result.1 ≡ true → specs.Found data.now ip end result.0 }
+{
+    let (m, d) = if TREE { find_in_tree(data, ip, end, t) } else { find_apart(data, ip, end, t) };
+    if m < 4 {
+        return (found, false);
+    }
+    let cost = high(d + 3);
+    ((ip, d, m, cost), m * 4 + found.3 > found.2 * 4 + edge + cost)
+}
+
+/// The match found at `ip0`, or a better one that starts later: libzstd's loop for lazy and, if
+/// `twice`, lazy2
+#[inline(never)]
+fn better<const TREE: bool>(
+    data: &[u8],
+    ip0: usize,
+    end: usize,
+    off1: usize,
+    twice: bool,
+    first: (usize, usize, usize, usize),
+    t: &mut Tables,
+) -> (usize, usize, usize, usize)
+    requires { (end ≤ length data.now) × (end ≤ ip0 + 131072) × (off1 ≤ ip0) × (off1 < 2 ^ 32) }
+    requires found { specs.Found data.now ip0 end first }
+    ensures { specs.Found data.now ip0 end result }
+{
+    let mut ip = ip0;
+    let mut found = first;
+    'deeper: while ip + 8 < end {
+        ip += 1;
+        found = repeat(data, ip, end, off1, 3, found);
+        let (next, better) = longer::<TREE>(data, ip, end, 4, found, t);
+        if better {
+            found = next;
+            continue 'deeper;
+        }
+        if !twice || ip + 8 >= end {
+            return found;
+        }
+        ip += 1;
+        found = repeat(data, ip, end, off1, 4, found);
+        let (next, better) = longer::<TREE>(data, ip, end, 7, found, t);
+        if !better {
+            return found;
+        }
+        found = next;
+    }
+    found
+}
+
+/// The match that libzstd's loop takes at `ip`, at a depth of 0 to 2: at 0, a repeat of `off1` at
+/// the next byte, or else the longest in the chains; deeper, the best of both and of those that
+/// `better` finds after it. One from the chains is moved back while it can be, not before
+/// `anchor`. Where it starts, how far back it is, how long, and whether it came from the chains; or
+/// a length of 0.
+#[inline(always)]
+fn choose<const TREE: bool>(
+    data: &[u8],
+    ip: usize,
+    end: usize,
+    off1: usize,
+    depth: usize,
+    anchor: usize,
+    t: &mut Tables,
+) -> (usize, usize, usize, bool)
+    requires {
+        (anchor ≤ ip) × (ip + 9 ≤ end) × (end ≤ length data.now) × (end ≤ ip + 131072) × (off1 ≤ ip)
+        × (off1 < 2 ^ 32)
+    }
+    ensures {
+        0 < result.2 → (anchor ≤ result.0) × (1 ≤ result.1) × (result.1 ≤ result.0) × (result.1 < 2 ^ 32)
+            × (ip + 4 ≤ result.0 + result.2) × (result.0 + result.2 ≤ end)
+            × specs.Repeats data.now result.0 result.1 result.2
+    }
+{
+    let mut r = 0;
+    if off1 > 0 && same4(data, ip + 1 - off1, ip + 1) {
+        r = extend(data, ip + 1, ip + 1 - off1, 4, end);
+        if depth == 0 {
+            return (ip + 1, off1, r, false);
+        }
+    }
+    let (m, d) = if TREE { find_in_tree(data, ip, end, t) } else { find(data, ip, end, t) };
+    let mut found = (ip + 1, off1, r, 0);
+    if m > 3 && m > r {
+        found = (ip, d, m, high(d + 3));
+    } else if r == 0 {
+        return (ip, 0, 0, false);
+    }
+    if depth > 0 {
+        found = better::<TREE>(data, ip, end, off1, depth == 2, found, t);
+    }
+    let (s, d, m, cost) = found;
+    if cost == 0 {
+        return (s, d, m, false);
+    }
+    let (q, _, n) = catch_up(data, s, s - d, m, anchor, 0);
+    (q, d, n, true)
+}
+
+/// The same as `fast` (`fast.rt`) by ZSTD_compressBlock_lazy_generic with the chains, at a depth of
+/// 0 (greedy), 1 (lazy) or 2 (lazy2); or with the trees, if `TREE`; with libzstd's Offset_Values, if
+/// `EXACT`
+#[inline(never)]
+pub fn lazy<const TREE: bool, const EXACT: bool>(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    t: &mut Tables,
+    depth: usize,
+    offsets: (usize, usize),
+    rep: (usize, usize, usize),
+) -> (Vec<u8>, Vec<(usize, usize, usize)>, (usize, usize, usize), (usize, usize))
+    requires { (start ≤ end) × (end ≤ length data.now) × (end - start ≤ 131072) }
+    ensures { specs.Executes data.now start end rep result.2 result.0 result.1 }
+{
+    let mut lits = Vec::with_capacity(131072);
+    let mut seqs = Vec::with_capacity(16384);
+    let mut reps = rep;
+    let mut anchor = start;
+    let mut ip = if start == 0 { 1 } else { start };
+    let (mut off1, mut off2, saved) = checked(ip, t.window, offsets);
+    'search: while ip + 8 < end {
+        let (p, d, m, from_table) = choose::<TREE>(data, ip, end, off1, depth, anchor, t);
+        if m == 0 {
+            // further and further, the longer no match is found (kSearchStrength)
+            ip += ((ip - anchor) >> 8) + 1;
+            continue 'search;
+        }
+        if from_table {
+            off2 = off1;
+            off1 = d;
+        }
+        lits.extend_from_slice(&data[anchor..p]);
+        let (ov, after) = value_of::<EXACT>(d, p - anchor, reps, from_table);
+        seqs.push((p - anchor, ov, m));
+        reps = after;
+        ip = p + m;
+        anchor = ip;
+        // Repeated_Offset2 right after the match, as long as it goes on
+        'again: while ip + 8 <= end && off2 > 0 && same4(data, ip - off2, ip) {
+            let r = extend(data, ip, ip - off2, 4, end);
+            let swapped = off2;
+            off2 = off1;
+            off1 = swapped;
+            let (ov, after) = value_of::<EXACT>(off1, 0, reps, false);
+            seqs.push((0, ov, r));
+            reps = after;
+            ip += r;
+            anchor = ip;
+        }
+    }
+    lits.extend_from_slice(&data[anchor..end]);
+    (lits, seqs, reps, kept(off1, off2, saved))
+}

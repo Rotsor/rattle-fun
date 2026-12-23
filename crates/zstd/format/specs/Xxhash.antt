@@ -1,0 +1,109 @@
+-- XXH64 with the seed 0: version 0.1.1 of xxHash's doc/xxhash_spec.md, which RFC 8878 cites as
+-- [XXHASH] for the Content_Checksum. Arithmetic wraps at 2^64, as the spec's "unsigned 64-bit
+-- integers" do.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use rotate_left
+from Rattle.format.specs.Bytes use from_le
+from Rattle.format.specs.Parser use if◌then◌else◌, ◌≤?◌
+from Rattle.format.types use xxhash-PRIME64_1, xxhash-PRIME64_2, xxhash-PRIME64_3, xxhash-PRIME64_4, xxhash-PRIME64_5
+from native.List use drop, get_or, length, set, take
+from std.List use List, [], ◌∷◌
+
+abbrev pub prime1 : ℕ
+prime1 = xxhash-PRIME64_1
+
+abbrev pub prime2 : ℕ
+prime2 = xxhash-PRIME64_2
+
+abbrev pub prime3 : ℕ
+prime3 = xxhash-PRIME64_3
+
+abbrev pub prime4 : ℕ
+prime4 = xxhash-PRIME64_4
+
+abbrev pub prime5 : ℕ
+prime5 = xxhash-PRIME64_5
+
+abbrev pub wadd : ℕ → ℕ → ℕ
+wadd a b = (a + b) % 2 ^ 64
+
+abbrev pub wsub : ℕ → ℕ → ℕ
+wsub a b = (a + 2 ^ 64 - b) % 2 ^ 64
+
+abbrev pub wmul : ℕ → ℕ → ℕ
+wmul a b = a * b % 2 ^ 64
+
+abbrev pub rotl : ℕ → ℕ → ℕ
+rotl x r = rotate_left 64 x r
+
+-- a lane: the first n bytes, little-endian
+abbrev pub lane : ℕ → List ℕ → ℕ
+lane n bytes = from_le (take n bytes)
+
+abbrev pub round : ℕ → ℕ → ℕ
+round acc input = wmul (rotl (wadd acc (wmul input prime2)) 31) prime1
+
+abbrev pub merge : ℕ → ℕ → ℕ
+merge acc a = wadd (wmul (bit_xor acc (round 0 a)) prime1) prime4
+
+-- Step 1: the four accumulators at the start
+abbrev pub initial : List ℕ
+initial = wadd prime1 prime2 ∷ prime2 ∷ 0 ∷ wsub 0 prime1 ∷ []
+
+-- Step 2: a stripe of 32 bytes is a lane of 8 for each accumulator. The first k of them, done.
+abbrev pub stripe : ℕ → List ℕ → List ℕ → List ℕ
+stripe zero accs bytes = accs
+stripe (suc k) accs bytes =
+    set (stripe k accs bytes) k (round (get_or (stripe k accs bytes) k 0) (lane 8 (drop (8 * k) bytes)))
+
+-- the accumulators after k stripes, and the bytes after those
+abbrev pub stripes : ℕ → List ℕ → List ℕ → List ℕ × List ℕ
+stripes zero accs bytes = (accs, bytes)
+stripes (suc k) accs bytes = stripes k (stripe 4 accs bytes) (drop 32 bytes)
+
+-- Step 3: the accumulators converge, and then each of the first k merges in
+abbrev pub merges : ℕ → ℕ → List ℕ → ℕ
+merges zero acc accs = acc
+merges (suc k) acc accs = merge (merges k acc accs) (get_or accs k 0)
+
+abbrev pub converge : List ℕ → ℕ
+converge accs =
+    merges 4
+      (wadd (wadd (wadd (rotl (get_or accs 0 0) 1) (rotl (get_or accs 1 0) 7)) (rotl (get_or accs 2 0) 12))
+        (rotl (get_or accs 3 0) 18))
+      accs
+
+-- Step 5: k lanes of 8 bytes, then one of 4 if there are 4 bytes, then k single bytes
+abbrev pub eights : ℕ → ℕ → List ℕ → ℕ × List ℕ
+eights zero acc bytes = (acc, bytes)
+eights (suc k) acc bytes =
+    eights k (wadd (wmul (rotl (bit_xor acc (round 0 (lane 8 bytes))) 27) prime1) prime4) (drop 8 bytes)
+
+abbrev pub four : ℕ → List ℕ → ℕ × List ℕ
+four acc bytes =
+    if 4 ≤? length bytes
+    then (wadd (wmul (rotl (bit_xor acc (wmul (lane 4 bytes) prime1)) 23) prime2) prime3, drop 4 bytes)
+    else (acc, bytes)
+
+abbrev pub ones : ℕ → ℕ → List ℕ → ℕ
+ones zero acc bytes = acc
+ones (suc k) acc bytes = ones k (wmul (rotl (bit_xor acc (wmul (lane 1 bytes) prime5)) 11) prime1) (drop 1 bytes)
+
+-- Step 6
+abbrev pub avalanche : ℕ → ℕ
+avalanche acc =
+    let a = wmul (bit_xor acc (acc / 2 ^ 33)) prime2 in
+    let b = wmul (bit_xor a (a / 2 ^ 29)) prime3 in
+    bit_xor b (b / 2 ^ 32)
+
+-- Steps 1 to 3 run only on an input of 32 bytes or more; step 4 adds the input's length.
+abbrev pub xxh64 : List ℕ → ℕ
+xxh64 input =
+    let start : ℕ × List ℕ =
+      if 32 ≤? length input
+      then (converge (stripes (length input / 32) initial input).0, (stripes (length input / 32) initial input).1)
+      else (prime5, input) in
+    let fives : ℕ × List ℕ = eights ((length start.1) / 8) (wadd start.0 (length input)) start.1 in
+    let last : ℕ × List ℕ = four fives.0 fives.1 in
+    avalanche (ones (length last.1) last.0 last.1)

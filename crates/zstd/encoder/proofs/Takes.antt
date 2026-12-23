@@ -1,0 +1,59 @@
+-- That each block takes some of its input, which the `loop` of blocks needs. These are copies of
+-- lemmas in `//zstd/format`'s proofs, which another crate can't import.
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.format.specs.Bytes use bytes, number
+from Rattle.format.specs.Frame use Blocks, block, content
+from Rattle.format.specs.Parser use
+    Parser, and_then, lift, pure, with, if◌then◌else◌, ◌>>=◌, ◌>>◌, ◌≤?◌
+from Rattle.format.specs.Parsing use
+    Takes, takes-bind, takes-fail, takes-if, takes-less, takes-next, takes-pure, takes-require
+from native.List use drop, length, take
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+bytes-gave : {n : ℕ} {input front rest : List ℕ}
+    → bytes n input ≡ some (front, rest)
+    → (n ≤ length input) × (front ≡ take n input) × (rest ≡ drop n input)
+unfolding bytes if◌then◌else◌
+bytes-gave {n} {input} {front} {rest} is = by (n ≤? length input) refl
+  where
+    by : (c : Bool) → (n ≤? length input) ≡ c
+        → (n ≤ length input) × (front ≡ take n input) × (rest ≡ drop n input)
+    by true c =
+        let it : some (take n input, drop n input) ≡ some (front, rest) = rw c at is in
+        (grind c, cc, cc)
+    by false c = absurd (cc (rw c at is))
+
+takes-bytes : (n : ℕ) → Takes n (bytes n)
+takes-bytes n = record {
+  after = λ input found is.
+      let it = bytes-gave {front = found.0} {rest = found.1} is in (n, omega, it.0, it.2);
+}
+
+takes-lift : {A : Type 0} (o : Option A) → Takes 0 (lift o)
+unfolding with
+takes-lift none = record { after = λ input found is. absurd cc }
+takes-lift (some x) = record { after = λ input found is. (0, omega, omega, cc) }
+
+takes-down : {A : Type 0} {n m : ℕ} {p : Parser A} → Takes n p → m ≤ n → Takes m p
+takes-down it le = record {
+  after = λ input found is. let a = it.after input found is in (a.0, omega (a.1, le), a.2, a.3);
+}
+
+takes-number : (k : ℕ) → Takes k (number k)
+unfolding number
+takes-number k = takes-bind (takes-bytes k) λ _. takes-pure
+
+takes-content : (r kind size : ℕ) (now : Blocks) → Takes 0 (content r kind size now)
+takes-content r kind size now =
+    takes-if _ (takes-less (takes-bind (takes-bytes _) λ _. takes-pure))
+      (takes-if _ (takes-less (takes-bind takes-next λ _. takes-pure))
+        (takes-if _ (takes-less (takes-bind (takes-bytes _) λ _. takes-lift _)) takes-fail))
+
+pub takes-block : (r : ℕ) (now : Blocks) → Takes 1 (block r now)
+takes-block r now =
+    takes-bind (takes-down (takes-number 3) omega) λ header.
+      takes-bind (takes-bind (takes-require _) λ _. takes-content _ _ _ _) λ _. takes-pure

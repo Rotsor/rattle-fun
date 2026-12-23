@@ -1,0 +1,830 @@
+-- The goals of the sequences' backward pass (`src/sequences.rt`, stage 9): the codes found once
+-- (`codings`), the tables' words (`table_infos`, `infos`), each state checked in one subtraction
+-- (`lead`), and the pass itself (`encode`).
+from RattleGenerated.Prelude use ThisTarget
+mod Encode {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+use Rattle.encoder.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Numbers.Integers.Bits use one_shifted
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
+from RattleLanguage.Target use address_space
+from Rattle.encoder.specs use count_bytes, Bits, Coding, Codings, Decodes, Encodes, Info, Infos, Leads, TableInfos, lsb, pack, written
+from Rattle.encoder.crate.proofs.Writer {𝓁} use resized, joined_lt, lsb_joined, written-add, written-zero, closed, lsb-one, Bits-written, bytes-of
+from Rattle.encoder.crate.proofs.Decoding use bits3, decodes-init, decodes-step, encodes-final
+from Rattle.encoder.crate.proofs.Section use custom-read
+from Rattle.encoder.crate.proofs.Stable use description-append
+from Rattle.format.specs.Fse use Table, description, entry, table
+from Rattle.format.specs.Parser use ◌leaving◌
+from Rattle.format.specs.Parsing use read
+from Rattle.format.specs.Tables use
+    literals_length_baselines, literals_length_bits, match_length_baselines, match_length_bits
+from native.Bits use two-pow-pos
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, get_or-append, get_or-append_right, length, length-append, length-eq-zero_iff, take
+from native.Nat use div-lt_iff_lt-mul, mod-eq_of_lt, mod-lt, pow-le-pow_right
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use none, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- one subtraction checks a state
+
+-- The word x of a state, whose key is its baseline plus 2^log plus 4096 times its symbol: if y
+-- plus 4096 c, less the key, is below 2^bits, then c is the state's symbol and the state leads to
+-- y less 2^log.
+pub check-leads : (t : Table) (x y c d : ℕ) → Info t x → x < 2 ^ 64 → 2 ^ t.0 ≤ y → y < 2 ^ t.0 + 2 ^ t.0 → c < 64
+    → d ≡ (y + c * 2 ^ 12 % 2 ^ 64 + 2 ^ 64 - x / 2 ^ 32) % 2 ^ 64
+    → d / 2 ^ (x / 2 ^ 16 % 256) ≡ 0
+    → Leads t (x % 65536 - 2 ^ t.0) c (y - 2 ^ t.0) × (2 ^ t.0 ≤ x % 65536) × (x % 65536 < 2 ^ t.0 + 2 ^ t.0)
+      × (x / 2 ^ 16 % 256 ≡ (entry t (x % 65536 - 2 ^ t.0)).1)
+      × (d ≡ y - 2 ^ t.0 - (entry t (x % 65536 - 2 ^ t.0)).2)
+      × (x / 2 ^ 16 % 256 ≤ 9) × (d < 2 ^ (x / 2 ^ 16 % 256))
+check-leads t x y c d (log9, lo, hi, bits_is, bits9, base512, key) x64 ylo yhi c64 d_is none_left =
+    let K = x / 2 ^ 16 % 256 in
+    let e = entry t (x % 65536 - 2 ^ t.0) in
+    let pk : 2 ^ K ≤ 2 ^ 9 = pow-le-pow_right {n = 2} omega {i = K} {j = 9} bits9 in
+    let ps : 2 ^ t.0 ≤ 2 ^ 9 = pow-le-pow_right {n = 2} omega {i = t.0} {j = 9} log9 in
+    let dk : d < 1 * 2 ^ K = (div-lt_iff_lt-mul (two-pow-pos K)).0 (omega none_left) in
+    let cm : c * 2 ^ 12 % 2 ^ 64 ≡ c * 4096 = mod-eq_of_lt (omega c64) in
+    let d' : d ≡ (y + c * 4096 + 18446744073709551616 - (e.2 + 2 ^ t.0 + 4096 * e.0)) % 18446744073709551616 =
+        rw (cm, key) at d_is in
+    let small : d < 512 = omega (dk, pk) in
+    let key_small : e.2 + 2 ^ t.0 + 4096 * e.0 < 4294967296 = omega (key, x64) in
+    let sym_is : e.0 ≡ c = omega (d', small, base512, ylo, yhi, ps, c64, key_small) in
+    let low : e.2 ≤ y - 2 ^ t.0 = omega (d', small, base512, ylo, yhi, ps, c64, sym_is, key_small) in
+    let d_eq : d ≡ y - 2 ^ t.0 - e.2 = omega (d', small, base512, ylo, yhi, ps, c64, sym_is, low, key_small) in
+    let k_is : K ≡ e.1 = sym bits_is in
+    let dk2 : d < 2 ^ K = omega dk in
+    let dk3 : d < 2 ^ e.1 = rw k_is at dk2 in
+    ((omega (lo, hi), sym_is, low, omega (d_eq, dk3, low)),
+     lo, hi, k_is, d_eq, bits9, dk2)
+
+-- ---- lead
+
+pub sequences-lead-overflow_shr-d-2 : needs.sequences-lead-overflow_shr-d-2-goal
+sequences-lead-overflow_shr-d-2 known =
+    let (len, at_le, sym_small, words, ylo, yhi) = known.requires in
+    let index_small : known.index.result < 512 = rw known.index.is (mod-lt known.wrapping_add-2.result {m = 512} omega) in
+    let x_is : known.element-info-3.value ≡ get_or known.args.info.now (known.args.at + known.index.result) 0 =
+        read known.args.info.now (known.args.at + known.index.result) known.element-info-3.is in
+    let (_, _, _, _, bits9, _, _) = rw (sym x_is) at (words known.index.result index_small) in
+    omega (known.k.is, bits9)
+
+pub sequences-lead-returns : needs.sequences-lead-returns-goal
+sequences-lead-returns known z d k same =
+    let (len, at_le, sym_small, words, ylo, yhi) = known.requires in
+    let index_small : known.index.result < 512 = rw known.index.is (mod-lt known.wrapping_add-2.result {m = 512} omega) in
+    let x = known.element-info-3.value in
+    let x_is : x ≡ get_or known.args.info.now (known.args.at + known.index.result) 0 = read known.args.info.now (known.args.at + known.index.result) known.element-info-3.is in
+    let info = rw (sym x_is) at (words known.index.result index_small) in
+    let e = some-injective _ _ same in
+    let ez : x % 65536 ≡ z = ap (λ r. r.0) e in
+    let ed : known.wrapping_sub-d.result ≡ d = ap (λ r. r.1) e in
+    let ek : known.k.result ≡ k = ap (λ r. r.2) e in
+    let d_is : known.wrapping_sub-d.result
+        ≡ (known.args.y + known.args.symbol * 2 ^ 12 % 2 ^ 64 + 2 ^ 64 - x / 2 ^ 32) % 2 ^ 64 =
+        known.wrapping_sub-d.ensures.value in
+    let gone : known.wrapping_sub-d.result / 2 ^ (x / 2 ^ 16 % 256) ≡ 0 = rw known.k.is at known.if-d-ne0.is in
+    rw (← ez, ← ed, ← ek, known.k.is)
+      (check-leads known.args.table.now x known.args.y known.args.symbol known.wrapping_sub-d.result info known.ranges-x.x ylo yhi
+         sym_small d_is gone)
+
+-- ---- the codes
+
+pub sequences-ll_code-returns-then-value-k : needs.sequences-ll_code-returns-then-value-k-goal
+unfolding literals_length_baselines literals_length_bits
+sequences-ll_code-returns-then-value-k known c b k same =
+    let e = some-injective _ _ same in
+    let ec : known.ll_guess-guess.result ≡ c = ap (λ t. t.0) e in
+    let eb : known.args.value - known.element-value.value ≡ b = ap (λ t. t.1) e in
+    let ek : known.element-value-2.value ≡ k = ap (λ t. t.2) e in
+    let base : known.element-value.value ≡ get_or literals_length_baselines known.ll_guess-guess.result 0 =
+        read literals_length_baselines known.ll_guess-guess.result known.element-value.is in
+    let bits : known.element-value-2.value ≡ get_or literals_length_bits known.ll_guess-guess.result 0 =
+        read literals_length_bits known.ll_guess-guess.result known.element-value-2.is in
+    let power = one_shifted known.element-value-2.value 64 (omega known.if-k-le16.is) in
+    rw (← ec, ← eb, ← ek)
+      (omega (base, known.if-base-value.is), sym bits,
+       omega (known.if-value-k.is, power, known.wide_words.address_space), known.if-guess-lt36.is, known.if-k-le16.is)
+
+pub sequences-ll_code-returns : needs.sequences-ll_code-returns-goal
+unfolding literals_length_baselines literals_length_bits
+sequences-ll_code-returns known c b k same =
+    elim known.after-if-c-lt36.branch [
+      | inl way ↦
+          let f = known.in_ok-c.field-0 in
+          let e = some-injective _ _ (sym way.value-is ∙ same) in
+          let (v, bi, small) = known.code-c.ensures.value f.0 f.1 f.2 known.in_ok-c.is in
+          rw (← ap (λ t. t.0) e, ← ap (λ t. t.1) e, ← ap (λ t. t.2) e)
+            (v, bi, small, way.if-c-lt36.is, way.if-k-le16-then-c-lt36.is)
+      | inr way ↦ absurd (cc (sym way.value-is ∙ same))
+    ]
+
+pub sequences-ml_code-returns-then-value-k : needs.sequences-ml_code-returns-then-value-k-goal
+unfolding match_length_baselines match_length_bits
+sequences-ml_code-returns-then-value-k known c b k same =
+    let e = some-injective _ _ same in
+    let ec : known.ml_guess-guess.result ≡ c = ap (λ t. t.0) e in
+    let eb : known.args.value - known.element-value.value ≡ b = ap (λ t. t.1) e in
+    let ek : known.element-value-2.value ≡ k = ap (λ t. t.2) e in
+    let base : known.element-value.value ≡ get_or match_length_baselines known.ml_guess-guess.result 0 =
+        read match_length_baselines known.ml_guess-guess.result known.element-value.is in
+    let bits : known.element-value-2.value ≡ get_or match_length_bits known.ml_guess-guess.result 0 =
+        read match_length_bits known.ml_guess-guess.result known.element-value-2.is in
+    let power = one_shifted known.element-value-2.value 64 (omega known.if-k-le16.is) in
+    rw (← ec, ← eb, ← ek)
+      (omega (base, known.if-base-value.is), sym bits,
+       omega (known.if-value-k.is, power, known.wide_words.address_space), known.if-guess-lt53.is, known.if-k-le16.is)
+
+pub sequences-ml_code-returns : needs.sequences-ml_code-returns-goal
+unfolding match_length_baselines match_length_bits
+sequences-ml_code-returns known c b k same =
+    elim known.after-if-c-lt53.branch [
+      | inl way ↦
+          let f = known.in_ok-c.field-0 in
+          let e = some-injective _ _ (sym way.value-is ∙ same) in
+          let (v, bi, small) = known.code-c.ensures.value f.0 f.1 f.2 known.in_ok-c.is in
+          rw (← ap (λ t. t.0) e, ← ap (λ t. t.1) e, ← ap (λ t. t.2) e)
+            (v, bi, small, way.if-c-lt53.is, way.if-k-le16-then-c-lt53.is)
+      | inr way ↦ absurd (cc (sym way.value-is ∙ same))
+    ]
+
+pub sequences-of_code-returns : needs.sequences-of_code-returns-goal
+sequences-of_code-returns known c b same =
+    elim known.after-if-low-value.branch [
+      | inl way ↦
+          let e = some-injective _ _ (sym way.value-is ∙ same) in
+          let ec : known.high_bit-c.result ≡ c = ap (λ t. t.0) e in
+          let eb : known.args.value - known.low.result ≡ b = ap (λ t. t.1) e in
+          let power = one_shifted known.high_bit-c.result 64 (omega known.if-c-gt24.is) in
+          let low_is : known.low.result ≡ 2 ^ known.high_bit-c.result =
+              rw known.wide_words.address_space at known.low.is ∙ power in
+          rw (← ec, ← eb)
+            (omega (low_is, way.if-low-value.is), omega (low_is, way.if-value-low.is), known.if-c-gt24.is)
+      | inr way ↦ absurd (cc (sym way.value-is ∙ same))
+    ]
+
+-- ---- the tables' words
+
+-- 2^log, as `1 << log` gives it
+pub size-is : (log size A : ℕ) → A ≡ 2 ^ 64 → log ≤ 9 → size ≡ (1 * 2 ^ log) % A → size ≡ 2 ^ log
+size-is log size A wide le is = is ∙ rw wide (one_shifted log 64 (omega le))
+
+-- The word of a state, which doesn't wrap
+pub word-parts : (s size bits base symbol A : ℕ) → A ≡ 2 ^ 64 → s < size → size ≤ 512 → bits ≤ 9 → base < 512
+    → symbol < 256
+    → (s + size + (bits * 2 ^ 16) % A + ((base + size + (symbol * 2 ^ 12) % A) * 2 ^ 32) % A
+        ≡ s + size + bits * 65536 + (base + size + symbol * 4096) * 4294967296)
+      × (s + size + bits * 65536 + (base + size + symbol * 4096) * 4294967296 < 9007199254740992)
+      × ((bits * 2 ^ 16) % A ≡ bits * 65536) × ((symbol * 2 ^ 12) % A ≡ symbol * 4096)
+word-parts s size bits base symbol A wide hs hsize hbits hbase hsym =
+    let m1 : (bits * 2 ^ 16) % A ≡ bits * 65536 = rw wide (mod-eq_of_lt (omega hbits)) in
+    let m2 : (symbol * 2 ^ 12) % A ≡ symbol * 4096 = rw wide (mod-eq_of_lt (omega hsym)) in
+    let m3 : ((base + size + symbol * 4096) * 2 ^ 32) % A ≡ (base + size + symbol * 4096) * 4294967296 =
+        rw wide (mod-eq_of_lt (omega (hbase, hsize, hsym))) in
+    (rw (m1, m2, m3) refl, omega (hs, hsize, hbits, hbase, hsym), m1, m2)
+
+-- That word is the state's
+pub info-of : (t : Table) (s size bits base symbol : ℕ) → t.0 ≤ 9 → size ≡ 2 ^ t.0 → s < size
+    → bits ≤ 9 → base < 512 → symbol < 256
+    → (entry t s).0 ≡ symbol → (entry t s).1 ≡ bits → (entry t s).2 ≡ base
+    → Info t (s + size + bits * 65536 + (base + size + symbol * 4096) * 4294967296)
+info-of t s size bits base symbol l9 sz hs hbits hbase hsym e0 e1 e2 =
+    let p9 : 2 ^ t.0 ≤ 2 ^ 9 = pow-le-pow_right {n = 2} omega {i = t.0} {j = 9} l9 in
+    let low : (s + size + bits * 65536 + (base + size + symbol * 4096) * 4294967296) % 2 ^ 16 ≡ s + size =
+        omega (hs, hbits, hbase, hsym, sz, p9) in
+    let mid : (s + size + bits * 65536 + (base + size + symbol * 4096) * 4294967296) / 2 ^ 16 % 2 ^ 8 ≡ bits =
+        omega (hs, hbits, hbase, hsym, sz, p9) in
+    let high : (s + size + bits * 65536 + (base + size + symbol * 4096) * 4294967296) / 2 ^ 32
+        ≡ base + size + symbol * 4096 = omega (hs, hbits, hbase, hsym, sz, p9) in
+    let st : s + size - 2 ^ t.0 ≡ s = omega sz in
+    rw (low, mid, high, st)
+      (l9, omega sz, omega (sz, hs), e1, hbits, rw e2 hbase, omega (e0, e2, sz))
+
+pub sequences-table_infos-nonzero_rem-s : needs.sequences-table_infos-nonzero_rem-s-goal
+sequences-table_infos-nonzero_rem-s known =
+    rw (size-is known.log-log.result known.size.result (address_space known.target) known.wide_words.address_space
+          known.if-log-gt9.is known.size.is)
+      (two-pow-pos known.log-log.result)
+
+-- the facts of the goals of a word
+abbrev WordFacts : (s size bits base symbol A : ℕ) → Type 0
+WordFacts s size bits base symbol A =
+    (s + size + (bits * 2 ^ 16) % A + ((base + size + (symbol * 2 ^ 12) % A) * 2 ^ 32) % A
+        ≡ s + size + bits * 65536 + (base + size + symbol * 4096) * 4294967296)
+      × (s + size + bits * 65536 + (base + size + symbol * 4096) * 4294967296 < 9007199254740992)
+      × ((bits * 2 ^ 16) % A ≡ bits * 65536) × ((symbol * 2 ^ 12) % A ≡ symbol * 4096)
+      × (s < size) × (size ≤ 512)
+
+word-facts : (log state size bits base symbol A : ℕ) → A ≡ 2 ^ 64 → log ≤ 9 → size ≡ (1 * 2 ^ log) % A
+    → bits ≤ 9 → base < 512 → symbol < 256
+    → WordFacts (state % size) size bits base symbol A
+word-facts log state size bits base symbol A wide le is hbits hbase hsym =
+    let sz = size-is log size A wide le is in
+    let p9 : 2 ^ log ≤ 2 ^ 9 = pow-le-pow_right {n = 2} omega {i = log} {j = 9} le in
+    let hs : state % size < size = mod-lt state {m = size} (rw sz (two-pow-pos log)) in
+    let (a, b, c, d) = word-parts (state % size) size bits base symbol A wide hs (omega (sz, p9)) hbits hbase hsym in
+    (a, b, c, d, hs, omega (sz, p9))
+
+pub sequences-table_infos-overflow_add-s : needs.sequences-table_infos-overflow_add-s-goal
+sequences-table_infos-overflow_add-s known =
+    let f = word-facts known.log-log.result known.state_at.result known.size.result known.bits-bits.result
+        known.baseline-base.result known.symbol-symbol.result (address_space known.target) known.wide_words.address_space
+        known.if-log-gt9.is known.size.is known.if-bits-gt9.is known.if-base-ge512.is known.if-symbol-ge256.is in
+    let (a, b, c, d, hs, hsize) = f in
+    rw known.s.is (omega (hs, hsize, known.wide_words.address_space))
+
+pub sequences-table_infos-overflow_add-s-2 : needs.sequences-table_infos-overflow_add-s-2-goal
+sequences-table_infos-overflow_add-s-2 known =
+    let f = word-facts known.log-log.result known.state_at.result known.size.result known.bits-bits.result
+        known.baseline-base.result known.symbol-symbol.result (address_space known.target) known.wide_words.address_space
+        known.if-log-gt9.is known.size.is known.if-bits-gt9.is known.if-base-ge512.is known.if-symbol-ge256.is in
+    let (a, b, c, d, hs, hsize) = f in
+    rw (known.s.is, c) (omega (hs, hsize, known.if-bits-gt9.is, known.wide_words.address_space))
+
+pub sequences-table_infos-overflow_add-base : needs.sequences-table_infos-overflow_add-base-goal
+sequences-table_infos-overflow_add-base known =
+    let f = word-facts known.log-log.result known.state_at.result known.size.result known.bits-bits.result
+        known.baseline-base.result known.symbol-symbol.result (address_space known.target) known.wide_words.address_space
+        known.if-log-gt9.is known.size.is known.if-bits-gt9.is known.if-base-ge512.is known.if-symbol-ge256.is in
+    let (a, b, c, d, hs, hsize) = f in
+    omega (hsize, known.if-base-ge512.is, known.wide_words.address_space)
+
+pub sequences-table_infos-overflow_add-base-2 : needs.sequences-table_infos-overflow_add-base-2-goal
+sequences-table_infos-overflow_add-base-2 known =
+    let f = word-facts known.log-log.result known.state_at.result known.size.result known.bits-bits.result
+        known.baseline-base.result known.symbol-symbol.result (address_space known.target) known.wide_words.address_space
+        known.if-log-gt9.is known.size.is known.if-bits-gt9.is known.if-base-ge512.is known.if-symbol-ge256.is in
+    let (a, b, c, d, hs, hsize) = f in
+    rw d (omega (hsize, known.if-base-ge512.is, known.if-symbol-ge256.is, known.wide_words.address_space))
+
+pub sequences-table_infos-overflow_add-s-3 : needs.sequences-table_infos-overflow_add-s-3-goal
+sequences-table_infos-overflow_add-s-3 known =
+    let f = word-facts known.log-log.result known.state_at.result known.size.result known.bits-bits.result
+        known.baseline-base.result known.symbol-symbol.result (address_space known.target) known.wide_words.address_space
+        known.if-log-gt9.is known.size.is known.if-bits-gt9.is known.if-base-ge512.is known.if-symbol-ge256.is in
+    let (a, b, c, d, hs, hsize) = f in
+    rw (known.s.is, a) (omega (b, known.wide_words.address_space))
+
+pub sequences-table_infos-cast-s : needs.sequences-table_infos-cast-s-goal
+sequences-table_infos-cast-s known =
+    let f = word-facts known.log-log.result known.state_at.result known.size.result known.bits-bits.result
+        known.baseline-base.result known.symbol-symbol.result (address_space known.target) known.wide_words.address_space
+        known.if-log-gt9.is known.size.is known.if-bits-gt9.is known.if-base-ge512.is known.if-symbol-ge256.is in
+    let (a, b, c, d, hs, hsize) = f in
+    rw (known.s.is, a) (omega b)
+
+pub sequences-table_infos-states-preserved : needs.sequences-table_infos-states-preserved-goal
+sequences-table_infos-states-preserved known =
+    let t = known.args.table.now in
+    let A = address_space known.target in
+    let wide = known.wide_words.address_space in
+    let (len_is, old) = known.states.invariant in
+    let at = known.states.at in
+    let info = known.states.info in
+    let log_is : known.log-log.result ≡ t.0 = known.log-log.ensures.value in
+    let l9 : t.0 ≤ 9 = rw (sym log_is) known.if-log-gt9.is in
+    let f = word-facts known.log-log.result known.state_at.result known.size.result known.bits-bits.result
+        known.baseline-base.result known.symbol-symbol.result A wide
+        known.if-log-gt9.is known.size.is known.if-bits-gt9.is known.if-base-ge512.is known.if-symbol-ge256.is in
+    let (same, fits, m1, m2, hs, hsize) = f in
+    let sz : known.size.result ≡ 2 ^ t.0 =
+        rw (sym log_is) (size-is known.log-log.result known.size.result A wide known.if-log-gt9.is known.size.is) in
+    let s = known.s.result in
+    let s_is : s ≡ known.state_at.result % known.size.result = known.s.is in
+    let fresh = info-of t s known.size.result known.bits-bits.result known.baseline-base.result known.symbol-symbol.result
+        l9 sz (rw s_is hs) known.if-bits-gt9.is known.if-base-ge512.is known.if-symbol-ge256.is
+        (sym known.symbol-symbol.ensures.value) (sym known.bits-bits.ensures.value) (sym known.baseline-base.ensures.value) in
+    let x = s + known.size.result + known.bits-bits.result * 65536
+        + (known.baseline-base.result + known.size.result + known.symbol-symbol.result * 4096) * 4294967296 in
+    let same' = rw (sym s_is) at same in
+    let pushed : known.borrow-push.new ≡ info ++ [ x ] = rw same' at known.push.ensures.value in
+    let next : (at + 1) % A ≡ at + 1 = mod-eq_of_lt (omega (known.states-test.is, wide)) in
+    let at_s : get_or (info ++ [ x ]) at 0 ≡ x =
+        let z : at - length info ≡ 0 = omega len_is in
+        rw (get_or-append_right info [ x ] 0 at (omega len_is), z) refl in
+    rw (pushed, next)
+      (rw (length-append info [ x ], len_is) refl, λ j less.
+         let cases : (j < at) ⊎ (j ≡ at) = omega less in
+         elim cases [
+           | inl below ↦ rw (get_or-append info [ x ] 0 j (omega (below, len_is))) (old j below)
+           | inr here ↦ rw (here, at_s) fresh
+         ])
+
+-- The three tables' words, then 384 more
+pub infos-of : (lt ot mt : Table) (a b c h : List ℕ) → TableInfos lt a → TableInfos ot b → TableInfos mt c
+    → length h ≡ 384 → Infos lt ot mt (((a ++ b) ++ c) ++ h)
+infos-of lt ot mt a b c h (la, ia) (lb, ib) (lc, ic) lh =
+    let ab : length (a ++ b) ≡ 1024 = rw (length-append a b, la, lb) refl in
+    let abc : length ((a ++ b) ++ c) ≡ 1536 = rw (length-append (a ++ b) c, ab, lc) refl in
+    let all : length (((a ++ b) ++ c) ++ h) ≡ 1920 = rw (length-append ((a ++ b) ++ c) h, abc, lh) refl in
+    (all, λ j small.
+       let ga : get_or (((a ++ b) ++ c) ++ h) j 0 ≡ get_or a j 0 =
+           get_or-append ((a ++ b) ++ c) h 0 j (omega (abc, small))
+           ∙ get_or-append (a ++ b) c 0 j (omega (ab, small))
+           ∙ get_or-append a b 0 j (omega (la, small)) in
+       let back1 : 512 + j - length a ≡ j = omega la in
+       let gb : get_or (((a ++ b) ++ c) ++ h) (512 + j) 0 ≡ get_or b j 0 =
+           get_or-append ((a ++ b) ++ c) h 0 (512 + j) (omega (abc, small))
+           ∙ get_or-append (a ++ b) c 0 (512 + j) (omega (ab, small))
+           ∙ get_or-append_right a b 0 (512 + j) (omega la) ∙ ap (λ k. get_or b k 0) back1 in
+       let back2 : 1024 + j - length (a ++ b) ≡ j = omega ab in
+       let gc : get_or (((a ++ b) ++ c) ++ h) (1024 + j) 0 ≡ get_or c j 0 =
+           get_or-append ((a ++ b) ++ c) h 0 (1024 + j) (omega (abc, small))
+           ∙ get_or-append_right (a ++ b) c 0 (1024 + j) (omega ab) ∙ ap (λ k. get_or c k 0) back2 in
+       (rw ga (ia j small), rw gb (ib j small), rw gc (ic j small)))
+
+pub sequences-infos-returns : needs.sequences-infos-returns-goal
+sequences-infos-returns known info same =
+    let a = known.in_ok-info.field-0 in
+    let ta = known.table_infos-info.ensures.value a known.in_ok-info.is in
+    let b = known.in_ok-table_infos.field-0 in
+    let tb = known.table_infos.ensures.value b known.in_ok-table_infos.is in
+    let c = known.in_ok-table_infos-2.field-0 in
+    let tc = known.table_infos-2.ensures.value c known.in_ok-table_infos-2.is in
+    let all : known.borrow-extend_from_slice-3.new ≡ ((a ++ b) ++ c) ++ known.hints.result =
+        rw (equal_appends known.extend_from_slice-3.ensures.value, equal_appends known.extend_from_slice-2.ensures.value,
+            equal_appends known.extend_from_slice.ensures.value, known.deref.ensures.value, known.deref-2.ensures.value) refl in
+    let is : known.borrow-extend_from_slice-3.new ≡ info = some-injective _ _ same in
+    rw (← is, all) (infos-of known.args.ll.now known.args.of.now known.args.ml.now a b c known.hints.result ta tb tc
+                      known.hints.range-length)
+
+-- ---- the codes, found once
+
+-- The two words of a sequence's codes and extra bits
+pub coding-of : (x : ℕ × ℕ × ℕ) (lc lb lk mc mb mk oc ob extra codes A : ℕ) → A ≡ 2 ^ 64
+    → get_or literals_length_baselines lc 0 + lb ≡ x.0 → get_or literals_length_bits lc 0 ≡ lk → lb < 2 ^ lk
+    → lc < 36 → lk ≤ 16
+    → get_or match_length_baselines mc 0 + mb ≡ x.2 → get_or match_length_bits mc 0 ≡ mk → mb < 2 ^ mk
+    → mc < 53 → mk ≤ 16
+    → 2 ^ oc + ob ≡ x.1 → ob < 2 ^ oc → oc ≤ 24
+    → extra ≡ lb + (mb * 2 ^ lk) % A + ((lk + mk) * 2 ^ 32) % 2 ^ 64
+    → codes ≡ ob + (oc * 2 ^ 32) % 2 ^ 64 + (lc * 2 ^ 40) % 2 ^ 64 + (mc * 2 ^ 48) % 2 ^ 64
+    → Coding x (extra, codes)
+coding-of x lc lb lk mc mb mk oc ob extra codes A wide vl bl hlb hlc hlk vm bm hmb hmc hmk vo hob hoc ex co =
+    let joined : mb * 2 ^ lk + lb < 2 ^ (mk + lk) = joined_lt lb mb lk mk hlb hmb in
+    let pe : 2 ^ (mk + lk) ≤ 2 ^ 32 = pow-le-pow_right {n = 2} omega {i = mk + lk} {j = 32} (omega (hlk, hmk)) in
+    let po : 2 ^ oc ≤ 2 ^ 24 = pow-le-pow_right {n = 2} omega {i = oc} {j = 24} hoc in
+    let m1 : (mb * 2 ^ lk) % A ≡ mb * 2 ^ lk = rw wide (mod-eq_of_lt (omega (joined, pe))) in
+    let m2 : ((lk + mk) * 2 ^ 32) % 2 ^ 64 ≡ (lk + mk) * 4294967296 = mod-eq_of_lt (omega (hlk, hmk)) in
+    let m3 : (oc * 2 ^ 32) % 2 ^ 64 ≡ oc * 4294967296 = mod-eq_of_lt (omega hoc) in
+    let m4 : (lc * 2 ^ 40) % 2 ^ 64 ≡ lc * 1099511627776 = mod-eq_of_lt (omega hlc) in
+    let m5 : (mc * 2 ^ 48) % 2 ^ 64 ≡ mc * 281474976710656 = mod-eq_of_lt (omega hmc) in
+    let ex' : extra ≡ lb + mb * 2 ^ lk + (lk + mk) * 4294967296 = rw (m1, m2) at ex in
+    let co' : codes ≡ ob + oc * 4294967296 + lc * 1099511627776 + mc * 281474976710656 = rw (m3, m4, m5) at co in
+    let lo : extra % 2 ^ 32 ≡ mb * 2 ^ lk + lb = omega (ex', joined, pe) in
+    let hi : extra / 2 ^ 32 ≡ lk + mk = omega (ex', joined, pe) in
+    let f_ob : codes % 2 ^ 32 ≡ ob = omega (co', hob, po, hoc, hlc, hmc) in
+    let f_oc : codes / 2 ^ 32 % 2 ^ 8 ≡ oc = omega (co', hob, po, hoc, hlc, hmc) in
+    let f_lc : codes / 2 ^ 40 % 2 ^ 8 ≡ lc = omega (co', hob, po, hoc, hlc, hmc) in
+    let f_mc : codes / 2 ^ 48 ≡ mc = omega (co', hob, po, hoc, hlc, hmc) in
+    rw (f_lc, f_mc, f_oc, f_ob, bl, bm)
+      (lb, mb, vl, hlb, hlk, hlc, vm, hmb, hmk, hmc, lo, hi, vo, hob, hoc)
+
+-- The first word's extra bits fit in 32 bits.
+pub extra-small : (lb mb lk mk A : ℕ) → A ≡ 2 ^ 64 → lb < 2 ^ lk → mb < 2 ^ mk → lk ≤ 16 → mk ≤ 16
+    → lb + (mb * 2 ^ lk) % A < 4294967296
+extra-small lb mb lk mk A wide hlb hmb hlk hmk =
+    let joined = joined_lt lb mb lk mk hlb hmb in
+    let pe : 2 ^ (mk + lk) ≤ 2 ^ 32 = pow-le-pow_right {n = 2} omega {i = mk + lk} {j = 32} (omega (hlk, hmk)) in
+    let m1 : (mb * 2 ^ lk) % A ≡ mb * 2 ^ lk = rw wide (mod-eq_of_lt (omega (joined, pe))) in
+    rw m1 (omega (joined, pe))
+
+pub sequences-codings-overflow_add-extra : needs.sequences-codings-overflow_add-extra-goal
+sequences-codings-overflow_add-extra known =
+    let fl = known.in_ok-lc.field-0 in
+    let fm = known.in_ok-mc.field-0 in
+    let (vl, bl, hlb, hlc, hlk) = known.ll_code-lc.ensures.value fl.0 fl.1 fl.2 known.in_ok-lc.is in
+    let (vm, bm, hmb, hmc, hmk) = known.ml_code-mc.ensures.value fm.0 fm.1 fm.2 known.in_ok-mc.is in
+    omega (extra-small fl.1 fm.1 fl.2 fm.2 (address_space known.target) known.wide_words.address_space hlb hmb hlk hmk,
+           known.wide_words.address_space)
+
+pub sequences-codings-cast-extra : needs.sequences-codings-cast-extra-goal
+sequences-codings-cast-extra known =
+    let fl = known.in_ok-lc.field-0 in
+    let fm = known.in_ok-mc.field-0 in
+    let (vl, bl, hlb, hlc, hlk) = known.ll_code-lc.ensures.value fl.0 fl.1 fl.2 known.in_ok-lc.is in
+    let (vm, bm, hmb, hmc, hmk) = known.ml_code-mc.ensures.value fm.0 fm.1 fm.2 known.in_ok-mc.is in
+    omega (extra-small fl.1 fm.1 fl.2 fm.2 (address_space known.target) known.wide_words.address_space hlb hmb hlk hmk)
+
+pub sequences-codings-overflow_add-extra-3 : needs.sequences-codings-overflow_add-extra-3-goal
+sequences-codings-overflow_add-extra-3 known =
+    let fl = known.in_ok-lc.field-0 in
+    let fm = known.in_ok-mc.field-0 in
+    let (vl, bl, hlb, hlc, hlk) = known.ll_code-lc.ensures.value fl.0 fl.1 fl.2 known.in_ok-lc.is in
+    let (vm, bm, hmb, hmc, hmk) = known.ml_code-mc.ensures.value fm.0 fm.1 fm.2 known.in_ok-mc.is in
+    let m2 : ((fl.2 + fm.2) * 2 ^ 32) % 2 ^ 64 ≡ (fl.2 + fm.2) * 4294967296 = mod-eq_of_lt (omega (hlk, hmk)) in
+    rw m2 (omega (extra-small fl.1 fm.1 fl.2 fm.2 (address_space known.target) known.wide_words.address_space hlb hmb hlk hmk,
+                  hlk, hmk))
+
+pub sequences-codings-seqs-preserved : needs.sequences-codings-seqs-preserved-goal
+sequences-codings-seqs-preserved known =
+    let A = address_space known.target in
+    let wide = known.wide_words.address_space in
+    let (len_is, old) = known.seqs.invariant in
+    let i = known.seqs.i in
+    let recs = known.seqs.recs in
+    let fl = known.in_ok-lc.field-0 in
+    let fm = known.in_ok-mc.field-0 in
+    let fo = known.in_ok-oc.field-0 in
+    let (vl, bl, hlb, hlc, hlk) = known.ll_code-lc.ensures.value fl.0 fl.1 fl.2 known.in_ok-lc.is in
+    let (vm, bm, hmb, hmc, hmk) = known.ml_code-mc.ensures.value fm.0 fm.1 fm.2 known.in_ok-mc.is in
+    let (vo, hob, hoc) = known.of_code-oc.ensures.value fo.0 fo.1 known.in_ok-oc.is in
+    let x = known.element-seqs.value in
+    let fresh : Coding x (known.extra.result, known.codes.result) =
+        coding-of x fl.0 fl.1 fl.2 fm.0 fm.1 fm.2 fo.0 fo.1 known.extra.result known.codes.result A wide
+          vl bl hlb hlc hlk vm bm hmb hmc hmk vo hob hoc known.extra.is known.codes.is in
+    let r : ℕ × ℕ = (known.extra.result, known.codes.result) in
+    let pushed : known.borrow-push.new ≡ recs ++ [ r ] = known.push.ensures.value in
+    let next : (i + 1) % A ≡ i + 1 = mod-eq_of_lt (omega (known.seqs-test.is, known.len-n.range, wide)) in
+    let x_is : get_or known.args.seqs.now i (0, 0, 0) ≡ x =
+        some-injective _ _
+          (sym (get_elem?-eq-get_or known.args.seqs.now (0, 0, 0) (omega (known.seqs-test.is, known.len-n.ensures.value)))
+           ∙ known.element-seqs.is) in
+    let at_r : get_or (recs ++ [ r ]) i (0, 0) ≡ r =
+        let z : i - length recs ≡ 0 = omega len_is in
+        rw (get_or-append_right recs [ r ] (0, 0) i (omega len_is), z) refl in
+    rw (pushed, next)
+      (rw (length-append recs [ r ], len_is) refl, λ j less.
+         let cases : (j < i) ⊎ (j ≡ i) = omega less in
+         elim cases [
+           | inl below ↦ rw (get_or-append recs [ r ] (0, 0) j (omega (below, len_is))) (old j below)
+           | inr here ↦ rw (here, at_r, x_is) fresh
+         ])
+
+-- ---- encode: `bitstream`, a word at a time
+
+-- The codes of the i-th sequence
+pub rec-at : (seqs : List (ℕ × ℕ × ℕ)) (recs : List (ℕ × ℕ)) (i : ℕ) (r : ℕ × ℕ) → Codings seqs recs
+    → i < length seqs → get_elem? recs i ≡ some r → Coding (get_or seqs i (0, 0, 0)) r
+rec-at seqs recs i r (len, all) small at =
+    let is : r ≡ get_or recs i (0, 0) = some-injective _ _ (sym at ∙ get_elem?-eq-get_or recs (0, 0) (omega (len, small))) in
+    rw is (all i small)
+
+-- The words of a table, in front, behind or after both
+pub infos-ll : (lt ot mt : Table) (info : List ℕ) → Infos lt ot mt info
+    → (j : ℕ) → j < 512 → Info lt (get_or info (0 + j) 0)
+infos-ll lt ot mt info (len, all) j small =
+    let e : 0 + j ≡ j = omega in
+    rw e (all j small).0
+
+pub infos-of_table : (lt ot mt : Table) (info : List ℕ) → Infos lt ot mt info
+    → (j : ℕ) → j < 512 → Info ot (get_or info (512 + j) 0)
+infos-of_table lt ot mt info (len, all) j small = (all j small).1
+
+pub infos-ml : (lt ot mt : Table) (info : List ℕ) → Infos lt ot mt info
+    → (j : ℕ) → j < 512 → Info mt (get_or info (1024 + j) 0)
+infos-ml lt ot mt info (len, all) j small = (all j small).2
+
+pub sequences-encode-lead-nl-requires : needs.sequences-encode-lead-nl-requires-goal
+sequences-encode-lead-nl-requires known =
+    let (infos, codings) = known.requires in
+    let (i_le, rlen, blen, room, few, fits, yl_lo, yl_hi, yo_lo, yo_hi, ym_lo, ym_hi, empty, dec) = known.seqs.invariant in
+    let i_small : known.i.result < length known.args.seqs.now = omega (known.i.is, known.seqs-test.is, i_le) in
+    let (lb, mb, vl, hlb, hlk, hlc, vm, hmb, hmk, hmc, e_lo, e_hi, vo, hob, hoc) =
+        rec-at known.args.seqs.now known.args.recs.now known.i.result known.element-recs.value codings i_small
+          known.element-recs.is in
+    (infos.0, omega, rw known.lc.is (omega hlc), infos-ll _ _ _ known.args.info.now infos, yl_lo, yl_hi)
+
+pub sequences-encode-lead-no-requires : needs.sequences-encode-lead-no-requires-goal
+sequences-encode-lead-no-requires known =
+    let (infos, codings) = known.requires in
+    let (i_le, rlen, blen, room, few, fits, yl_lo, yl_hi, yo_lo, yo_hi, ym_lo, ym_hi, empty, dec) = known.seqs.invariant in
+    let i_small : known.i.result < length known.args.seqs.now = omega (known.i.is, known.seqs-test.is, i_le) in
+    let (lb, mb, vl, hlb, hlk, hlc, vm, hmb, hmk, hmc, e_lo, e_hi, vo, hob, hoc) =
+        rec-at known.args.seqs.now known.args.recs.now known.i.result known.element-recs.value codings i_small
+          known.element-recs.is in
+    (infos.0, omega, rw known.oc.is (omega hoc), infos-of_table _ _ _ known.args.info.now infos, yo_lo, yo_hi)
+
+pub sequences-encode-lead-nm-requires : needs.sequences-encode-lead-nm-requires-goal
+sequences-encode-lead-nm-requires known =
+    let (infos, codings) = known.requires in
+    let (i_le, rlen, blen, room, few, fits, yl_lo, yl_hi, yo_lo, yo_hi, ym_lo, ym_hi, empty, dec) = known.seqs.invariant in
+    let i_small : known.i.result < length known.args.seqs.now = omega (known.i.is, known.seqs-test.is, i_le) in
+    let (lb, mb, vl, hlb, hlk, hlc, vm, hmb, hmk, hmc, e_lo, e_hi, vo, hob, hoc) =
+        rec-at known.args.seqs.now known.args.recs.now known.i.result known.element-recs.value codings i_small
+          known.element-recs.is in
+    (infos.0, omega, rw known.mc.is (omega hmc), infos-ml _ _ _ known.args.info.now infos, ym_lo, ym_hi)
+
+pub sequences-encode-add-w5-requires : needs.sequences-encode-add-w5-requires-goal
+sequences-encode-add-w5-requires known =
+    let (infos, codings) = known.requires in
+    let (i_le, rlen, blen, room, few, fits, yl_lo, yl_hi, yo_lo, yo_hi, ym_lo, ym_hi, empty, dec) = known.seqs.invariant in
+    let i_small : known.i.result < length known.args.seqs.now = omega (known.i.is, known.seqs-test.is, i_le) in
+    let r = known.element-recs.value in
+    let (lb, mb, vl, hlb, hlk, hlc, vm, hmb, hmk, hmc, e_lo, e_hi, vo, hob, hoc) =
+        rec-at known.args.seqs.now known.args.recs.now known.i.result r codings i_small known.element-recs.is in
+    let lk = get_or literals_length_bits (r.1 / 2 ^ 40 % 2 ^ 8) 0 in
+    let mk = get_or match_length_bits (r.1 / 2 ^ 48) 0 in
+    let joined : mb * 2 ^ lk + lb < 2 ^ (mk + lk) = joined_lt lb mb lk mk hlb hmb in
+    let n_is : r.0 / 2 ^ 32 ≡ mk + lk = omega e_hi in
+    let (p0, p1, p2, p3, p4, p5) = known.flush-a4.ensures.value in
+    (p2, rw (e_lo, n_is) joined, omega (p1, e_hi, hlk, hmk))
+
+pub sequences-encode-add-w6-requires : needs.sequences-encode-add-w6-requires-goal
+sequences-encode-add-w6-requires known =
+    let (infos, codings) = known.requires in
+    let (i_le, rlen, blen, room, few, fits, yl_lo, yl_hi, yo_lo, yo_hi, ym_lo, ym_hi, empty, dec) = known.seqs.invariant in
+    let i_small : known.i.result < length known.args.seqs.now = omega (known.i.is, known.seqs-test.is, i_le) in
+    let r = known.element-recs.value in
+    let (lb, mb, vl, hlb, hlk, hlc, vm, hmb, hmk, hmc, e_lo, e_hi, vo, hob, hoc) =
+        rec-at known.args.seqs.now known.args.recs.now known.i.result r codings i_small known.element-recs.is in
+    let (p0, p1, p2, p3, p4, p5) = known.flush-a4.ensures.value in
+    let (c5, w5, l5) = known.add-w5.ensures.value in
+    (w5, rw known.oc.is hob, omega (c5, p1, e_hi, hlk, hmk, known.oc.is, hoc))
+
+-- 2^log, for a table whose words are Info
+pub log-size : (log size : ℕ) → log ≤ 9 → size ≡ (1 * 2 ^ log) % 2 ^ 64 → size ≡ 2 ^ log
+log-size log size le is = is ∙ one_shifted log 64 (omega le)
+
+pub sequences-encode-seqs-init : needs.sequences-encode-seqs-init-goal
+sequences-encode-seqs-init known =
+    let seqs = known.args.seqs.now in
+    let lt = known.args.ll.now in
+    let ot = known.args.of.now in
+    let mt = known.args.ml.now in
+    let info = known.args.info.now in
+    let (infos, codings) = known.requires in
+    let (rlen, _) = codings in
+    let n_is : known.len-n.result ≡ length seqs = known.len-n.ensures.value ∙ rlen in
+    let l9 : lt.0 ≤ 9 = (infos-ll lt ot mt info infos 0 omega).0 in
+    let o9 : ot.0 ≤ 9 = (infos-of_table lt ot mt info infos 0 omega).0 in
+    let m9 : mt.0 ≤ 9 = (infos-ml lt ot mt info infos 0 omega).0 in
+    let sl : known.ll_size.result ≡ 2 ^ lt.0 =
+        rw (sym known.log.ensures.value) (log-size known.log.result known.ll_size.result (rw known.log.ensures.value l9) known.ll_size.is) in
+    let so : known.of_size.result ≡ 2 ^ ot.0 =
+        rw (sym known.log-2.ensures.value) (log-size known.log-2.result known.of_size.result (rw known.log-2.ensures.value o9) known.of_size.is) in
+    let sm : known.ml_size.result ≡ 2 ^ mt.0 =
+        rw (sym known.log-3.ensures.value) (log-size known.log-3.result known.ml_size.result (rw known.log-3.ensures.value m9) known.ml_size.is) in
+    let buf = known.borrow-resize.new in
+    let len = resized _ _ _ buf (rw known.with_capacity-buffer.ensures.value at known.resize.ensures.value) in
+    let empty : written buf 0 0 0 ≡ [] = written-zero buf in
+    (omega n_is, rlen, omega (len, n_is), omega n_is, omega, two-pow-pos 0,
+     omega sl, omega (sl, two-pow-pos lt.0), omega so, omega (so, two-pow-pos ot.0), omega sm, omega (sm, two-pow-pos mt.0),
+     λ _. empty,
+     rw (n_is, empty) (decodes-init lt ot mt seqs (known.ll_size.result - 2 ^ lt.0, known.of_size.result - 2 ^ ot.0,
+                                                    known.ml_size.result - 2 ^ mt.0)))
+
+pub sequences-encode-flush-a7-requires : needs.sequences-encode-flush-a7-requires-goal
+sequences-encode-flush-a7-requires known =
+    let seqs = known.args.seqs.now in
+    let (infos, codings) = known.requires in
+    let (i_le, rlen, blen, room, few, fits, yl_lo, yl_hi, yo_lo, yo_hi, ym_lo, ym_hi, empty, dec) = known.seqs.invariant in
+    let i = known.i.result in
+    let suc_i : known.seqs.i ≡ suc i = omega (known.i.is, known.seqs-test.is) in
+    let i_small : i < length seqs = omega (suc_i, i_le) in
+    let r = known.element-recs.value in
+    let (lb, mb, vl, hlb, hlk, hlc, vm, hmb, hmk, hmc, e_lo, e_hi, vo, hob, hoc) =
+        rec-at seqs known.args.recs.now i r codings i_small known.element-recs.is in
+    let zl = known.in_ok-nl.field-0 in
+    let zo = known.in_ok-no.field-0 in
+    let zm = known.in_ok-nm.field-0 in
+    let (_, _, _, _, _, l_k9, _) = known.lead-nl.ensures.value zl.0 zl.1 zl.2 known.in_ok-nl.is in
+    let (_, _, _, _, _, o_k9, _) = known.lead-no.ensures.value zo.0 zo.1 zo.2 known.in_ok-no.is in
+    let (_, _, _, _, _, m_k9, _) = known.lead-nm.ensures.value zm.0 zm.1 zm.2 known.in_ok-nm.is in
+    let cb_le : known.if-i-n.count ≤ known.seqs.count + 27 =
+      elim known.if-i-n.branch [
+        | inl way ↦
+            let (c1, _, _) = way.add-w1.ensures.value in
+            let (c2, _, _) = way.add-w2.ensures.value in
+            let (c3, _, _) = way.add-w3.ensures.value in
+            omega (way.count-is, c1, c2, c3, o_k9, m_k9, l_k9)
+        | inr way ↦ omega way.count-is
+      ] in
+    let old1 : known.as_mut_slice.result.old ≡ known.seqs.buffer = known.as_mut_slice.ensures.before in
+    let buf1 : known.borrow-as_mut_slice.new ≡ known.borrow.new = known.as_mut_slice.ensures.after ∙ known.end-value in
+    let old2 : known.as_mut_slice-2.result.old ≡ known.borrow.new = known.as_mut_slice-2.ensures.before ∙ buf1 in
+    let len2 : length known.as_mut_slice-2.result.old ≡ length seqs * 12 + 16 =
+        rw (old2, known.borrow.length, old1) blen in
+    let (p0, p1, p2, p3, p4, p5) = known.flush-a4.ensures.value in
+    let (c5, _, _) = known.add-w5.ensures.value in
+    let (c6, w6, _) = known.add-w6.ensures.value in
+    (omega (len2, p0, cb_le, room, suc_i, i_small), w6,
+     omega (c6, c5, p1, e_hi, hlk, hmk, known.oc.is, hoc))
+
+pub sequences-encode-seqs-preserved : needs.sequences-encode-seqs-preserved-goal
+sequences-encode-seqs-preserved known =
+    let seqs = known.args.seqs.now in
+    let lt = known.args.ll.now in
+    let ot = known.args.of.now in
+    let mt = known.args.ml.now in
+    let (infos, codings) = known.requires in
+    let (i_le, rlen, blen, room, few, fits, yl_lo, yl_hi, yo_lo, yo_hi, ym_lo, ym_hi, empty, dec) = known.seqs.invariant in
+    let i = known.i.result in
+    let suc_i : known.seqs.i ≡ suc i = omega (known.i.is, known.seqs-test.is) in
+    let i_small : i < length seqs = omega (suc_i, i_le) in
+    let n_is : known.len-n.result ≡ length seqs = known.len-n.ensures.value ∙ rlen in
+    let r = known.element-recs.value in
+    let x = get_or seqs i (0, 0, 0) in
+    let x_at : get_elem? seqs i ≡ some x = get_elem?-eq-get_or seqs (0, 0, 0) i_small in
+    let (lb, mb, vl, hlb, hlk, hlc, vm, hmb, hmk, hmc, e_lo, e_hi, vo, hob, hoc) =
+        rec-at seqs known.args.recs.now i r codings i_small known.element-recs.is in
+    let lc = known.lc.result in
+    let mc = known.mc.result in
+    let oc = known.oc.result in
+    let lc_is : r.1 / 2 ^ 40 % 2 ^ 8 ≡ lc = sym known.lc.is in
+    let mc_is : r.1 / 2 ^ 48 ≡ mc = sym known.mc.is in
+    let oc_is : r.1 / 2 ^ 32 % 2 ^ 8 ≡ oc = sym known.oc.is in
+    let lk = get_or literals_length_bits lc 0 in
+    let mk = get_or match_length_bits mc 0 in
+    let ob = r.1 % 2 ^ 32 in
+    let vl' : get_or literals_length_baselines lc 0 + lb ≡ x.0 = rw lc_is at vl in
+    let hlb' : lb < 2 ^ lk = rw lc_is at hlb in
+    let hlk' : lk ≤ 16 = rw lc_is at hlk in
+    let vm' : get_or match_length_baselines mc 0 + mb ≡ x.2 = rw mc_is at vm in
+    let hmb' : mb < 2 ^ mk = rw mc_is at hmb in
+    let hmk' : mk ≤ 16 = rw mc_is at hmk in
+    let e_lo' : r.0 % 2 ^ 32 ≡ mb * 2 ^ lk + lb = rw lc_is at e_lo in
+    let e_hi' : r.0 / 2 ^ 32 ≡ lk + mk = rw (lc_is, mc_is) at e_hi in
+    let vo' : 2 ^ oc + ob ≡ x.1 = rw oc_is at vo in
+    let hob' : ob < 2 ^ oc = rw oc_is at hob in
+    let hoc' : oc ≤ 24 = rw oc_is at hoc in
+    let zl = known.in_ok-nl.field-0 in
+    let zo = known.in_ok-no.field-0 in
+    let zm = known.in_ok-nm.field-0 in
+    let (leads_l, l_lo, l_hi, l_k, l_d, l_k9, l_dk) = known.lead-nl.ensures.value zl.0 zl.1 zl.2 known.in_ok-nl.is in
+    let (leads_o, o_lo, o_hi, o_k, o_d, o_k9, o_dk) = known.lead-no.ensures.value zo.0 zo.1 zo.2 known.in_ok-no.is in
+    let (leads_m, m_lo, m_hi, m_k, m_d, m_k9, m_dk) = known.lead-nm.ensures.value zm.0 zm.1 zm.2 known.in_ok-nm.is in
+    let sl = known.seqs.yl - 2 ^ lt.0 in
+    let so = known.seqs.yo - 2 ^ ot.0 in
+    let sm = known.seqs.ym - 2 ^ mt.0 in
+    let nl = zl.0 - 2 ^ lt.0 in
+    let nf = zo.0 - 2 ^ ot.0 in
+    let nm = zm.0 - 2 ^ mt.0 in
+    let buf = known.seqs.buffer in
+    let at = known.seqs.at in
+    let W = written buf at known.seqs.word known.seqs.count in
+    let b = written buf at known.if-i-n.word known.if-i-n.count in
+    let which : ((length seqs ≤ suc i) × (b ≡ W))
+        ⊎ ((suc i < length seqs)
+           × (b ≡ ((W ++ lsb (entry ot nf).1 (so - (entry ot nf).2))
+                ++ lsb (entry mt nm).1 (sm - (entry mt nm).2)) ++ lsb (entry lt nl).1 (sl - (entry lt nl).2))) =
+      elim known.if-i-n.branch [
+        | inl way ↦
+            let w1 = way.add-w1.result in
+            let w2 = way.add-w2.result in
+            let w3 = way.add-w3.result in
+            let e1 = written-add buf at known.seqs.word known.seqs.count w1.0 w1.1 zo.2 zo.1 way.add-w1.ensures.value.2 in
+            let e2 = written-add buf at w1.0 w1.1 w2.0 w2.1 zm.2 zm.1 way.add-w2.ensures.value.2 in
+            let e3 = written-add buf at w2.0 w2.1 w3.0 w3.1 zl.2 zl.1 way.add-w3.ensures.value.2 in
+            let chain : written buf at w3.0 w3.1 ≡ ((W ++ lsb zo.2 zo.1) ++ lsb zm.2 zm.1) ++ lsb zl.2 zl.1 =
+                e3 ∙ ap (λ l. l ++ lsb zl.2 zl.1) (e2 ∙ ap (λ l. l ++ lsb zm.2 zm.1) e1) in
+            inr (omega (way.if-i-n.is, n_is), rw (way.word-is, way.count-is) (rw (o_k, o_d, m_k, m_d, l_k, l_d) at chain))
+        | inr way ↦ inl (omega (way.if-i-n.is, n_is), rw (way.word-is, way.count-is) refl)
+      ] in
+    let cb_le : known.if-i-n.count ≤ known.seqs.count + 27 =
+      elim known.if-i-n.branch [
+        | inl way ↦
+            let (c1, _, _) = way.add-w1.ensures.value in
+            let (c2, _, _) = way.add-w2.ensures.value in
+            let (c3, _, _) = way.add-w3.ensures.value in
+            omega (way.count-is, c1, c2, c3, o_k9, m_k9, l_k9)
+        | inr way ↦ omega way.count-is
+      ] in
+    let old1 : known.as_mut_slice.result.old ≡ buf = known.as_mut_slice.ensures.before in
+    let a4 = known.flush-a4.result in
+    let (p0, p1, p2, p3, p4, p5) = known.flush-a4.ensures.value in
+    let e4 : written known.borrow.new a4.0 a4.1 a4.2 ≡ b = rw old1 at p4 in
+    let buf1 : known.borrow-as_mut_slice.new ≡ known.borrow.new = known.as_mut_slice.ensures.after ∙ known.end-value in
+    let w5 = known.add-w5.result in
+    let w6 = known.add-w6.result in
+    let (c5, _, l5) = known.add-w5.ensures.value in
+    let (c6, _, l6) = known.add-w6.ensures.value in
+    let e5 = written-add known.borrow.new a4.0 a4.1 a4.2 w5.0 w5.1 (r.0 / 2 ^ 32) (r.0 % 2 ^ 32) l5 in
+    let e6 = written-add known.borrow.new a4.0 w5.0 w5.1 w6.0 w6.1 oc ob l6 in
+    let old2 : known.as_mut_slice-2.result.old ≡ known.borrow.new = known.as_mut_slice-2.ensures.before ∙ buf1 in
+    let a7 = known.flush-a7.result in
+    let (q0, q1, q2, q3, q4, q5) = known.flush-a7.ensures.value in
+    let e7 : written known.borrow-2.new a7.0 a7.1 a7.2 ≡ written known.borrow.new a4.0 w6.0 w6.1 = rw old2 at q4 in
+    let buf2 : known.borrow-as_mut_slice-2.new ≡ known.borrow-2.new = known.as_mut_slice-2.ensures.after ∙ known.end-value-2 in
+    let split : lsb (r.0 / 2 ^ 32) (r.0 % 2 ^ 32) ≡ lsb lk lb ++ lsb mk mb =
+        rw (e_hi', e_lo') (lsb_joined lb mb lk mk hlb') in
+    let final : written known.borrow-2.new a7.0 a7.1 a7.2 ≡ ((b ++ lsb lk lb) ++ lsb mk mb) ++ lsb oc ob =
+        e7 ∙ e6 ∙ ap (λ l. l ++ lsb oc ob)
+          (e5 ∙ ap (λ l. l ++ lsb (r.0 / 2 ^ 32) (r.0 % 2 ^ 32)) e4 ∙ ap (λ l. b ++ l) split
+           ∙ sym (append_assoc b (lsb lk lb) (lsb mk mb))) in
+    let step = decodes-step lt ot mt seqs i sl so sm nl nf nm x.0 x.1 x.2 W b lc lb lk mc mb mk oc ob
+        x_at (omega i_small) leads_l leads_o leads_m vl' vo' vm' refl hlb' refl hmb' hob'
+        which (λ few'. empty (rw suc_i few')) (rw suc_i at dec) in
+    let len_new : length known.borrow-2.new ≡ length seqs * 12 + 16 =
+        rw (known.borrow-2.length, old2, known.borrow.length, old1) blen in
+    rw buf2
+      (omega (known.i.is, i_le), rlen, len_new,
+       omega (q0, q1, c6, c5, p0, p1, cb_le, room, suc_i, e_hi', hlk', hmk', hoc'),
+       omega q1, q2, l_lo, l_hi, o_lo, o_hi, m_lo, m_hi,
+       λ many. absurd (omega (many, i_small)),
+       rw final step)
+
+pub sequences-encode-returns : needs.sequences-encode-returns-goal
+sequences-encode-returns known bytes same =
+    let seqs = known.args.seqs.now in
+    let lt = known.args.ll.now in
+    let ot = known.args.of.now in
+    let mt = known.args.ml.now in
+    let info = known.args.info.now in
+    let (infos, codings) = known.requires in
+    let (i_le, rlen, blen, room, few, fits, yl_lo, yl_hi, yo_lo, yo_hi, ym_lo, ym_hi, empty, dec) = known.seqs.invariant in
+    let zero : known.seqs.i ≡ 0 = omega known.seqs-test.is in
+    let l9 : lt.0 ≤ 9 = (infos-ll lt ot mt info infos 0 omega).0 in
+    let o9 : ot.0 ≤ 9 = (infos-of_table lt ot mt info infos 0 omega).0 in
+    let m9 : mt.0 ≤ 9 = (infos-ml lt ot mt info infos 0 omega).0 in
+    let s_l : known.ll_size.result ≡ 2 ^ lt.0 =
+        rw (sym known.log.ensures.value) (log-size known.log.result known.ll_size.result (rw known.log.ensures.value l9) known.ll_size.is) in
+    let s_o : known.of_size.result ≡ 2 ^ ot.0 =
+        rw (sym known.log-2.ensures.value) (log-size known.log-2.result known.of_size.result (rw known.log-2.ensures.value o9) known.of_size.is) in
+    let s_m : known.ml_size.result ≡ 2 ^ mt.0 =
+        rw (sym known.log-3.ensures.value) (log-size known.log-3.result known.ml_size.result (rw known.log-3.ensures.value m9) known.ml_size.is) in
+    let sl = known.seqs.yl - 2 ^ lt.0 in
+    let so = known.seqs.yo - 2 ^ ot.0 in
+    let sm = known.seqs.ym - 2 ^ mt.0 in
+    let buf = known.seqs.buffer in
+    let at = known.seqs.at in
+    let W = written buf at known.seqs.word known.seqs.count in
+    let w1 = known.add-w1-2.result in
+    let w2 = known.add-w2-2.result in
+    let w3 = known.add-w3-2.result in
+    let w4 = known.add-w4.result in
+    let e1 = written-add buf at known.seqs.word known.seqs.count w1.0 w1.1 known.log-4.result (known.seqs.ym - known.ml_size.result) known.add-w1-2.ensures.value.2 in
+    let e2 = written-add buf at w1.0 w1.1 w2.0 w2.1 known.log-5.result (known.seqs.yo - known.of_size.result) known.add-w2-2.ensures.value.2 in
+    let e3 = written-add buf at w2.0 w2.1 w3.0 w3.1 known.log-6.result (known.seqs.yl - known.ll_size.result) known.add-w3-2.ensures.value.2 in
+    let e4 = written-add buf at w3.0 w3.1 w4.0 w4.1 1 1 known.add-w4.ensures.value.2 in
+    let W3 = ((W ++ lsb mt.0 sm) ++ lsb ot.0 so) ++ lsb lt.0 sl in
+    let one : lsb 1 1 ≡ [ 1 ] = lsb-one in
+    let e : written buf at w4.0 w4.1 ≡ W3 ++ [ 1 ] =
+        rw (known.log-4.ensures.value, known.log-5.ensures.value, known.log-6.ensures.value, s_l, s_o, s_m, one) at
+          (e4 ∙ ap (λ l. l ++ lsb 1 1) (e3 ∙ ap (λ l. l ++ lsb known.log-6.result (known.seqs.yl - known.ll_size.result))
+            (e2 ∙ ap (λ l. l ++ lsb known.log-5.result (known.seqs.yo - known.of_size.result)) e1))) in
+    let old : known.as_mut_slice-3.result.old ≡ buf = known.as_mut_slice-3.ensures.before in
+    let a5 = known.flush-a5.result in
+    let (p0, p1, p2, p3, p4, p5) = known.flush-a5.ensures.value in
+    let B = known.borrow.new in
+    let e5 : written B a5.0 a5.1 a5.2 ≡ W3 ++ [ 1 ] = rw old at p4 ∙ e in
+    let bufB : known.borrow-as_mut_slice-3.new ≡ B = known.as_mut_slice-3.ensures.after ∙ known.end-value in
+    let out : known.borrow-truncate.new ≡ take known.if-c5-gt0.value B = rw bufB at known.truncate.ensures.keeps in
+    let which : ((a5.2 ≤ 0) × (known.if-c5-gt0.value ≡ a5.0)) ⊎ ((0 < a5.2) × (known.if-c5-gt0.value ≡ a5.0 + 1)) =
+      elim known.if-c5-gt0.branch [
+        | inl way ↦ inr (way.if-c5-gt0.is, way.value-is)
+        | inr way ↦ inl (way.if-c5-gt0.is, way.value-is)
+      ] in
+    let (c1, _, _) = known.add-w1-2.ensures.value in
+    let (c2, _, _) = known.add-w2-2.ensures.value in
+    let (c3, _, _) = known.add-w3-2.ensures.value in
+    let (c4, _, _) = known.add-w4.ensures.value in
+    let lenB : length B ≡ length buf = p3 ∙ ap length old in
+    let inside : a5.0 + 1 ≤ length B =
+        rw lenB (omega (p0, c4, c3, c2, c1, few, room, zero, blen, known.log-4.ensures.value, known.log-5.ensures.value,
+          known.log-6.ensures.value, l9, o9, m9)) in
+    let packed = closed B a5.0 a5.1 a5.2 known.if-c5-gt0.value W3 (omega p1) p2
+        (bytes-of B known.ranges-returned-value.value-items) inside p5 which e5 in
+    let is_bytes : known.borrow-truncate.new ≡ bytes = some-injective _ _ same in
+    (W3, bits3 _ _ _ _ _ _ _ (Bits-written buf at known.seqs.word known.seqs.count),
+     encodes-final lt ot mt seqs sl so sm W (omega (yl_lo, yl_hi)) (omega (yo_lo, yo_hi)) (omega (ym_lo, ym_hi))
+       (rw zero at dec),
+     sym is_bytes ∙ out ∙ packed)
+
+-- ---- the section: the descriptions, read once, then the bitstream after them
+
+pub sequences-custom_section-returns : needs.sequences-custom_section-returns-goal
+unfolding ◌leaving◌
+sequences-custom_section-returns known bytes same tables =
+    let seqs = known.args.seqs.now in
+    let n = known.len-n.result in
+    let n_is : n ≡ length seqs = known.len-n.ensures.value in
+    let D = known.in_ok-descriptions.field-0 in
+    let P = known.in_ok-bitstream.field-0 in
+    let (w, bits_w, enc, packed) = known.encode-bitstream.ensures.value P known.in_ok-bitstream.is in
+    let f1 = known.in_ok-ll_values.field-0 in
+    let f2 = known.in_ok-of_values.field-0 in
+    let f3 = known.in_ok-ml_values.field-0 in
+    let r1 = known.borrow-description.new.now in
+    let r2 = known.borrow-description-2.new.now in
+    let r3 = known.borrow-description-3.new.now in
+    let d_is : known.deref-input.result.now ≡ D = known.deref-input.ensures.value in
+    let d1 : description 9 35 D ≡ some (f1, r1) =
+        rw d_is at (sym known.description-ll_values.ensures.twin ∙ ap (λ x. x leaving r1) known.in_ok-ll_values.is) in
+    let d2 : description 8 31 r1 ≡ some (f2, r2) =
+        sym known.description-of_values.ensures.twin ∙ ap (λ x. x leaving r2) known.in_ok-of_values.is in
+    let d3 : description 9 52 r2 ≡ some (f3, r3) =
+        sym known.description-ml_values.ensures.twin ∙ ap (λ x. x leaving r3) known.in_ok-ml_values.is in
+    let empty : r3 ≡ [] = (length-eq-zero_iff r3).0 (sym known.len.ensures.value ∙ known.if-len-ne0.is) in
+    let d1' : description 9 35 (D ++ P) ≡ some (f1, r1 ++ P) = description-append 9 35 D P (f1, r1) d1 in
+    let d2' : description 8 31 (r1 ++ P) ≡ some (f2, r2 ++ P) = description-append 8 31 r1 P (f2, r2) d2 in
+    let d3' : description 9 52 (r2 ++ P) ≡ some (f3, pack w) =
+        rw empty at (description-append 9 52 r2 P (f3, r3) d3)
+        ∙ ap (λ (x : List ℕ). some (f3, x)) packed in
+    let t1 : table f1.0 f1.1 ≡ known.new-ll.result =
+        rw (← known.deref.ensures.value) (sym known.new-ll.ensures.value) in
+    let t2 : table f2.0 f2.1 ≡ known.new-of.result =
+        rw (← known.deref-2.ensures.value) (sym known.new-of.ensures.value) in
+    let t3 : table f3.0 f3.1 ≡ known.new-ml.result =
+        rw (← known.deref-3.ensures.value) (sym known.new-ml.ensures.value) in
+    let all : known.borrow-extend_from_slice-3.new ≡ ((count_bytes n ++ [ 168 ]) ++ D) ++ P =
+        rw (equal_appends known.extend_from_slice-3.ensures.value, equal_appends known.extend_from_slice-2.ensures.value,
+            known.push.ensures.value, equal_appends known.extend_from_slice.ensures.value,
+            known.with_capacity-out.ensures.value, known.deref-6.ensures.value, known.count_bytes.ensures.value,
+            known.deref-7.ensures.value, known.deref-8.ensures.value) refl in
+    let is_bytes : known.borrow-extend_from_slice-3.new ≡ bytes = some-injective _ _ same in
+    let read = custom-read seqs w (D ++ P) (r1 ++ P) (r2 ++ P) tables f1 f2 f3 (omega (known.if-n-eq0.is, n_is))
+        (omega (known.if-n.is, n_is)) bits_w d1' d2' d3' (rw (t1, t2, t3) enc) in
+    ((some (table f1.0 f1.1), some (table f2.0 f2.1), some (table f3.0 f3.1)),
+     rw (← is_bytes, all, append_assoc (count_bytes n ++ [ 168 ]) D P, n_is) read)

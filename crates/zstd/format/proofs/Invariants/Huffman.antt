@@ -1,0 +1,59 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Huffman {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.format.crate.given {𝓁} as given
+from Rattle.format.specs.Huffman use codes, nibbles, of_weight, total, small, weights_turn
+from Rattle.format.specs.Fse use table
+from Rattle.format.specs.Parser use All, Turn, again, and_then, at_most
+from native.List use drop, get_or, length, replicate
+from std.List use List, [], map, ◌++◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+abbrev pub huffman-fse_weights : given.huffman-fse_weights-given
+huffman-fse_weights = record {
+  turns = λ now.
+      (length now.weights < 256)
+      × (now.state < 2 ^ now.table.0) × (now.other < 2 ^ now.table.0)
+      × (at_most (weights_turn now.table) (256 - length now.weights)
+            (again (now.state, now.other, now.weights)) now.bits
+          ≡ at_most (weights_turn now.table) 256 (again (now.state-initial, now.other-initial, []))
+              now.bits-initial);
+  turns-measure = λ now. 256 - length now.weights;
+}
+
+abbrev pub huffman-direct_weights : given.huffman-direct_weights-given
+huffman-direct_weights = record {
+  loop-byte = λ now. now.weights ++ nibbles now.byte-iterator ≡ nibbles now.args.bytes.now;
+}
+
+abbrev pub huffman-code : given.huffman-code-given
+huffman-code = record {
+  loop-weight = λ now.
+      (now.sum + total now.weight-iterator ≡ total now.weights)
+      × (small now.weight-iterator ≡ small now.weights)
+      × (length now.weight-iterator ≤ length now.weights)
+      × (now.sum ≤ 1024 * (length now.weights - length now.weight-iterator));
+  loop-weight-2 = λ now.
+      (1 ≤ now.weight)
+      × (now.table ++ codes now.weight (now.max_bits + 1 - now.weight) now.weights
+          ≡ codes 1 now.max_bits now.weights);
+}
+
+abbrev pub huffman-of_weight : given.huffman-of_weight-given
+huffman-of_weight = record {
+  loop-symbol = λ now.
+      now.table.old ++ of_weight now.weight now.symbol (drop now.symbol now.weights.now)
+      ≡ now.args.table.old ++ of_weight now.weight 0 now.weights.now;
+  copies = λ now.
+      (now.copies-counter ≤ now.copies-end)
+      × (now.table.old ≡ now.table-initial.old ++ replicate now.copies-counter now.symbol);
+}
+
+-- the widths so far, then those of the symbols left, are those of the table
+abbrev pub huffman-widths : given.huffman-widths-given
+huffman-widths = record {
+  loop-symbol = λ now.
+      now.widths ++ map (λ s. now.args.max_bits + 1 - get_or now.args.weights.now s 0) now.symbol-iterator
+      ≡ map (λ s. now.args.max_bits + 1 - get_or now.args.weights.now s 0) now.args.table.now;
+}

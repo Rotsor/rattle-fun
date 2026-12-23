@@ -1,0 +1,72 @@
+-- Facts about the bits that the encoder writes, and the bytes that it packs them into.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.encoder.specs.Bitstream use Bits, lsb, pack, value
+from native.List use drop, get_elem?, length
+from native.Nat use div-div-eq-div-mul, div-one, pow-suc
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- One more bit comes last.
+pub lsb-snoc : (k v : ℕ) → lsb (suc k) v ≡ lsb k v ++ [ v / 2 ^ k % 2 ]
+unfolding lsb
+lsb-snoc zero v = rw (div-one v) refl
+lsb-snoc (suc k) v =
+    let deeper : v / 2 / 2 ^ k ≡ v / 2 ^ suc k =
+        div-div-eq-div-mul v 2 (2 ^ k) ∙ ap (λ p. v / p) (grind (pow-suc 2 k)) in
+    rw (lsb-snoc k (v / 2), deeper) refl
+
+pub bits-lsb : (k v : ℕ) → Bits (lsb k v)
+unfolding lsb
+bits-lsb zero v = tt
+bits-lsb (suc k) v = (omega, bits-lsb k (v / 2))
+
+pub bits-append : (xs ys : List ℕ) → Bits xs → Bits ys → Bits (xs ++ ys)
+bits-append [] ys _ h = h
+bits-append (x ∷ xs) ys (hx, h) hy = (hx, bits-append xs ys h hy)
+
+pub bit-at : (xs : List ℕ) (i v : ℕ) → Bits xs → get_elem? xs i ≡ some v → v < 2
+bit-at [] i v _ is = absurd (cc is)
+bit-at (x ∷ xs) zero v (hx, _) is = let same : x ≡ v = cc is in rw same at hx
+bit-at (x ∷ xs) (suc i) v (_, h) is = bit-at xs i v h is
+
+pub bits-drop : (n : ℕ) (xs : List ℕ) → Bits xs → Bits (drop n xs)
+bits-drop zero xs h = h
+bits-drop (suc n) [] h = tt
+bits-drop (suc n) (x ∷ xs) (_, h) = bits-drop n xs h
+
+-- 8 bits or more: a whole byte first
+pub pack-long : (xs : List ℕ) {e0 e1 e2 e3 e4 e5 e6 e7 : ℕ}
+    → get_elem? xs 0 ≡ some e0 → get_elem? xs 1 ≡ some e1 → get_elem? xs 2 ≡ some e2
+    → get_elem? xs 3 ≡ some e3 → get_elem? xs 4 ≡ some e4 → get_elem? xs 5 ≡ some e5
+    → get_elem? xs 6 ≡ some e6 → get_elem? xs 7 ≡ some e7
+    → pack xs ≡ (e0 + 2 * e1 + 4 * e2 + 8 * e3 + 16 * e4 + 32 * e5 + 64 * e6 + 128 * e7) ∷ pack (drop 8 xs)
+unfolding pack value
+pack-long (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ rest) {e0} {e1} {e2} {e3} {e4} {e5} {e6} {e7} h0 h1 h2 h3 h4 h5 h6 h7 =
+    let q0 : b0 ≡ e0 = cc h0 in let q1 : b1 ≡ e1 = cc h1 in let q2 : b2 ≡ e2 = cc h2 in
+    let q3 : b3 ≡ e3 = cc h3 in let q4 : b4 ≡ e4 = cc h4 in let q5 : b5 ≡ e5 = cc h5 in
+    let q6 : b6 ≡ e6 = cc h6 in let q7 : b7 ≡ e7 = cc h7 in
+    ap (λ x. x ∷ pack rest) (omega (q0, q1, q2, q3, q4, q5, q6, q7))
+pack-long [] h0 _ _ _ _ _ _ _ = absurd (cc h0)
+pack-long (b0 ∷ []) _ h1 _ _ _ _ _ _ = absurd (cc h1)
+pack-long (b0 ∷ b1 ∷ []) _ _ h2 _ _ _ _ _ = absurd (cc h2)
+pack-long (b0 ∷ b1 ∷ b2 ∷ []) _ _ _ h3 _ _ _ _ = absurd (cc h3)
+pack-long (b0 ∷ b1 ∷ b2 ∷ b3 ∷ []) _ _ _ _ h4 _ _ _ = absurd (cc h4)
+pack-long (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ []) _ _ _ _ _ h5 _ _ = absurd (cc h5)
+pack-long (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ []) _ _ _ _ _ _ h6 _ = absurd (cc h6)
+pack-long (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ []) _ _ _ _ _ _ _ h7 = absurd (cc h7)
+
+-- fewer than 8 bits: the last byte
+pub pack-short : (xs : List ℕ) → length xs < 8 → pack xs ≡ [ value (xs ++ [ 1 ]) ]
+unfolding pack
+pack-short [] _ = refl
+pack-short (b0 ∷ []) _ = refl
+pack-short (b0 ∷ b1 ∷ []) _ = refl
+pack-short (b0 ∷ b1 ∷ b2 ∷ []) _ = refl
+pack-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ []) _ = refl
+pack-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ []) _ = refl
+pack-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ []) _ = refl
+pack-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ []) _ = refl
+pack-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ rest) few = absurd omega
+

@@ -1,0 +1,31 @@
+-- RFC 8878, 4.1.1: bytes as a stream of bits read forward, each byte's lowest bit first, and
+-- numbers in it. A bit is a ℕ, 0 or 1. As in rattle/rattle/examples/zlib/format/specs/Bits.antt.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from Rattle.format.specs.Parser use Parser, and_then, next, pure, times, ◌>>=◌
+from native.List use drop, length
+from std.Option use some
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- v's k low bits, the lowest first
+abbrev pub lsb : ℕ → ℕ → List ℕ
+lsb zero v = []
+lsb (suc k) v = v % 2 ∷ lsb k (v / 2)
+
+-- each byte's eight bits, the lowest first
+abbrev pub bits : List ℕ → List ℕ
+bits [] = []
+bits (x ∷ xs) = lsb 8 x ++ bits xs
+
+unfoldable pub from_lsb : List ℕ → ℕ
+from_lsb [] = zero
+from_lsb (b ∷ bs) = from_lsb bs * 2 + b
+
+-- a number of k bits, the lowest first
+unfoldable pub number : ℕ → Parser ℕ
+number k = do digits ← times k next; pure (from_lsb digits)
+
+-- Runs p on the bits of the bytes. It takes each byte of which p took a bit.
+abbrev pub on_bits : {A : Type 0} → Parser A → Parser A
+on_bits p bytes = and_then (p (bits bytes)) λ x bits_left.
+    let bytes_left = length bits_left / 8 in some (x, drop (length bytes - bytes_left) bytes)

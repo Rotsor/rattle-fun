@@ -1,0 +1,125 @@
+-- Facts about the lists of the specs.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.format.specs.Fse use points
+from Rattle.format.specs.Sequences use copy_back
+from Rattle.format.specs.Parser use All, if◌then◌else◌, ◌==◌
+from std.Bool use Bool, false, true
+from native.List use
+    drop, drop-append_of_le, drop-eq-get_or-cons, get_elem?, get_or, length, length-append, length-drop, replicate,
+    set, take, take-append_of_le
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from std.Option use some
+from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub replicate-snoc : (n x : ℕ) → replicate n x ++ [ x ] ≡ replicate (suc n) x
+unfolding replicate
+replicate-snoc zero x = refl
+replicate-snoc (suc n) x = ap (λ r. x ∷ r) (replicate-snoc n x)
+
+pub points-append : (xs ys : List ℕ) → points (xs ++ ys) ≡ points xs + points ys
+points-append [] ys = omega
+points-append (x ∷ xs) ys = omega (points-append xs ys)
+
+pub points-ones : (n : ℕ) → points (replicate n 1) ≡ 0
+unfolding replicate if◌then◌else◌
+points-ones zero = refl
+points-ones (suc n) = omega (points-ones n)
+
+-- an index, in a list of any type
+pub at-get_or : {A : Type 0} (xs : List A) (i : ℕ) (d : A) {x : A}
+    → get_elem? xs i ≡ some x
+    → get_or xs i d ≡ x
+at-get_or [] _ _ is = absurd cc
+at-get_or (_ ∷ _) zero _ is = cc
+at-get_or (_ ∷ xs) (suc i) d is = at-get_or xs i d is
+
+-- either branch of an `if`
+pub if-cases : {X : Type 0} (Q : X → Type 0) (c : Bool) (a b : X)
+    → (c ≡ true → Q a) → (c ≡ false → Q b) → Q (if c then a else b)
+unfolding if◌then◌else◌
+if-cases Q true a b t f = t refl
+if-cases Q false a b t f = f refl
+
+pub all-get_or : (P : ℕ → Type 0) (xs : List ℕ) (i : ℕ)
+    → All P xs → i < length xs → P (get_or xs i 0)
+all-get_or P [] i all h = absurd omega
+all-get_or P (x ∷ xs) zero all h = all.0
+all-get_or P (x ∷ xs) (suc i) all h = all-get_or P xs i all.1 omega
+
+pub all-set : (P : ℕ → Type 0) (xs : List ℕ) (i a : ℕ) → All P xs → P a → All P (set xs i a)
+all-set P [] i a all p = tt
+all-set P (x ∷ xs) zero a all p = (p, all.1)
+all-set P (x ∷ xs) (suc i) a all p = (all.0, all-set P xs i a all.1 p)
+
+pub all-replicate : (P : ℕ → Type 0) (n x : ℕ) → P x → All P (replicate n x)
+unfolding replicate
+all-replicate P zero x p = tt
+all-replicate P (suc n) x p = (p, all-replicate P n x p)
+
+pub all-append : (P : ℕ → Type 0) (xs ys : List ℕ) → All P xs → All P ys → All P (xs ++ ys)
+all-append P [] ys a b = b
+all-append P (x ∷ xs) ys a b = (a.0, all-append P xs ys a.1 b)
+
+pub all-weaken : (P Q : ℕ → Type 0) (xs : List ℕ)
+    → ((x : ℕ) → P x → Q x) → All P xs → All Q xs
+all-weaken P Q [] f a = tt
+all-weaken P Q (x ∷ xs) f a = (f x a.0, all-weaken P Q xs f a.1)
+
+pub all-map : (P Q : ℕ → Type 0) (f : ℕ → ℕ) (xs : List ℕ)
+    → ((x : ℕ) → P x → Q (f x)) → All P xs → All Q (map f xs)
+all-map P Q f [] h a = tt
+all-map P Q f (x ∷ xs) h a = (h x a.0, all-map P Q f xs h a.1)
+
+-- no value is above the points that it counts
+points-head : (v : ℕ) (vs : List ℕ) → (v - 1 ≤ points (v ∷ vs)) × (points vs ≤ points (v ∷ vs))
+points-head v vs =
+    if-cases (λ n. (v - 1 ≤ n + points vs) × (points vs ≤ n + points vs)) (v == 0) 1 (v - 1)
+      (λ c. (grind, omega)) (λ c. (omega, omega))
+
+pub points-each : (vs : List ℕ) → All (λ v. v - 1 ≤ points vs) vs
+points-each [] = tt
+points-each (v ∷ vs) =
+    let head = points-head v vs in
+    (head.0, all-weaken _ _ vs (λ x h. omega (h, head.1)) (points-each vs))
+
+pub points-nonempty : (vs : List ℕ) → 1 ≤ points vs → 1 ≤ length vs
+points-nonempty [] h = absurd omega
+points-nonempty (v ∷ vs) h = omega
+
+-- one item further
+pub drop-suc : (values : List ℕ) (s : ℕ) {v : ℕ}
+    → get_elem? values s ≡ some v
+    → drop s values ≡ v ∷ drop (suc s) values
+drop-suc values s {v} is =
+    let one : s + 1 ≡ suc s = omega in
+    drop_next values s is ∙ ap (λ k. v ∷ drop k values) one
+
+
+-- what every item has, the one at an index has
+pub all-at : (P : ℕ → Type 0) (xs : List ℕ) (i : ℕ) {v : ℕ}
+    → All P xs → get_elem? xs i ≡ some v → P v
+all-at P [] i all is = absurd cc
+all-at P (x ∷ xs) zero {v} all is = let e : x ≡ v = cc in subst P e all.0
+all-at P (x ∷ xs) (suc i) all is = all-at P xs i all.1 is
+
+-- A match that doesn't reach into itself copies bytes that are already there.
+pub copy_back-apart : (n d : ℕ) (out : List ℕ) → n ≤ d → d ≤ length out
+    → copy_back n d out ≡ out ++ take n (drop (length out - d) out)
+unfolding copy_back
+copy_back-apart zero d out le fits = sym (append-nil out)
+copy_back-apart (suc n) d out le fits =
+    let L = length out in
+    let x = get_or out (L - d) 0 in
+    let one = out ++ [ x ] in
+    let longer : length one ≡ suc L = omega (length-append out [ x ]) in
+    let rest = copy_back-apart n d one omega (omega longer) in
+    let start : length one - d ≡ suc (L - d) = omega longer in
+    let head : drop (L - d) out ≡ x ∷ drop (suc (L - d)) out = drop-eq-get_or-cons out (L - d) 0 omega in
+    let short : length (drop (suc (L - d)) out) ≡ L - suc (L - d) = length-drop (suc (L - d)) out in
+    let tail : take n (drop (length one - d) one) ≡ take n (drop (suc (L - d)) out) =
+      rw start (ap (take n) (drop-append_of_le (suc (L - d)) out [ x ] omega)
+        ∙ take-append_of_le n (drop (suc (L - d)) out) [ x ] (omega short)) in
+    rest ∙ append_assoc out [ x ] _ ∙ ap (λ t. out ++ (x ∷ t)) tail
+    ∙ ap (λ r. out ++ take (suc n) r) (sym head)

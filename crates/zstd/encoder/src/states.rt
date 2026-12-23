@@ -1,0 +1,191 @@
+//! FSE encoding (4.1): the state of a symbol from which the decoder reaches a given next state
+
+use format::Table;
+
+ghost { use Rattle.format.specs.Fse as fse };
+
+/// For each symbol and next state, 1 + the state of that symbol from which the next state is
+/// reached, or 0. `state` checks what it finds here, so nothing needs to be proved of it.
+pub fn encoding(table: &Table, symbols: usize) -> Vec<usize> {
+    let log = table.log();
+    if log > 20 || symbols > 64 {
+        return Vec::new();
+    }
+    let size: usize = 1 << log;
+    let mut found = vec![0; symbols * size];
+    'states: for state in 0..size {
+        let symbol = table.symbol(state);
+        let bits = table.bits(state);
+        let baseline = table.baseline(state);
+        if symbol < symbols && bits <= 20 && baseline < size {
+            let from = symbol * size + baseline;
+            'extra: for extra in 0..1 << bits {
+                if from + extra < found.len() {
+                    found[from + extra] = state + 1;
+                }
+            }
+        }
+    }
+    found
+}
+
+/// A state of the symbol from which `next` is reached
+pub fn state(table: &Table, found: &[usize], symbol: usize, next: usize) -> Option<usize>
+    ensures { (s : ℕ) → result ≡ Some s → specs.Leads table.now s symbol next }
+{
+    let log = table.log();
+    if log > 20 || symbol >= 64 {
+        return None;
+    }
+    let size: usize = 1 << log;
+    if next >= size {
+        return None;
+    }
+    let at = symbol * size + next;
+    if at >= found.len() {
+        return None;
+    }
+    let plus_one = found[at];
+    if plus_one == 0 || plus_one > size {
+        return None;
+    }
+    let s = plus_one - 1;
+    let bits = table.bits(s);
+    let baseline = table.baseline(s);
+    if table.symbol(s) != symbol || baseline > next || bits > 20 {
+        return None;
+    }
+    if next - baseline < 1 << bits {
+        Some(s)
+    } else {
+        None
+    }
+}
+
+/// An FSE table's states, grouped by symbol, to encode with. A symbol with `count` states numbers
+/// them count to 2 count - 1, in order (4.1), and the state of number m reads `bits` = log -
+/// high_bit(m) bits and reaches the next states from its baseline, (m << bits) - size: those that,
+/// with the size added, are m in their bits above the lowest `bits`. So from a next state, the
+/// symbol's count gives the number, and the number the state. `Coder::new` checks that the table
+/// has this form, so a state found here is the only one of its symbol from which the next state
+/// is reached, the one that `state` finds. States are kept with the size added, as `y`.
+///
+/// As in libzstd's FSE_buildCTable, the bits come from one addition: with `top` = log -
+/// high_bit(count), the bits of the first states, y + (top << 16) - (count << top) is top << 16
+/// and more if y >> top is at least the count, and else (top - 1) << 16 and more.
+#[derive(Drop)]
+pub struct Coder {
+    log: usize,
+    size: usize,
+    /// for each symbol, (top << 16) - (count << top), and where its states are in `states`, less
+    /// its count; far past the end for a symbol with no states
+    delta: [usize; 256],
+    base: [usize; 256],
+    /// each symbol's states, in order, with the size added
+    states: [usize; 512],
+}
+
+impl Coder {
+    /// The coder of the table, if the table has the form above
+    pub fn new(table: &Table) -> Option<Coder> {
+        let log = table.log();
+        if log > 9 {
+            return None;
+        }
+        let size: usize = 1 << log;
+        let mut count = [0usize; 64];
+        'count: for state in 0..size {
+            let symbol = table.symbol(state);
+            if symbol >= 64 {
+                return None;
+            }
+            count[symbol] = count[symbol].wrapping_add(1);
+        }
+        let mut start = [0usize; 64];
+        let mut delta = [0usize; 256];
+        let mut base = [1usize << 40; 256];
+        let mut total: usize = 0;
+        'starts: for symbol in 0..64 {
+            let c = count[symbol];
+            start[symbol] = total;
+            if c > 0 {
+                let top = log.saturating_sub(high_bit(c)) % 64;
+                delta[symbol] = (top << 16).wrapping_sub(c << top);
+                base[symbol] = total.wrapping_sub(c);
+            }
+            total = total.wrapping_add(c);
+        }
+        let mut states = [0usize; 512];
+        let mut seen = [0usize; 64];
+        'states: for state in 0..size {
+            let symbol = table.symbol(state);
+            if symbol >= 64 {
+                return None;
+            }
+            let number = count[symbol].wrapping_add(seen[symbol]);
+            let high = high_bit(number);
+            if number == 0 || high > log {
+                return None;
+            }
+            let bits = log - high;
+            if table.bits(state) != bits || table.baseline(state).wrapping_add(size) != number << bits {
+                return None;
+            }
+            let at = start[symbol].wrapping_add(seen[symbol]);
+            if at >= size || at >= 512 {
+                return None;
+            }
+            states[at] = state + size;
+            seen[symbol] = seen[symbol].wrapping_add(1);
+        }
+        Some(Coder { log, size, delta, base, states })
+    }
+
+    /// Accuracy_Log
+    pub fn log(&self) -> usize {
+        self.log
+    }
+
+    /// 2^Accuracy_Log, the first `y`
+    pub fn size(&self) -> usize {
+        self.size
+    }
+
+    /// Where `states` has the state of the symbol from which the decoder reaches the next state, if
+    /// the table has the form above: `sequences::lead` checks the state that `sequences::infos`
+    /// put there
+    #[inline(always)]
+    pub fn index_of(&self, symbol: usize, next: usize) -> usize {
+        let s = symbol % 256;
+        let y = next.wrapping_add(self.size);
+        let bits = (y.wrapping_add(self.delta[s]) >> 16) % 64;
+        self.base[s].wrapping_add(y >> bits) % 512
+    }
+
+    /// The state at an index of `states`
+    pub fn state_at(&self, at: usize) -> usize {
+        self.states[at % 512].wrapping_sub(self.size)
+    }
+}
+
+/// The position of the highest bit of the value, or 0
+fn high_bit(value: usize) -> usize {
+    let zeros = value.leading_zeros() as usize;
+    if zeros < 64 { 63 - zeros } else { 0 }
+}
+
+/// The coders' numbers for `sequences::lead`, which finds a state's word with them: for the coders
+/// of literals lengths, offsets and match lengths, t = 0, 1 and 2, and each of the first 64
+/// symbols c, `delta` at 64 t + c and `base` at 192 + 64 t + c
+pub fn hints(ll: &Coder, of: &Coder, ml: &Coder) -> [u64; 384] {
+    let mut out = [0u64; 384];
+    'symbols: for c in 0..64 {
+        out[c] = ll.delta[c] as u64;
+        out[64 + c] = of.delta[c] as u64;
+        out[128 + c] = ml.delta[c] as u64;
+        out[192 + c] = ll.base[c] as u64;
+        out[256 + c] = of.base[c] as u64;
+        out[320 + c] = ml.base[c] as u64;
+    }
+    out
+}

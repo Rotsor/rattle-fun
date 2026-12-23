@@ -1,0 +1,40 @@
+-- What a function appended to a list, from its contract.
+
+from Prim.Native.Nat use ℕ
+from Rattle.format.specs.Parsing use held, refused
+from Rattle.format.specs.Parser use extend, require, if◌then◌else◌, ◌gives◌, ◌leaving◌, ◌sets◌
+from std.Bool use Bool, false, true
+from std.List use List, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+
+pub appended : {r : Option (Unit {0})} {new old : List ℕ} {x : Option (List ℕ)} {it : Unit {0}}
+    → r gives new ≡ extend old x → r ≡ some it → (s : List ℕ) × (x ≡ some s) × (new ≡ old ++ s)
+unfolding ◌gives◌ extend
+appended {x = none} call is = absurd (cc (ap (λ r. r gives _) (sym is) ∙ call))
+appended {new = new} {x = some s} call is =
+    let same : some new ≡ some (_ ++ s) = ap (λ r. r gives new) (sym is) ∙ call in
+    (s, refl, cc same)
+
+pub appended-none : {r : Option (Unit {0})} {new old : List ℕ} {x : Option (List ℕ)}
+    → r gives new ≡ extend old x → r ≡ none → x ≡ none
+unfolding ◌gives◌ extend
+appended-none {x = none} call is = refl
+appended-none {new = new} {x = some s} call is =
+    absurd (cc (ap (λ r. r gives new) (sym is) ∙ call))
+
+-- what a `require` at the end gives
+pub require-gives : {c : Bool} {r : Option (Unit {0})} (new : List ℕ)
+    → ((input : List ℕ) → r leaving input ≡ require c input)
+    → r gives new ≡ (if c then some new else none)
+unfolding ◌gives◌ if◌then◌else◌
+require-gives {r = some it} new call = rw (held call refl) refl
+require-gives {r = none} new call = rw (refused call refl) refl
+
+pub require-sets : {B : Type 0} {c : Bool} {r : Option (Unit {0})} (b : B)
+    → ((input : List ℕ) → r leaving input ≡ require c input)
+    → r sets b ≡ (if c then some b else none)
+unfolding ◌sets◌ if◌then◌else◌
+require-sets {r = some it} b call = rw (held call refl) refl
+require-sets {r = none} b call = rw (refused call refl) refl

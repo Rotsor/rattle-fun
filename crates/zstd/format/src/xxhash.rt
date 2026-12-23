@@ -1,0 +1,79 @@
+//! XXH64 with the seed 0, which RFC 8878 cites as [XXHASH] for the Content_Checksum: version 0.1.1
+//! of the specification in xxHash's repository, doc/xxhash_spec.md.
+
+use crate::bytes::little_endian;
+
+ghost { use Rattle.format.specs.Xxhash as twin };
+
+const PRIME64_1: u64 = 0x9E3779B185EBCA87;
+const PRIME64_2: u64 = 0xC2B2AE3D27D4EB4F;
+const PRIME64_3: u64 = 0x165667B19E3779F9;
+const PRIME64_4: u64 = 0x85EBCA77C2B2AE63;
+const PRIME64_5: u64 = 0x27D4EB2F165667C5;
+
+pub fn xxh64(input: &[u8]) -> u64
+    ensures { result ≡ twin.xxh64 input.now }
+{
+    let mut rest = input;
+    let mut acc;
+    if input.len() >= 32 {
+        // Step 1: initialize the four accumulators
+        let mut accs = [PRIME64_1.wrapping_add(PRIME64_2), PRIME64_2, 0, 0u64.wrapping_sub(PRIME64_1)];
+        // Step 2: each stripe of 32 bytes is a lane for each accumulator
+        'stripes: while rest.len() >= 32 {
+            'lanes: for i in 0..4 {
+                accs[i] = round(accs[i], lane(&mut rest, 8));
+            }
+        }
+        // Step 3: converge them
+        acc = accs[0]
+            .rotate_left(1)
+            .wrapping_add(accs[1].rotate_left(7))
+            .wrapping_add(accs[2].rotate_left(12))
+            .wrapping_add(accs[3].rotate_left(18));
+        'merges: for i in 0..4 {
+            acc = merge(acc, accs[i]);
+        }
+    } else {
+        acc = PRIME64_5;
+    }
+    // Step 4: the input length
+    acc = acc.wrapping_add(input.len() as u64);
+    // Step 5: the rest, 8, then 4, then 1 byte at a time
+    'eights: while rest.len() >= 8 {
+        acc = (acc ^ round(0, lane(&mut rest, 8))).rotate_left(27).wrapping_mul(PRIME64_1).wrapping_add(PRIME64_4);
+    }
+    if rest.len() >= 4 {
+        acc = (acc ^ lane(&mut rest, 4).wrapping_mul(PRIME64_1)).rotate_left(23).wrapping_mul(PRIME64_2).wrapping_add(PRIME64_3);
+    }
+    'ones: while rest.len() >= 1 {
+        acc = (acc ^ lane(&mut rest, 1).wrapping_mul(PRIME64_5)).rotate_left(11).wrapping_mul(PRIME64_1);
+    }
+    // Step 6: the final mix
+    acc = (acc ^ acc >> 33).wrapping_mul(PRIME64_2);
+    acc = (acc ^ acc >> 29).wrapping_mul(PRIME64_3);
+    acc ^ acc >> 32
+}
+
+/// The next `n` bytes as a little-endian number, for n ≤ 8 ≤ the bytes left
+fn lane(rest: &mut &[u8], n: usize) -> u64
+    requires { (n ≤ 8) × (n ≤ length rest.old.now) }
+    ensures value { result ≡ twin.lane n rest.old.now }
+    ensures rest { rest.new.now ≡ drop n rest.old.now }
+{
+    let (front, back) = (*rest).split_at(n);
+    *rest = back;
+    little_endian(front) as u64
+}
+
+fn round(acc: u64, lane: u64) -> u64
+    ensures { result ≡ twin.round acc lane }
+{
+    acc.wrapping_add(lane.wrapping_mul(PRIME64_2)).rotate_left(31).wrapping_mul(PRIME64_1)
+}
+
+fn merge(acc: u64, lane: u64) -> u64
+    ensures { result ≡ twin.merge acc lane }
+{
+    (acc ^ round(0, lane)).wrapping_mul(PRIME64_1).wrapping_add(PRIME64_4)
+}

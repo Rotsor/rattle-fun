@@ -1,0 +1,114 @@
+//! RFC 8878, 4.1 and 4.2.2: a bitstream that is read backward, from its end to its start.
+//!
+//! "After writing the last bit containing information, the compressor writes a single 1 bit and
+//! then fills the rest of the byte with zero bits." So the last byte can't be 0, and its highest
+//! set bit isn't part of the stream. Read from the end, the stream is the bytes' bits from the
+//! last byte's highest to the first byte's lowest, and numbers in it come highest bit first.
+
+use crate::parser::{highbit, require};
+use core::marker::Model;
+use core::slice::copy_chunk_at;
+
+ghost { use Rattle.format.specs.Back as twin };
+ghost { from Rattle.format.specs.Parser use next, ◌leaving◌ };
+ghost { from Rattle.core.specs.Numbers.Bits use little_endian };
+ghost { from native.List use get_or, take };
+
+/// The bits that haven't been read.
+#[derive(Clone, Copy)]
+pub struct BackBits<'a> {
+    bytes: &'a [u8],
+    /// How many are left: the lowest bits of `bytes`, of which the highest comes next
+    left: usize,
+    ghost within: { left ≤ 8 * length bytes.now },
+}
+
+impl<'a> Model for BackBits<'a> {
+    ghost Value = { List ℕ };
+    ghost BackBits = { λ bytes left. twin.below bytes.now left };
+}
+
+/// Gives `None` if there are no bytes, or the last is 0. A stream is at most a block.
+pub fn back_bits(bytes: &[u8]) -> Option<BackBits<'_>>
+    requires { length bytes.now < 2 ^ 32 }
+    ensures { result ≡ twin.stream bytes.now }
+{
+    let last = *bytes.last()? as usize;
+    require(last != 0)?;
+    Some(BackBits { bytes, left: 8 * (bytes.len() - 1) + highbit(last) })
+}
+
+impl<'a> BackBits<'a> {
+    pub fn left(&self) -> usize
+        ensures { result ≡ length self.now }
+    {
+        self.left
+    }
+
+    pub fn next(&mut self) -> Option<usize>
+        ensures twin { result leaving self.new ≡ next self.old }
+        ensures fits { (bit : ℕ) → result ≡ Some bit → bit < 2 }
+        ensures stays { result ≡ None → self.new ≡ self.old }
+    {
+        require(self.left > 0)?;
+        self.left -= 1;
+        Some((self.bytes[self.left / 8] as usize) >> (self.left % 8) & 1)
+    }
+
+    /// A number of `k` bits, the highest first, for k ≤ 32
+    pub fn number(&mut self, k: usize) -> Option<usize>
+        requires { k ≤ 32 }
+        ensures twin { result leaving self.new ≡ twin.number k self.old }
+        ensures fits { (n : ℕ) → result ≡ Some n → n < 2 ^ k }
+    {
+        require(k <= self.left)?;
+        self.left -= k;
+        Some(bits_at(self.bytes, self.left, k))
+    }
+
+    /// The number in the next `k` bits, without taking them, as if 0s followed the stream's start
+    pub fn peek(&self, k: usize) -> usize
+        requires { k ≤ 32 }
+        ensures twin { result ≡ twin.peek k self.now }
+        ensures fits { result < 2 ^ k }
+    {
+        if k <= self.left {
+            bits_at(self.bytes, self.left - k, k)
+        } else {
+            bits_at(self.bytes, 0, self.left) << (k - self.left)
+        }
+    }
+
+    pub fn skip(&mut self, k: usize) -> Option<()>
+        ensures { result leaving self.new ≡ twin.skip k self.old }
+    {
+        require(k <= self.left)?;
+        self.left -= k;
+        Some(())
+    }
+}
+
+/// The `k` bits from place `low` up, the highest first, for k ≤ 32: those of the 8 bytes from the
+/// byte of place `low`
+fn bits_at(bytes: &[u8], low: usize, k: usize) -> usize
+    requires { (k ≤ 32) × (low ≤ 8 * length bytes.now) }
+    ensures twin { result ≡ twin.from_msb 0 (take k (twin.below bytes.now (low + k))) }
+    ensures fits { result < 2 ^ k }
+{
+    (word(bytes, low / 8) >> (low % 8)) as usize & ((1 << k) - 1)
+}
+
+/// The 8 bytes from `at`, the lowest first, as if 0s followed the end
+fn word(bytes: &[u8], at: usize) -> u64
+    requires { at ≤ length bytes.now }
+    ensures { (j : ℕ) → j < 8 → get_or (little_endian 8 result) j 0 ≡ get_or bytes.now (at + j) 0 }
+{
+    if bytes.len() - at >= 8 {
+        return u64::from_le_bytes(copy_chunk_at(bytes, at));
+    }
+    let mut chunk = [0u8; 8];
+    'bytes: for j in 0..bytes.len() - at {
+        chunk[j] = bytes[at + j];
+    }
+    u64::from_le_bytes(chunk)
+}

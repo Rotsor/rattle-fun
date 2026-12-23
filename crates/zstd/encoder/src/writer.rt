@@ -1,0 +1,35 @@
+//! A backward bitstream (RFC 8878, 4.1 and 4.2.2), written forward a word at a time: the bits
+//! wait in a word, the first the lowest, and `flush` stores the word's whole bytes in a buffer.
+//! The decoder reads the bits from the last written to the first.
+
+use core::slice::chunk_at_mut;
+
+ghost { from native.List use get_or };
+
+/// The word with the `n` low bits of the value above its `count` bits
+#[inline(always)]
+pub fn add(word: u64, count: usize, value: u64, n: usize) -> (u64, usize)
+    requires { (word < 2 ^ count) × (value < 2 ^ n) × (count + n < 64) }
+    ensures {
+        (result.1 ≡ count + n) × (result.0 < 2 ^ result.1)
+        × (specs.lsb result.1 result.0 ≡ specs.lsb count word ++ specs.lsb n value)
+    }
+{
+    (word | value << (count as u32), count + n)
+}
+
+/// Stores the word at `at`, and moves on past its whole bytes, which leave the word
+#[inline(always)]
+pub fn flush(buffer: &mut [u8], at: usize, word: u64, count: usize) -> (usize, u64, usize)
+    requires { (at + 8 ≤ length buffer.old) × (word < 2 ^ count) × (count < 64) }
+    ensures {
+        (result.0 ≡ at + count / 8) × (result.2 ≡ count % 8) × (result.1 < 2 ^ result.2)
+        × (length buffer.new ≡ length buffer.old)
+        × (specs.written buffer.new result.0 result.1 result.2 ≡ specs.written buffer.old at word count)
+        × (get_or buffer.new result.0 0 ≡ result.1)
+    }
+{
+    *chunk_at_mut::<u8, 8>(buffer, at) = word.to_le_bytes();
+    let whole = count / 8;
+    (at + whole, word >> ((whole * 8) as u32), count % 8)
+}

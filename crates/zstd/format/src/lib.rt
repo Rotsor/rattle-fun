@@ -1,0 +1,39 @@
+//! The zstd format, RFC 8878, defined by a slow decoder: `decode`.
+//!
+//! It follows the RFC's text and is written to be read next to it, section by section.
+//! Every function takes what it reads from the front of its input, and gives `None` for input
+//! that is wrong or ends early.
+//!
+//! It refuses dictionaries: a frame must name none, or the ID 0.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod back;
+mod bits;
+mod block;
+mod bytes;
+mod fse;
+mod frame;
+mod huffman;
+mod literals;
+mod parser;
+mod sequences;
+mod tables;
+mod xxhash;
+
+pub use frame::decode;
+pub use xxhash::xxh64;
+
+// For an encoder: the tables of Predefined_Mode, and those of the codes' Baselines and
+// Number_of_Bits
+pub use fse::Table;
+pub use sequences::predefined;
+pub use tables::{LITERALS_LENGTH_BASELINES, LITERALS_LENGTH_BITS, MATCH_LENGTH_BASELINES, MATCH_LENGTH_BITS};
+
+// For an encoder to read back what it writes: an FSE table description, the sequences section,
+// and the literals section
+pub use fse::description;
+pub use huffman::{tree, Huffman};
+pub use literals::literals;
+pub use sequences::{no_tables, sequences, Sequence, Tables};

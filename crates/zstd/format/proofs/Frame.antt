@@ -1,0 +1,1788 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Frame {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, min, ◌⊎◌
+use Rattle.format.crate.needs {𝓁} as needs
+from native.Bits use bit_and-two-pow-sub-one, two-pow-le-two-pow
+from native.Nat use mul-le-mul_left
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
+from Rattle.format.crate.proofs.Literals {𝓁} use bytes-front, takes-byte_number, takes-bytes, takes-lift
+from Rattle.format.crate.proofs.Lists use at-get_or, replicate-snoc
+from Rattle.format.specs.Parsing use
+    After, Looping, Takes, failed, gave, held, loop-ends, loop-fails, loop-starts, loop-turns, refused,
+    takes-bind, takes-fail, takes-if, takes-less, takes-loop, takes-next, takes-pure, takes-require
+from Rattle.format.specs.Block use State, compressed, first_state
+from Rattle.format.specs.Bytes use bytes, number
+from Rattle.format.specs.Frame use
+    Blocks, block, content, content_size, decode, ended, field_size, frame, frame_end, frames, room, window
+from Rattle.format.specs.Parser use
+    Parser, Turn, again, and_then, done, lift, loop, next, pure, require, seen, with, if◌then◌else◌, ◌<?◌, ◌==◌,
+    ◌>>=◌, ◌>>◌, ◌leaving◌, ◌sets◌, ◌≤?◌
+from Rattle.format.specs.Xxhash use xxh64
+from Rattle.format.types use frame-MAGIC_NUMBER, frame-SKIPPABLE
+from RattleLanguage.Target use address_space
+from native.List use drop, get_elem?, get_or, length, replicate
+from std.Bool use Bool, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Window_Size
+
+mod _ where
+  window-base : {d b : ℕ} → d < 256 → b ≡ 1 * 2 ^ (10 + d / 2 ^ 3) % 2 ^ 64
+      → (b ≡ 2 ^ (10 + d / 2 ^ 3)) × (b ≤ 2 ^ 41)
+  window-base {d} {b} small is =
+      let le : 10 + d / 2 ^ 3 ≤ 41 = omega small in
+      let most = two-pow-le-two-pow (10 + d / 2 ^ 3) 41 le in
+      let eq : b ≡ 2 ^ (10 + d / 2 ^ 3) = rw is (omega most) in
+      (eq, omega (eq, most))
+
+  pub frame-window-overflow_add-result : needs.frame-window-overflow_add-result-goal
+  frame-window-overflow_add-result known =
+      let b = window-base known.requires (rw known.wide_words.address_space at known.window_base.is) in
+      let m : bit_and known.args.descriptor 7 ≡ known.args.descriptor % 8 =
+        bit_and-two-pow-sub-one 3 known.args.descriptor in
+      let seven : bit_and known.args.descriptor 7 ≤ 7 = omega m in
+      let prod = mul-le-mul_left (known.window_base.result / 8) seven in
+      rw known.wide_words.address_space (omega (b.1, prod))
+
+  pub frame-window-returns : needs.frame-window-returns-goal
+  frame-window-returns known =
+      let b = window-base known.requires (rw known.wide_words.address_space at known.window_base.is) in
+      rw (b.0, bit_and-two-pow-sub-one 3 known.args.descriptor) refl
+
+-- ---- what the parsers take
+
+takes-down : {A : Type 0} {n m : ℕ} {p : Parser A} → Takes n p → m ≤ n → Takes m p
+takes-down it le = record {
+  after = λ input found is. let a = it.after input found is in (a.0, omega (a.1, le), a.2, a.3);
+}
+
+takes-number : (k : ℕ) → Takes k (number k)
+unfolding number
+takes-number k = takes-bind (takes-bytes k) λ _. takes-pure
+
+pub takes-content : (r kind size : ℕ) (now : Blocks) → Takes 0 (content r kind size now)
+takes-content r kind size now =
+    takes-if _ (takes-less (takes-bind (takes-bytes _) λ _. takes-pure))
+      (takes-if _ (takes-less (takes-bind takes-next λ _. takes-pure))
+        (takes-if _ (takes-less (takes-bind (takes-bytes _) λ _. takes-lift _)) takes-fail))
+
+pub takes-block : (r : ℕ) (now : Blocks) → Takes 1 (block r now)
+takes-block r now =
+    takes-bind (takes-down (takes-number 3) omega) λ header.
+      takes-bind (takes-bind (takes-require _) λ _. takes-content _ _ _ _) λ _. takes-pure
+
+takes-frame_end : (d size : ℕ) (last : Blocks) → Takes 0 (frame_end d size last)
+takes-frame_end d size last =
+    takes-bind
+      (takes-bind (takes-if _ (takes-require _) takes-pure) λ _.
+        takes-if _ (takes-bind (takes-byte_number 4) λ _. takes-require _) takes-pure) λ _.
+      takes-pure
+
+takes-frame : Takes 0 frame
+takes-frame =
+    takes-less (takes-bind takes-next λ d.
+      takes-bind
+        (takes-bind (takes-require _) λ _.
+          takes-if _ (takes-less (takes-bind takes-next λ _. takes-pure)) takes-pure) λ ws.
+        takes-bind (takes-byte_number _) λ id.
+          takes-bind (takes-bind (takes-require _) λ _. takes-byte_number _) λ size.
+            takes-bind (takes-loop (block (room d ws size)) (takes-block (room d ws size)) _) λ last.
+              takes-frame_end d size last)
+
+takes-ended : Takes 0 ended
+takes-ended = record { after = λ input found is. by input found is }
+  where
+    by : (input : List ℕ) (found : Bool × List ℕ) → ended input ≡ some found → After 0 input found.1
+    by input (b, rest) is =
+        let same : rest ≡ input = cc is in (0, omega, omega, same)
+
+takes-frames : (out : List ℕ) → Takes 1 (frames out)
+takes-frames out =
+    takes-bind (takes-down (takes-number 4) omega) λ magic.
+      takes-bind
+        (takes-if _ (takes-bind takes-frame λ _. takes-pure)
+          (takes-bind (takes-bind (takes-require _) λ _. takes-byte_number 4) λ size.
+            takes-bind (takes-less (takes-bytes size)) λ _. takes-pure)) λ after.
+        takes-bind takes-ended λ empty. takes-pure
+
+-- ---- the frame's steps
+
+bit1 : (x : ℕ) → bit_and x 1 ≡ x % 2
+bit1 x = bit_and-two-pow-sub-one 1 x
+
+bit3 : (x : ℕ) → bit_and x 3 ≡ x % 4
+bit3 x = bit_and-two-pow-sub-one 2 x
+
+low32 : (x : ℕ) → bit_and x 4294967295 ≡ x % 2 ^ 32
+low32 x = bit_and-two-pow-sub-one 32 x
+
+mod _ where
+  unfolding and_then if◌then◌else◌
+
+  frame-pre : (input0 i1 i2 i3 i4 : List ℕ) (d ws0 id size : ℕ)
+      → next input0 ≡ some (d, i1)
+      → (d / 2 ^ 3 % 2 == 0) ≡ true
+      → (if d / 2 ^ 5 % 2 == 0 then (next >>= λ w. pure (window w)) else pure 0) i1 ≡ some (ws0, i2)
+      → number (get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) (d % 4) 0) i2 ≡ some (id, i3)
+      → (id == 0) ≡ true
+      → number (field_size d) i3 ≡ some (size, i4)
+      → frame input0 ≡ and_then (loop (block (room d ws0 size)) (first_state, []) i4) (frame_end d size)
+  frame-pre input0 i1 i2 i3 i4 d ws0 id size e1 e2 e3 e4 e5 e6 = rw (e1, e2, e3, e4, e5, e6) refl
+
+  block-gave : (r : ℕ) (now after : Blocks) (input i5 i6 : List ℕ) (header : ℕ)
+      → number 3 input ≡ some (header, i5)
+      → (header / 2 ^ 3 ≤? r) ≡ true
+      → content r (header / 2 % 4) (header / 2 ^ 3) now i5 ≡ some (after, i6)
+      → block r now input ≡ some ((if header % 2 == 1 then done after else again after), i6)
+  block-gave r now after input i5 i6 header e1 e2 e3 = rw (e1, e2, e3) refl
+
+  block-fails-1 : (r : ℕ) (now : Blocks) (input : List ℕ) → number 3 input ≡ none → block r now input ≡ none
+  block-fails-1 r now input e1 = rw e1 refl
+
+  block-fails-2 : (r : ℕ) (now : Blocks) (input i5 : List ℕ) (header : ℕ)
+      → number 3 input ≡ some (header, i5) → (header / 2 ^ 3 ≤? r) ≡ false → block r now input ≡ none
+  block-fails-2 r now input i5 header e1 e2 = rw (e1, e2) refl
+
+  block-fails-3 : (r : ℕ) (now : Blocks) (input i5 : List ℕ) (header : ℕ)
+      → number 3 input ≡ some (header, i5)
+      → (header / 2 ^ 3 ≤? r) ≡ true
+      → content r (header / 2 % 4) (header / 2 ^ 3) now i5 ≡ none
+      → block r now input ≡ none
+  block-fails-3 r now input i5 header e1 e2 e3 = rw (e1, e2, e3) refl
+
+-- ---- the frame
+
+mod _ where
+  unfolding ◌leaving◌ and_then with if◌then◌else◌ ◌sets◌
+
+  pub frame-frame-returns-in_err-next : needs.frame-frame-returns-in_err-next-goal
+  frame-frame-returns-in_err-next known =
+      rw (failed known.next.ensures.value known.in_err-next.is) refl
+
+  pub frame-frame-returns-in_err-require : needs.frame-frame-returns-in_err-require-goal
+  frame-frame-returns-in_err-require known =
+      let input0 = known.args.input.old.now in
+      let d = known.in_ok-next.field-0 in
+      let e1 = gave known.next.ensures.value known.in_ok-next.is in
+      let bad = rw (known.reserved.is, known.descriptor.is, bit1 (d / 2 ^ 3)) at
+        (refused known.require.ensures.value known.in_err-require.is) in
+      rw (e1, bad) refl
+
+  pub frame-frame-returns-in_err-next-2 : needs.frame-frame-returns-in_err-next-2-goal
+  frame-frame-returns-in_err-next-2 known =
+      let input0 = known.args.input.old.now in
+      let d = known.in_ok-next.field-0 in
+      let e1 = gave known.next.ensures.value known.in_ok-next.is in
+      let e2 : (d / 2 ^ 3 % 2 == 0) ≡ true =
+        rw (known.reserved.is, known.descriptor.is, bit1 (d / 2 ^ 3)) at
+          (held known.require.ensures.value known.in_ok-require.is) in
+      let ss : known.single_segment.result ≡ d / 2 ^ 5 % 2 =
+        rw known.descriptor.is at (known.single_segment.is ∙ bit1 (known.descriptor.result / 2 ^ 5)) in
+      let c : (d / 2 ^ 5 % 2 == 0) ≡ true = grind (rw ss at known.if-single_segment-eq0.is) in
+      rw (e1, e2, c, failed known.next-then-single_segment-eq0.ensures.value known.in_err-next-2.is) refl
+
+  pub frame-frame-returns-in_err-dictionary_id : needs.frame-frame-returns-in_err-dictionary_id-goal
+  frame-frame-returns-in_err-dictionary_id known =
+      let input0 = known.args.input.old.now in
+      let d = known.in_ok-next.field-0 in
+      let e1 = gave known.next.ensures.value known.in_ok-next.is in
+      let e2 : (d / 2 ^ 3 % 2 == 0) ≡ true =
+        rw (known.reserved.is, known.descriptor.is, bit1 (d / 2 ^ 3)) at
+          (held known.require.ensures.value known.in_ok-require.is) in
+      let ss : known.single_segment.result ≡ d / 2 ^ 5 % 2 =
+        rw known.descriptor.is at (known.single_segment.is ∙ bit1 (known.descriptor.result / 2 ^ 5)) in
+      let ws0 = known.if-single_segment-eq0.window_size in
+      let i2 = known.if-single_segment-eq0.input.now in
+      let e3 : (if d / 2 ^ 5 % 2 == 0 then (next >>= λ w. pure (window w)) else pure 0) known.borrow-next.new.now
+          ≡ some (ws0, i2) =
+        elim known.if-single_segment-eq0.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ true = grind (rw ss at way.if-single_segment-eq0.is) in
+              let n = gave way.next-then-single_segment-eq0.ensures.value way.in_ok-next-2.is in
+              rw (c, n, way.window_size-is, way.input-is, way.window-window_size.ensures.value) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ false = grind (rw ss at way.if-single_segment-eq0.is) in
+              rw (c, way.window_size-is, way.input-is) refl
+        ] in
+      let flag : known.dictionary_id_flag.result ≡ d % 4 =
+        rw known.descriptor.is at (known.dictionary_id_flag.is ∙ bit3 known.descriptor.result) in
+      let v_eq : get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) (d % 4) 0 ≡ known.element-value.value =
+        rw (← flag) (at-get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) known.dictionary_id_flag.result 0 known.element-value.is) in
+      let fail = rw (← v_eq) at (failed known.number-dictionary_id.ensures.twin known.in_err-dictionary_id.is) in
+      rw (e1, e2, e3, fail) refl
+
+  pub frame-frame-returns-in_err-require-2 : needs.frame-frame-returns-in_err-require-2-goal
+  frame-frame-returns-in_err-require-2 known =
+      let input0 = known.args.input.old.now in
+      let d = known.in_ok-next.field-0 in
+      let e1 = gave known.next.ensures.value known.in_ok-next.is in
+      let e2 : (d / 2 ^ 3 % 2 == 0) ≡ true =
+        rw (known.reserved.is, known.descriptor.is, bit1 (d / 2 ^ 3)) at
+          (held known.require.ensures.value known.in_ok-require.is) in
+      let ss : known.single_segment.result ≡ d / 2 ^ 5 % 2 =
+        rw known.descriptor.is at (known.single_segment.is ∙ bit1 (known.descriptor.result / 2 ^ 5)) in
+      let ws0 = known.if-single_segment-eq0.window_size in
+      let i2 = known.if-single_segment-eq0.input.now in
+      let e3 : (if d / 2 ^ 5 % 2 == 0 then (next >>= λ w. pure (window w)) else pure 0) known.borrow-next.new.now
+          ≡ some (ws0, i2) =
+        elim known.if-single_segment-eq0.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ true = grind (rw ss at way.if-single_segment-eq0.is) in
+              let n = gave way.next-then-single_segment-eq0.ensures.value way.in_ok-next-2.is in
+              rw (c, n, way.window_size-is, way.input-is, way.window-window_size.ensures.value) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ false = grind (rw ss at way.if-single_segment-eq0.is) in
+              rw (c, way.window_size-is, way.input-is) refl
+        ] in
+      let flag : known.dictionary_id_flag.result ≡ d % 4 =
+        rw known.descriptor.is at (known.dictionary_id_flag.is ∙ bit3 known.descriptor.result) in
+      let v_eq : get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) (d % 4) 0 ≡ known.element-value.value =
+        rw (← flag) (at-get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) known.dictionary_id_flag.result 0 known.element-value.is) in
+      let e4 = rw (← v_eq) at (gave known.number-dictionary_id.ensures.twin known.in_ok-dictionary_id.is) in
+      let bad : (known.in_ok-dictionary_id.field-0 == 0) ≡ false =
+        refused known.require-2.ensures.value known.in_err-require-2.is in
+      rw (e1, e2, e3, e4, bad) refl
+
+  pub frame-frame-returns-in_err-number : needs.frame-frame-returns-in_err-number-goal
+  frame-frame-returns-in_err-number known =
+      let input0 = known.args.input.old.now in
+      let d = known.in_ok-next.field-0 in
+      let e1 = gave known.next.ensures.value known.in_ok-next.is in
+      let e2 : (d / 2 ^ 3 % 2 == 0) ≡ true =
+        rw (known.reserved.is, known.descriptor.is, bit1 (d / 2 ^ 3)) at
+          (held known.require.ensures.value known.in_ok-require.is) in
+      let ss : known.single_segment.result ≡ d / 2 ^ 5 % 2 =
+        rw known.descriptor.is at (known.single_segment.is ∙ bit1 (known.descriptor.result / 2 ^ 5)) in
+      let ws0 = known.if-single_segment-eq0.window_size in
+      let i2 = known.if-single_segment-eq0.input.now in
+      let e3 : (if d / 2 ^ 5 % 2 == 0 then (next >>= λ w. pure (window w)) else pure 0) known.borrow-next.new.now
+          ≡ some (ws0, i2) =
+        elim known.if-single_segment-eq0.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ true = grind (rw ss at way.if-single_segment-eq0.is) in
+              let n = gave way.next-then-single_segment-eq0.ensures.value way.in_ok-next-2.is in
+              rw (c, n, way.window_size-is, way.input-is, way.window-window_size.ensures.value) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ false = grind (rw ss at way.if-single_segment-eq0.is) in
+              rw (c, way.window_size-is, way.input-is) refl
+        ] in
+      let flag : known.dictionary_id_flag.result ≡ d % 4 =
+        rw known.descriptor.is at (known.dictionary_id_flag.is ∙ bit3 known.descriptor.result) in
+      let v_eq : get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) (d % 4) 0 ≡ known.element-value.value =
+        rw (← flag) (at-get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) known.dictionary_id_flag.result 0 known.element-value.is) in
+      let e4 = rw (← v_eq) at (gave known.number-dictionary_id.ensures.twin known.in_ok-dictionary_id.is) in
+      let e5 : (known.in_ok-dictionary_id.field-0 == 0) ≡ true =
+        held known.require-2.ensures.value known.in_ok-require-2.is in
+      let cflag : known.content_size_flag.result ≡ d / 2 ^ 6 =
+        rw known.descriptor.is at known.content_size_flag.is in
+      let fs_eq : field_size d ≡ known.element-value-2.value =
+        rw (← cflag, ← ss)
+          (at-get_or (known.single_segment.result ∷ 2 ∷ 4 ∷ 8 ∷ []) known.content_size_flag.result 0
+            known.element-value-2.is) in
+      let fail = rw (← fs_eq) at (failed known.number.ensures.twin known.in_err-number.is) in
+      rw (e1, e2, e3, e4, e5, fail) refl
+
+  pub frame-frame-blocks-init : needs.frame-frame-blocks-init-goal
+  frame-frame-blocks-init known =
+      let input0 = known.args.input.old.now in
+      let d = known.in_ok-next.field-0 in
+      let e1 = gave known.next.ensures.value known.in_ok-next.is in
+      let e2 : (d / 2 ^ 3 % 2 == 0) ≡ true =
+        rw (known.reserved.is, known.descriptor.is, bit1 (d / 2 ^ 3)) at
+          (held known.require.ensures.value known.in_ok-require.is) in
+      let ss : known.single_segment.result ≡ d / 2 ^ 5 % 2 =
+        rw known.descriptor.is at (known.single_segment.is ∙ bit1 (known.descriptor.result / 2 ^ 5)) in
+      let ws0 = known.if-single_segment-eq0.window_size in
+      let i2 = known.if-single_segment-eq0.input.now in
+      let e3 : (if d / 2 ^ 5 % 2 == 0 then (next >>= λ w. pure (window w)) else pure 0) known.borrow-next.new.now
+          ≡ some (ws0, i2) =
+        elim known.if-single_segment-eq0.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ true = grind (rw ss at way.if-single_segment-eq0.is) in
+              let n = gave way.next-then-single_segment-eq0.ensures.value way.in_ok-next-2.is in
+              rw (c, n, way.window_size-is, way.input-is, way.window-window_size.ensures.value) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ false = grind (rw ss at way.if-single_segment-eq0.is) in
+              rw (c, way.window_size-is, way.input-is) refl
+        ] in
+      let flag : known.dictionary_id_flag.result ≡ d % 4 =
+        rw known.descriptor.is at (known.dictionary_id_flag.is ∙ bit3 known.descriptor.result) in
+      let v_eq : get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) (d % 4) 0 ≡ known.element-value.value =
+        rw (← flag) (at-get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) known.dictionary_id_flag.result 0 known.element-value.is) in
+      let e4 = rw (← v_eq) at (gave known.number-dictionary_id.ensures.twin known.in_ok-dictionary_id.is) in
+      let e5 : (known.in_ok-dictionary_id.field-0 == 0) ≡ true =
+        held known.require-2.ensures.value known.in_ok-require-2.is in
+      let cflag : known.content_size_flag.result ≡ d / 2 ^ 6 =
+        rw known.descriptor.is at known.content_size_flag.is in
+      let fs_eq : field_size d ≡ known.element-value-2.value =
+        rw (← cflag, ← ss)
+          (at-get_or (known.single_segment.result ∷ 2 ∷ 4 ∷ 8 ∷ []) known.content_size_flag.result 0
+            known.element-value-2.is) in
+      let e6 = rw (← fs_eq) at (gave known.number.ensures.twin known.in_ok-number.is) in
+      let size = known.in_ok-number.field-0 in
+      let pre = frame-pre input0 _ _ _ _ d _ _ _ e1 e2 e3 e4 e5 e6 in
+      let cs_eq : content_size d size ≡ known.content_size.result =
+        elim known.if-field_size-eq2.branch [
+          | inl way ↦
+              let c : (known.element-value-2.value == 2) ≡ true = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+          | inr way ↦
+              let c : (known.element-value-2.value == 2) ≡ false = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+        ] in
+      let room_eq : room d ws0 size ≡ known.min-room.result =
+        elim known.if-single_segment-eq1.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ true = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, cs_eq, known.wide_words.address_space) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ false = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, known.wide_words.address_space) refl
+        ] in
+      let r = known.min-room.result in
+      let whole : frame input0 ≡ and_then (loop (block r) (first_state, []) known.borrow-number-2.new.now)
+          (frame_end d size) =
+        rw room_eq at pre in
+      rw (known.first_state-state.ensures.value, known.new-out.ensures.value)
+        (loop-starts (block r) (first_state, []) known.borrow-number-2.new.now)
+
+  pub frame-frame-returns-in_err-header : needs.frame-frame-returns-in_err-header-goal
+  frame-frame-returns-in_err-header known =
+      let input0 = known.args.input.old.now in
+      let d = known.in_ok-next.field-0 in
+      let e1 = gave known.next.ensures.value known.in_ok-next.is in
+      let e2 : (d / 2 ^ 3 % 2 == 0) ≡ true =
+        rw (known.reserved.is, known.descriptor.is, bit1 (d / 2 ^ 3)) at
+          (held known.require.ensures.value known.in_ok-require.is) in
+      let ss : known.single_segment.result ≡ d / 2 ^ 5 % 2 =
+        rw known.descriptor.is at (known.single_segment.is ∙ bit1 (known.descriptor.result / 2 ^ 5)) in
+      let ws0 = known.if-single_segment-eq0.window_size in
+      let i2 = known.if-single_segment-eq0.input.now in
+      let e3 : (if d / 2 ^ 5 % 2 == 0 then (next >>= λ w. pure (window w)) else pure 0) known.borrow-next.new.now
+          ≡ some (ws0, i2) =
+        elim known.if-single_segment-eq0.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ true = grind (rw ss at way.if-single_segment-eq0.is) in
+              let n = gave way.next-then-single_segment-eq0.ensures.value way.in_ok-next-2.is in
+              rw (c, n, way.window_size-is, way.input-is, way.window-window_size.ensures.value) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ false = grind (rw ss at way.if-single_segment-eq0.is) in
+              rw (c, way.window_size-is, way.input-is) refl
+        ] in
+      let flag : known.dictionary_id_flag.result ≡ d % 4 =
+        rw known.descriptor.is at (known.dictionary_id_flag.is ∙ bit3 known.descriptor.result) in
+      let v_eq : get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) (d % 4) 0 ≡ known.element-value.value =
+        rw (← flag) (at-get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) known.dictionary_id_flag.result 0 known.element-value.is) in
+      let e4 = rw (← v_eq) at (gave known.number-dictionary_id.ensures.twin known.in_ok-dictionary_id.is) in
+      let e5 : (known.in_ok-dictionary_id.field-0 == 0) ≡ true =
+        held known.require-2.ensures.value known.in_ok-require-2.is in
+      let cflag : known.content_size_flag.result ≡ d / 2 ^ 6 =
+        rw known.descriptor.is at known.content_size_flag.is in
+      let fs_eq : field_size d ≡ known.element-value-2.value =
+        rw (← cflag, ← ss)
+          (at-get_or (known.single_segment.result ∷ 2 ∷ 4 ∷ 8 ∷ []) known.content_size_flag.result 0
+            known.element-value-2.is) in
+      let e6 = rw (← fs_eq) at (gave known.number.ensures.twin known.in_ok-number.is) in
+      let size = known.in_ok-number.field-0 in
+      let pre = frame-pre input0 _ _ _ _ d _ _ _ e1 e2 e3 e4 e5 e6 in
+      let cs_eq : content_size d size ≡ known.content_size.result =
+        elim known.if-field_size-eq2.branch [
+          | inl way ↦
+              let c : (known.element-value-2.value == 2) ≡ true = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+          | inr way ↦
+              let c : (known.element-value-2.value == 2) ≡ false = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+        ] in
+      let room_eq : room d ws0 size ≡ known.min-room.result =
+        elim known.if-single_segment-eq1.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ true = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, cs_eq, known.wide_words.address_space) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ false = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, known.wide_words.address_space) refl
+        ] in
+      let r = known.min-room.result in
+      let whole : frame input0 ≡ and_then (loop (block r) (first_state, []) known.borrow-number-2.new.now)
+          (frame_end d size) =
+        rw room_eq at pre in
+      let inv = known.blocks.invariant in
+      let now : Blocks = (known.blocks.state, known.blocks.out) in
+      let fail = failed known.number-header.ensures.twin known.in_err-header.is in
+      let gone = loop-fails _ inv {rest = known.args.input.new.now} (block-fails-1 r now _ fail) in
+      rw (whole, ← gone) refl
+
+  pub frame-frame-returns-in_err-require-3 : needs.frame-frame-returns-in_err-require-3-goal
+  frame-frame-returns-in_err-require-3 known =
+      let input0 = known.args.input.old.now in
+      let d = known.in_ok-next.field-0 in
+      let e1 = gave known.next.ensures.value known.in_ok-next.is in
+      let e2 : (d / 2 ^ 3 % 2 == 0) ≡ true =
+        rw (known.reserved.is, known.descriptor.is, bit1 (d / 2 ^ 3)) at
+          (held known.require.ensures.value known.in_ok-require.is) in
+      let ss : known.single_segment.result ≡ d / 2 ^ 5 % 2 =
+        rw known.descriptor.is at (known.single_segment.is ∙ bit1 (known.descriptor.result / 2 ^ 5)) in
+      let ws0 = known.if-single_segment-eq0.window_size in
+      let i2 = known.if-single_segment-eq0.input.now in
+      let e3 : (if d / 2 ^ 5 % 2 == 0 then (next >>= λ w. pure (window w)) else pure 0) known.borrow-next.new.now
+          ≡ some (ws0, i2) =
+        elim known.if-single_segment-eq0.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ true = grind (rw ss at way.if-single_segment-eq0.is) in
+              let n = gave way.next-then-single_segment-eq0.ensures.value way.in_ok-next-2.is in
+              rw (c, n, way.window_size-is, way.input-is, way.window-window_size.ensures.value) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ false = grind (rw ss at way.if-single_segment-eq0.is) in
+              rw (c, way.window_size-is, way.input-is) refl
+        ] in
+      let flag : known.dictionary_id_flag.result ≡ d % 4 =
+        rw known.descriptor.is at (known.dictionary_id_flag.is ∙ bit3 known.descriptor.result) in
+      let v_eq : get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) (d % 4) 0 ≡ known.element-value.value =
+        rw (← flag) (at-get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) known.dictionary_id_flag.result 0 known.element-value.is) in
+      let e4 = rw (← v_eq) at (gave known.number-dictionary_id.ensures.twin known.in_ok-dictionary_id.is) in
+      let e5 : (known.in_ok-dictionary_id.field-0 == 0) ≡ true =
+        held known.require-2.ensures.value known.in_ok-require-2.is in
+      let cflag : known.content_size_flag.result ≡ d / 2 ^ 6 =
+        rw known.descriptor.is at known.content_size_flag.is in
+      let fs_eq : field_size d ≡ known.element-value-2.value =
+        rw (← cflag, ← ss)
+          (at-get_or (known.single_segment.result ∷ 2 ∷ 4 ∷ 8 ∷ []) known.content_size_flag.result 0
+            known.element-value-2.is) in
+      let e6 = rw (← fs_eq) at (gave known.number.ensures.twin known.in_ok-number.is) in
+      let size = known.in_ok-number.field-0 in
+      let pre = frame-pre input0 _ _ _ _ d _ _ _ e1 e2 e3 e4 e5 e6 in
+      let cs_eq : content_size d size ≡ known.content_size.result =
+        elim known.if-field_size-eq2.branch [
+          | inl way ↦
+              let c : (known.element-value-2.value == 2) ≡ true = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+          | inr way ↦
+              let c : (known.element-value-2.value == 2) ≡ false = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+        ] in
+      let room_eq : room d ws0 size ≡ known.min-room.result =
+        elim known.if-single_segment-eq1.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ true = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, cs_eq, known.wide_words.address_space) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ false = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, known.wide_words.address_space) refl
+        ] in
+      let r = known.min-room.result in
+      let whole : frame input0 ≡ and_then (loop (block r) (first_state, []) known.borrow-number-2.new.now)
+          (frame_end d size) =
+        rw room_eq at pre in
+      let inv = known.blocks.invariant in
+      let now : Blocks = (known.blocks.state, known.blocks.out) in
+      let h = known.in_ok-header.field-0 in
+      let n3 = gave known.number-header.ensures.twin known.in_ok-header.is in
+      let size_is : known.block_size.result ≡ h / 2 ^ 3 = known.block_size.is in
+      let kind : known.block_type.result ≡ h / 2 % 4 = known.block_type.is ∙ bit3 (h / 2 ^ 1) in
+      let last : known.last_block.result ≡ h % 2 = known.last_block.is ∙ bit1 h in
+      let bad : (h / 2 ^ 3 ≤? r) ≡ false =
+        rw known.block_size.is at (refused known.require-3.ensures.value known.in_err-require-3.is) in
+      let gone = loop-fails _ inv {rest = known.args.input.new.now} (block-fails-2 r now _ _ h n3 bad) in
+      rw (whole, ← gone) refl
+
+  pub frame-frame-returns-in_err-take : needs.frame-frame-returns-in_err-take-goal
+  frame-frame-returns-in_err-take known =
+      let input0 = known.args.input.old.now in
+      let d = known.in_ok-next.field-0 in
+      let e1 = gave known.next.ensures.value known.in_ok-next.is in
+      let e2 : (d / 2 ^ 3 % 2 == 0) ≡ true =
+        rw (known.reserved.is, known.descriptor.is, bit1 (d / 2 ^ 3)) at
+          (held known.require.ensures.value known.in_ok-require.is) in
+      let ss : known.single_segment.result ≡ d / 2 ^ 5 % 2 =
+        rw known.descriptor.is at (known.single_segment.is ∙ bit1 (known.descriptor.result / 2 ^ 5)) in
+      let ws0 = known.if-single_segment-eq0.window_size in
+      let i2 = known.if-single_segment-eq0.input.now in
+      let e3 : (if d / 2 ^ 5 % 2 == 0 then (next >>= λ w. pure (window w)) else pure 0) known.borrow-next.new.now
+          ≡ some (ws0, i2) =
+        elim known.if-single_segment-eq0.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ true = grind (rw ss at way.if-single_segment-eq0.is) in
+              let n = gave way.next-then-single_segment-eq0.ensures.value way.in_ok-next-2.is in
+              rw (c, n, way.window_size-is, way.input-is, way.window-window_size.ensures.value) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ false = grind (rw ss at way.if-single_segment-eq0.is) in
+              rw (c, way.window_size-is, way.input-is) refl
+        ] in
+      let flag : known.dictionary_id_flag.result ≡ d % 4 =
+        rw known.descriptor.is at (known.dictionary_id_flag.is ∙ bit3 known.descriptor.result) in
+      let v_eq : get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) (d % 4) 0 ≡ known.element-value.value =
+        rw (← flag) (at-get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) known.dictionary_id_flag.result 0 known.element-value.is) in
+      let e4 = rw (← v_eq) at (gave known.number-dictionary_id.ensures.twin known.in_ok-dictionary_id.is) in
+      let e5 : (known.in_ok-dictionary_id.field-0 == 0) ≡ true =
+        held known.require-2.ensures.value known.in_ok-require-2.is in
+      let cflag : known.content_size_flag.result ≡ d / 2 ^ 6 =
+        rw known.descriptor.is at known.content_size_flag.is in
+      let fs_eq : field_size d ≡ known.element-value-2.value =
+        rw (← cflag, ← ss)
+          (at-get_or (known.single_segment.result ∷ 2 ∷ 4 ∷ 8 ∷ []) known.content_size_flag.result 0
+            known.element-value-2.is) in
+      let e6 = rw (← fs_eq) at (gave known.number.ensures.twin known.in_ok-number.is) in
+      let size = known.in_ok-number.field-0 in
+      let pre = frame-pre input0 _ _ _ _ d _ _ _ e1 e2 e3 e4 e5 e6 in
+      let cs_eq : content_size d size ≡ known.content_size.result =
+        elim known.if-field_size-eq2.branch [
+          | inl way ↦
+              let c : (known.element-value-2.value == 2) ≡ true = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+          | inr way ↦
+              let c : (known.element-value-2.value == 2) ≡ false = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+        ] in
+      let room_eq : room d ws0 size ≡ known.min-room.result =
+        elim known.if-single_segment-eq1.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ true = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, cs_eq, known.wide_words.address_space) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ false = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, known.wide_words.address_space) refl
+        ] in
+      let r = known.min-room.result in
+      let whole : frame input0 ≡ and_then (loop (block r) (first_state, []) known.borrow-number-2.new.now)
+          (frame_end d size) =
+        rw room_eq at pre in
+      let inv = known.blocks.invariant in
+      let now : Blocks = (known.blocks.state, known.blocks.out) in
+      let h = known.in_ok-header.field-0 in
+      let n3 = gave known.number-header.ensures.twin known.in_ok-header.is in
+      let size_is : known.block_size.result ≡ h / 2 ^ 3 = known.block_size.is in
+      let kind : known.block_type.result ≡ h / 2 % 4 = known.block_type.is ∙ bit3 (h / 2 ^ 1) in
+      let last : known.last_block.result ≡ h % 2 = known.last_block.is ∙ bit1 h in
+      let fits : (h / 2 ^ 3 ≤? r) ≡ true =
+        rw known.block_size.is at (held known.require-3.ensures.value known.in_ok-require-3.is) in
+      let c0 : (h / 2 % 4 == 0) ≡ true = grind (rw kind at known.if-block_type-eq0.is) in
+      let fail = rw size_is at (failed known.take.ensures.value (ap seen known.in_err-take.is)) in
+      let none_ct : content r (h / 2 % 4) (h / 2 ^ 3) now known.borrow-number-3.new.now ≡ none = rw (c0, fail) refl in
+      let gone = loop-fails _ inv {rest = known.args.input.new.now} (block-fails-3 r now _ _ h n3 fits none_ct) in
+      rw (whole, ← gone) refl
+
+  pub frame-frame-returns-in_err-byte : needs.frame-frame-returns-in_err-byte-goal
+  frame-frame-returns-in_err-byte known =
+      let input0 = known.args.input.old.now in
+      let d = known.in_ok-next.field-0 in
+      let e1 = gave known.next.ensures.value known.in_ok-next.is in
+      let e2 : (d / 2 ^ 3 % 2 == 0) ≡ true =
+        rw (known.reserved.is, known.descriptor.is, bit1 (d / 2 ^ 3)) at
+          (held known.require.ensures.value known.in_ok-require.is) in
+      let ss : known.single_segment.result ≡ d / 2 ^ 5 % 2 =
+        rw known.descriptor.is at (known.single_segment.is ∙ bit1 (known.descriptor.result / 2 ^ 5)) in
+      let ws0 = known.if-single_segment-eq0.window_size in
+      let i2 = known.if-single_segment-eq0.input.now in
+      let e3 : (if d / 2 ^ 5 % 2 == 0 then (next >>= λ w. pure (window w)) else pure 0) known.borrow-next.new.now
+          ≡ some (ws0, i2) =
+        elim known.if-single_segment-eq0.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ true = grind (rw ss at way.if-single_segment-eq0.is) in
+              let n = gave way.next-then-single_segment-eq0.ensures.value way.in_ok-next-2.is in
+              rw (c, n, way.window_size-is, way.input-is, way.window-window_size.ensures.value) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ false = grind (rw ss at way.if-single_segment-eq0.is) in
+              rw (c, way.window_size-is, way.input-is) refl
+        ] in
+      let flag : known.dictionary_id_flag.result ≡ d % 4 =
+        rw known.descriptor.is at (known.dictionary_id_flag.is ∙ bit3 known.descriptor.result) in
+      let v_eq : get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) (d % 4) 0 ≡ known.element-value.value =
+        rw (← flag) (at-get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) known.dictionary_id_flag.result 0 known.element-value.is) in
+      let e4 = rw (← v_eq) at (gave known.number-dictionary_id.ensures.twin known.in_ok-dictionary_id.is) in
+      let e5 : (known.in_ok-dictionary_id.field-0 == 0) ≡ true =
+        held known.require-2.ensures.value known.in_ok-require-2.is in
+      let cflag : known.content_size_flag.result ≡ d / 2 ^ 6 =
+        rw known.descriptor.is at known.content_size_flag.is in
+      let fs_eq : field_size d ≡ known.element-value-2.value =
+        rw (← cflag, ← ss)
+          (at-get_or (known.single_segment.result ∷ 2 ∷ 4 ∷ 8 ∷ []) known.content_size_flag.result 0
+            known.element-value-2.is) in
+      let e6 = rw (← fs_eq) at (gave known.number.ensures.twin known.in_ok-number.is) in
+      let size = known.in_ok-number.field-0 in
+      let pre = frame-pre input0 _ _ _ _ d _ _ _ e1 e2 e3 e4 e5 e6 in
+      let cs_eq : content_size d size ≡ known.content_size.result =
+        elim known.if-field_size-eq2.branch [
+          | inl way ↦
+              let c : (known.element-value-2.value == 2) ≡ true = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+          | inr way ↦
+              let c : (known.element-value-2.value == 2) ≡ false = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+        ] in
+      let room_eq : room d ws0 size ≡ known.min-room.result =
+        elim known.if-single_segment-eq1.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ true = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, cs_eq, known.wide_words.address_space) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ false = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, known.wide_words.address_space) refl
+        ] in
+      let r = known.min-room.result in
+      let whole : frame input0 ≡ and_then (loop (block r) (first_state, []) known.borrow-number-2.new.now)
+          (frame_end d size) =
+        rw room_eq at pre in
+      let inv = known.blocks.invariant in
+      let now : Blocks = (known.blocks.state, known.blocks.out) in
+      let h = known.in_ok-header.field-0 in
+      let n3 = gave known.number-header.ensures.twin known.in_ok-header.is in
+      let size_is : known.block_size.result ≡ h / 2 ^ 3 = known.block_size.is in
+      let kind : known.block_type.result ≡ h / 2 % 4 = known.block_type.is ∙ bit3 (h / 2 ^ 1) in
+      let last : known.last_block.result ≡ h % 2 = known.last_block.is ∙ bit1 h in
+      let fits : (h / 2 ^ 3 ≤? r) ≡ true =
+        rw known.block_size.is at (held known.require-3.ensures.value known.in_ok-require-3.is) in
+      let c0 : (h / 2 % 4 == 0) ≡ false = grind (rw kind at known.if-block_type-eq0.is) in
+      let c1 : (h / 2 % 4 == 1) ≡ true = grind (rw kind at known.if-block_type-eq1.is) in
+      let fail = failed known.next-byte.ensures.value known.in_err-byte.is in
+      let none_ct : content r (h / 2 % 4) (h / 2 ^ 3) now known.borrow-number-3.new.now ≡ none =
+        rw (c0, c1, fail) refl in
+      let gone = loop-fails _ inv {rest = known.args.input.new.now} (block-fails-3 r now _ _ h n3 fits none_ct) in
+      rw (whole, ← gone) refl
+
+  pub frame-frame-returns-in_err-take-2 : needs.frame-frame-returns-in_err-take-2-goal
+  frame-frame-returns-in_err-take-2 known =
+      let input0 = known.args.input.old.now in
+      let d = known.in_ok-next.field-0 in
+      let e1 = gave known.next.ensures.value known.in_ok-next.is in
+      let e2 : (d / 2 ^ 3 % 2 == 0) ≡ true =
+        rw (known.reserved.is, known.descriptor.is, bit1 (d / 2 ^ 3)) at
+          (held known.require.ensures.value known.in_ok-require.is) in
+      let ss : known.single_segment.result ≡ d / 2 ^ 5 % 2 =
+        rw known.descriptor.is at (known.single_segment.is ∙ bit1 (known.descriptor.result / 2 ^ 5)) in
+      let ws0 = known.if-single_segment-eq0.window_size in
+      let i2 = known.if-single_segment-eq0.input.now in
+      let e3 : (if d / 2 ^ 5 % 2 == 0 then (next >>= λ w. pure (window w)) else pure 0) known.borrow-next.new.now
+          ≡ some (ws0, i2) =
+        elim known.if-single_segment-eq0.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ true = grind (rw ss at way.if-single_segment-eq0.is) in
+              let n = gave way.next-then-single_segment-eq0.ensures.value way.in_ok-next-2.is in
+              rw (c, n, way.window_size-is, way.input-is, way.window-window_size.ensures.value) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ false = grind (rw ss at way.if-single_segment-eq0.is) in
+              rw (c, way.window_size-is, way.input-is) refl
+        ] in
+      let flag : known.dictionary_id_flag.result ≡ d % 4 =
+        rw known.descriptor.is at (known.dictionary_id_flag.is ∙ bit3 known.descriptor.result) in
+      let v_eq : get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) (d % 4) 0 ≡ known.element-value.value =
+        rw (← flag) (at-get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) known.dictionary_id_flag.result 0 known.element-value.is) in
+      let e4 = rw (← v_eq) at (gave known.number-dictionary_id.ensures.twin known.in_ok-dictionary_id.is) in
+      let e5 : (known.in_ok-dictionary_id.field-0 == 0) ≡ true =
+        held known.require-2.ensures.value known.in_ok-require-2.is in
+      let cflag : known.content_size_flag.result ≡ d / 2 ^ 6 =
+        rw known.descriptor.is at known.content_size_flag.is in
+      let fs_eq : field_size d ≡ known.element-value-2.value =
+        rw (← cflag, ← ss)
+          (at-get_or (known.single_segment.result ∷ 2 ∷ 4 ∷ 8 ∷ []) known.content_size_flag.result 0
+            known.element-value-2.is) in
+      let e6 = rw (← fs_eq) at (gave known.number.ensures.twin known.in_ok-number.is) in
+      let size = known.in_ok-number.field-0 in
+      let pre = frame-pre input0 _ _ _ _ d _ _ _ e1 e2 e3 e4 e5 e6 in
+      let cs_eq : content_size d size ≡ known.content_size.result =
+        elim known.if-field_size-eq2.branch [
+          | inl way ↦
+              let c : (known.element-value-2.value == 2) ≡ true = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+          | inr way ↦
+              let c : (known.element-value-2.value == 2) ≡ false = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+        ] in
+      let room_eq : room d ws0 size ≡ known.min-room.result =
+        elim known.if-single_segment-eq1.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ true = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, cs_eq, known.wide_words.address_space) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ false = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, known.wide_words.address_space) refl
+        ] in
+      let r = known.min-room.result in
+      let whole : frame input0 ≡ and_then (loop (block r) (first_state, []) known.borrow-number-2.new.now)
+          (frame_end d size) =
+        rw room_eq at pre in
+      let inv = known.blocks.invariant in
+      let now : Blocks = (known.blocks.state, known.blocks.out) in
+      let h = known.in_ok-header.field-0 in
+      let n3 = gave known.number-header.ensures.twin known.in_ok-header.is in
+      let size_is : known.block_size.result ≡ h / 2 ^ 3 = known.block_size.is in
+      let kind : known.block_type.result ≡ h / 2 % 4 = known.block_type.is ∙ bit3 (h / 2 ^ 1) in
+      let last : known.last_block.result ≡ h % 2 = known.last_block.is ∙ bit1 h in
+      let fits : (h / 2 ^ 3 ≤? r) ≡ true =
+        rw known.block_size.is at (held known.require-3.ensures.value known.in_ok-require-3.is) in
+      let c0 : (h / 2 % 4 == 0) ≡ false = grind (rw kind at known.if-block_type-eq0.is) in
+      let c1 : (h / 2 % 4 == 1) ≡ false = grind (rw kind at known.if-block_type-eq1.is) in
+      let c2 : (h / 2 % 4 == 2) ≡ true = grind (rw kind at known.if-block_type-eq2.is) in
+      let fail = rw size_is at (failed known.take-then-block_type-eq2.ensures.value (ap seen known.in_err-take-2.is)) in
+      let none_ct : content r (h / 2 % 4) (h / 2 ^ 3) now known.borrow-number-3.new.now ≡ none =
+        rw (c0, c1, c2, fail) refl in
+      let gone = loop-fails _ inv {rest = known.args.input.new.now} (block-fails-3 r now _ _ h n3 fits none_ct) in
+      rw (whole, ← gone) refl
+
+  pub frame-frame-returns-in_err-compressed : needs.frame-frame-returns-in_err-compressed-goal
+  frame-frame-returns-in_err-compressed known =
+      let input0 = known.args.input.old.now in
+      let d = known.in_ok-next.field-0 in
+      let e1 = gave known.next.ensures.value known.in_ok-next.is in
+      let e2 : (d / 2 ^ 3 % 2 == 0) ≡ true =
+        rw (known.reserved.is, known.descriptor.is, bit1 (d / 2 ^ 3)) at
+          (held known.require.ensures.value known.in_ok-require.is) in
+      let ss : known.single_segment.result ≡ d / 2 ^ 5 % 2 =
+        rw known.descriptor.is at (known.single_segment.is ∙ bit1 (known.descriptor.result / 2 ^ 5)) in
+      let ws0 = known.if-single_segment-eq0.window_size in
+      let i2 = known.if-single_segment-eq0.input.now in
+      let e3 : (if d / 2 ^ 5 % 2 == 0 then (next >>= λ w. pure (window w)) else pure 0) known.borrow-next.new.now
+          ≡ some (ws0, i2) =
+        elim known.if-single_segment-eq0.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ true = grind (rw ss at way.if-single_segment-eq0.is) in
+              let n = gave way.next-then-single_segment-eq0.ensures.value way.in_ok-next-2.is in
+              rw (c, n, way.window_size-is, way.input-is, way.window-window_size.ensures.value) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ false = grind (rw ss at way.if-single_segment-eq0.is) in
+              rw (c, way.window_size-is, way.input-is) refl
+        ] in
+      let flag : known.dictionary_id_flag.result ≡ d % 4 =
+        rw known.descriptor.is at (known.dictionary_id_flag.is ∙ bit3 known.descriptor.result) in
+      let v_eq : get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) (d % 4) 0 ≡ known.element-value.value =
+        rw (← flag) (at-get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) known.dictionary_id_flag.result 0 known.element-value.is) in
+      let e4 = rw (← v_eq) at (gave known.number-dictionary_id.ensures.twin known.in_ok-dictionary_id.is) in
+      let e5 : (known.in_ok-dictionary_id.field-0 == 0) ≡ true =
+        held known.require-2.ensures.value known.in_ok-require-2.is in
+      let cflag : known.content_size_flag.result ≡ d / 2 ^ 6 =
+        rw known.descriptor.is at known.content_size_flag.is in
+      let fs_eq : field_size d ≡ known.element-value-2.value =
+        rw (← cflag, ← ss)
+          (at-get_or (known.single_segment.result ∷ 2 ∷ 4 ∷ 8 ∷ []) known.content_size_flag.result 0
+            known.element-value-2.is) in
+      let e6 = rw (← fs_eq) at (gave known.number.ensures.twin known.in_ok-number.is) in
+      let size = known.in_ok-number.field-0 in
+      let pre = frame-pre input0 _ _ _ _ d _ _ _ e1 e2 e3 e4 e5 e6 in
+      let cs_eq : content_size d size ≡ known.content_size.result =
+        elim known.if-field_size-eq2.branch [
+          | inl way ↦
+              let c : (known.element-value-2.value == 2) ≡ true = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+          | inr way ↦
+              let c : (known.element-value-2.value == 2) ≡ false = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+        ] in
+      let room_eq : room d ws0 size ≡ known.min-room.result =
+        elim known.if-single_segment-eq1.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ true = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, cs_eq, known.wide_words.address_space) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ false = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, known.wide_words.address_space) refl
+        ] in
+      let r = known.min-room.result in
+      let whole : frame input0 ≡ and_then (loop (block r) (first_state, []) known.borrow-number-2.new.now)
+          (frame_end d size) =
+        rw room_eq at pre in
+      let inv = known.blocks.invariant in
+      let now : Blocks = (known.blocks.state, known.blocks.out) in
+      let h = known.in_ok-header.field-0 in
+      let n3 = gave known.number-header.ensures.twin known.in_ok-header.is in
+      let size_is : known.block_size.result ≡ h / 2 ^ 3 = known.block_size.is in
+      let kind : known.block_type.result ≡ h / 2 % 4 = known.block_type.is ∙ bit3 (h / 2 ^ 1) in
+      let last : known.last_block.result ≡ h % 2 = known.last_block.is ∙ bit1 h in
+      let fits : (h / 2 ^ 3 ≤? r) ≡ true =
+        rw known.block_size.is at (held known.require-3.ensures.value known.in_ok-require-3.is) in
+      let c0 : (h / 2 % 4 == 0) ≡ false = grind (rw kind at known.if-block_type-eq0.is) in
+      let c1 : (h / 2 % 4 == 1) ≡ false = grind (rw kind at known.if-block_type-eq1.is) in
+      let c2 : (h / 2 % 4 == 2) ≡ true = grind (rw kind at known.if-block_type-eq2.is) in
+      let took = rw size_is at (gave known.take-then-block_type-eq2.ensures.value (ap seen known.in_ok-take-2.is)) in
+      let broke = sym known.compressed.ensures.value
+        ∙ ap (λ o. o sets (known.borrow-compressed.new, known.borrow-compressed-then-block_type-eq2.new))
+            known.in_err-compressed.is in
+      let none_ct : content r (h / 2 % 4) (h / 2 ^ 3) now known.borrow-number-3.new.now ≡ none =
+        rw (c0, c1, c2, took, broke) refl in
+      let gone = loop-fails _ inv {rest = known.args.input.new.now} (block-fails-3 r now _ _ h n3 fits none_ct) in
+      rw (whole, ← gone) refl
+
+  pub frame-frame-returns-else-block_type-eq2 : needs.frame-frame-returns-else-block_type-eq2-goal
+  frame-frame-returns-else-block_type-eq2 known =
+      let input0 = known.args.input.old.now in
+      let d = known.in_ok-next.field-0 in
+      let e1 = gave known.next.ensures.value known.in_ok-next.is in
+      let e2 : (d / 2 ^ 3 % 2 == 0) ≡ true =
+        rw (known.reserved.is, known.descriptor.is, bit1 (d / 2 ^ 3)) at
+          (held known.require.ensures.value known.in_ok-require.is) in
+      let ss : known.single_segment.result ≡ d / 2 ^ 5 % 2 =
+        rw known.descriptor.is at (known.single_segment.is ∙ bit1 (known.descriptor.result / 2 ^ 5)) in
+      let ws0 = known.if-single_segment-eq0.window_size in
+      let i2 = known.if-single_segment-eq0.input.now in
+      let e3 : (if d / 2 ^ 5 % 2 == 0 then (next >>= λ w. pure (window w)) else pure 0) known.borrow-next.new.now
+          ≡ some (ws0, i2) =
+        elim known.if-single_segment-eq0.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ true = grind (rw ss at way.if-single_segment-eq0.is) in
+              let n = gave way.next-then-single_segment-eq0.ensures.value way.in_ok-next-2.is in
+              rw (c, n, way.window_size-is, way.input-is, way.window-window_size.ensures.value) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ false = grind (rw ss at way.if-single_segment-eq0.is) in
+              rw (c, way.window_size-is, way.input-is) refl
+        ] in
+      let flag : known.dictionary_id_flag.result ≡ d % 4 =
+        rw known.descriptor.is at (known.dictionary_id_flag.is ∙ bit3 known.descriptor.result) in
+      let v_eq : get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) (d % 4) 0 ≡ known.element-value.value =
+        rw (← flag) (at-get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) known.dictionary_id_flag.result 0 known.element-value.is) in
+      let e4 = rw (← v_eq) at (gave known.number-dictionary_id.ensures.twin known.in_ok-dictionary_id.is) in
+      let e5 : (known.in_ok-dictionary_id.field-0 == 0) ≡ true =
+        held known.require-2.ensures.value known.in_ok-require-2.is in
+      let cflag : known.content_size_flag.result ≡ d / 2 ^ 6 =
+        rw known.descriptor.is at known.content_size_flag.is in
+      let fs_eq : field_size d ≡ known.element-value-2.value =
+        rw (← cflag, ← ss)
+          (at-get_or (known.single_segment.result ∷ 2 ∷ 4 ∷ 8 ∷ []) known.content_size_flag.result 0
+            known.element-value-2.is) in
+      let e6 = rw (← fs_eq) at (gave known.number.ensures.twin known.in_ok-number.is) in
+      let size = known.in_ok-number.field-0 in
+      let pre = frame-pre input0 _ _ _ _ d _ _ _ e1 e2 e3 e4 e5 e6 in
+      let cs_eq : content_size d size ≡ known.content_size.result =
+        elim known.if-field_size-eq2.branch [
+          | inl way ↦
+              let c : (known.element-value-2.value == 2) ≡ true = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+          | inr way ↦
+              let c : (known.element-value-2.value == 2) ≡ false = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+        ] in
+      let room_eq : room d ws0 size ≡ known.min-room.result =
+        elim known.if-single_segment-eq1.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ true = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, cs_eq, known.wide_words.address_space) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ false = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, known.wide_words.address_space) refl
+        ] in
+      let r = known.min-room.result in
+      let whole : frame input0 ≡ and_then (loop (block r) (first_state, []) known.borrow-number-2.new.now)
+          (frame_end d size) =
+        rw room_eq at pre in
+      let inv = known.blocks.invariant in
+      let now : Blocks = (known.blocks.state, known.blocks.out) in
+      let h = known.in_ok-header.field-0 in
+      let n3 = gave known.number-header.ensures.twin known.in_ok-header.is in
+      let size_is : known.block_size.result ≡ h / 2 ^ 3 = known.block_size.is in
+      let kind : known.block_type.result ≡ h / 2 % 4 = known.block_type.is ∙ bit3 (h / 2 ^ 1) in
+      let last : known.last_block.result ≡ h % 2 = known.last_block.is ∙ bit1 h in
+      let fits : (h / 2 ^ 3 ≤? r) ≡ true =
+        rw known.block_size.is at (held known.require-3.ensures.value known.in_ok-require-3.is) in
+      let c0 : (h / 2 % 4 == 0) ≡ false = grind (rw kind at known.if-block_type-eq0.is) in
+      let c1 : (h / 2 % 4 == 1) ≡ false = grind (rw kind at known.if-block_type-eq1.is) in
+      let c2 : (h / 2 % 4 == 2) ≡ false = grind (rw kind at known.if-block_type-eq2.is) in
+      let none_ct : content r (h / 2 % 4) (h / 2 ^ 3) now known.borrow-number-3.new.now ≡ none =
+        rw (c0, c1, c2) refl in
+      let gone = loop-fails _ inv {rest = known.args.input.new.now} (block-fails-3 r now _ _ h n3 fits none_ct) in
+      rw (whole, ← gone) refl
+
+  pub frame-frame-copies-preserved : needs.frame-frame-copies-preserved-goal
+  frame-frame-copies-preserved known =
+      let next : (known.copies.copies-counter + 1) % address_space known.target ≡ suc known.copies.copies-counter =
+        rw known.wide_words.address_space (omega (known.copies-test.is, known.ranges-copies.copies-counter,
+          rw known.wide_words.address_space at known.ranges-copies.copies-counter)) in
+      rw (next, known.push.ensures.value, known.copies.invariant) 
+        (append_assoc known.blocks.out (replicate known.copies.copies-counter known.in_ok-byte.field-0)
+            [ known.in_ok-byte.field-0 ]
+          ∙ ap (λ t. known.blocks.out ++ t) (replicate-snoc known.copies.copies-counter known.in_ok-byte.field-0))
+
+  pub frame-frame-blocks-preserved : needs.frame-frame-blocks-preserved-goal
+  frame-frame-blocks-preserved known =
+      let input0 = known.args.input.old.now in
+      let d = known.in_ok-next.field-0 in
+      let e1 = gave known.next.ensures.value known.in_ok-next.is in
+      let e2 : (d / 2 ^ 3 % 2 == 0) ≡ true =
+        rw (known.reserved.is, known.descriptor.is, bit1 (d / 2 ^ 3)) at
+          (held known.require.ensures.value known.in_ok-require.is) in
+      let ss : known.single_segment.result ≡ d / 2 ^ 5 % 2 =
+        rw known.descriptor.is at (known.single_segment.is ∙ bit1 (known.descriptor.result / 2 ^ 5)) in
+      let ws0 = known.if-single_segment-eq0.window_size in
+      let i2 = known.if-single_segment-eq0.input.now in
+      let e3 : (if d / 2 ^ 5 % 2 == 0 then (next >>= λ w. pure (window w)) else pure 0) known.borrow-next.new.now
+          ≡ some (ws0, i2) =
+        elim known.if-single_segment-eq0.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ true = grind (rw ss at way.if-single_segment-eq0.is) in
+              let n = gave way.next-then-single_segment-eq0.ensures.value way.in_ok-next-2.is in
+              rw (c, n, way.window_size-is, way.input-is, way.window-window_size.ensures.value) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ false = grind (rw ss at way.if-single_segment-eq0.is) in
+              rw (c, way.window_size-is, way.input-is) refl
+        ] in
+      let flag : known.dictionary_id_flag.result ≡ d % 4 =
+        rw known.descriptor.is at (known.dictionary_id_flag.is ∙ bit3 known.descriptor.result) in
+      let v_eq : get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) (d % 4) 0 ≡ known.element-value.value =
+        rw (← flag) (at-get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) known.dictionary_id_flag.result 0 known.element-value.is) in
+      let e4 = rw (← v_eq) at (gave known.number-dictionary_id.ensures.twin known.in_ok-dictionary_id.is) in
+      let e5 : (known.in_ok-dictionary_id.field-0 == 0) ≡ true =
+        held known.require-2.ensures.value known.in_ok-require-2.is in
+      let cflag : known.content_size_flag.result ≡ d / 2 ^ 6 =
+        rw known.descriptor.is at known.content_size_flag.is in
+      let fs_eq : field_size d ≡ known.element-value-2.value =
+        rw (← cflag, ← ss)
+          (at-get_or (known.single_segment.result ∷ 2 ∷ 4 ∷ 8 ∷ []) known.content_size_flag.result 0
+            known.element-value-2.is) in
+      let e6 = rw (← fs_eq) at (gave known.number.ensures.twin known.in_ok-number.is) in
+      let size = known.in_ok-number.field-0 in
+      let pre = frame-pre input0 _ _ _ _ d _ _ _ e1 e2 e3 e4 e5 e6 in
+      let cs_eq : content_size d size ≡ known.content_size.result =
+        elim known.if-field_size-eq2.branch [
+          | inl way ↦
+              let c : (known.element-value-2.value == 2) ≡ true = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+          | inr way ↦
+              let c : (known.element-value-2.value == 2) ≡ false = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+        ] in
+      let room_eq : room d ws0 size ≡ known.min-room.result =
+        elim known.if-single_segment-eq1.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ true = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, cs_eq, known.wide_words.address_space) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ false = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, known.wide_words.address_space) refl
+        ] in
+      let r = known.min-room.result in
+      let whole : frame input0 ≡ and_then (loop (block r) (first_state, []) known.borrow-number-2.new.now)
+          (frame_end d size) =
+        rw room_eq at pre in
+      let inv = known.blocks.invariant in
+      let now : Blocks = (known.blocks.state, known.blocks.out) in
+      let h = known.in_ok-header.field-0 in
+      let n3 = gave known.number-header.ensures.twin known.in_ok-header.is in
+      let size_is : known.block_size.result ≡ h / 2 ^ 3 = known.block_size.is in
+      let kind : known.block_type.result ≡ h / 2 % 4 = known.block_type.is ∙ bit3 (h / 2 ^ 1) in
+      let last : known.last_block.result ≡ h % 2 = known.last_block.is ∙ bit1 h in
+      let fits : (h / 2 ^ 3 ≤? r) ≡ true =
+        rw known.block_size.is at (held known.require-3.ensures.value known.in_ok-require-3.is) in
+      let ct : content r (h / 2 % 4) (h / 2 ^ 3) now known.borrow-number-3.new.now
+          ≡ some ((known.if-block_type-eq0.state, known.if-block_type-eq0.out), known.if-block_type-eq0.input.now) =
+        elim known.if-block_type-eq0.branch [
+          | inl way ↦
+              let c0 : (h / 2 % 4 == 0) ≡ true = grind (rw kind at way.if-block_type-eq0.is) in
+              let took = rw size_is at (gave way.take.ensures.value (ap seen way.in_ok-take.is)) in
+              let out1 = equal_appends way.extend_from_slice.ensures.value in
+              rw (c0, took, way.state-is, way.out-is, out1, way.input-is) refl
+          | inr way ↦
+              let c0 : (h / 2 % 4 == 0) ≡ false = grind (rw kind at way.if-block_type-eq0.is) in
+              elim way.if-block_type-eq1.branch [
+                | inl w1 ↦
+                    let c1 : (h / 2 % 4 == 1) ≡ true = grind (rw kind at w1.if-block_type-eq1.is) in
+                    let b = gave w1.next-byte.ensures.value w1.in_ok-byte.is in
+                    let count : w1.copies.copies-counter ≡ h / 2 ^ 3 =
+                      omega (w1.copies-test.is, w1.copies.is-between, size_is) in
+                    rw (c0, c1, b, way.state-is, way.out-is, way.input-is, w1.state-is, w1.out-is, w1.input-is,
+                        w1.copies.invariant, count) refl
+                | inr w1 ↦
+                    let c1 : (h / 2 % 4 == 1) ≡ false = grind (rw kind at w1.if-block_type-eq1.is) in
+                    let c2 : (h / 2 % 4 == 2) ≡ true = grind (rw kind at w1.if-block_type-eq2.is) in
+                    let took = rw size_is at
+                      (gave w1.take-then-block_type-eq2.ensures.value (ap seen w1.in_ok-take-2.is)) in
+                    let made = sym w1.compressed.ensures.value
+                      ∙ ap (λ o. o sets (w1.borrow-compressed.new, w1.borrow-compressed-then-block_type-eq2.new))
+                          w1.in_ok-compressed.is in
+                    rw (c0, c1, c2, took, made, way.state-is, way.out-is, way.input-is, w1.state-is, w1.out-is,
+                        w1.input-is) refl
+              ]
+        ] in
+      let bg = block-gave r now _ _ _ _ h n3 fits ct in
+      let c : (h % 2 == 1) ≡ false = grind (rw last at known.if-last_block-eq1.is) in
+      (loop-turns _ inv (takes-block r now) (rw c at bg)).0
+
+  pub frame-frame-blocks-smaller : needs.frame-frame-blocks-smaller-goal
+  frame-frame-blocks-smaller known =
+      let input0 = known.args.input.old.now in
+      let d = known.in_ok-next.field-0 in
+      let e1 = gave known.next.ensures.value known.in_ok-next.is in
+      let e2 : (d / 2 ^ 3 % 2 == 0) ≡ true =
+        rw (known.reserved.is, known.descriptor.is, bit1 (d / 2 ^ 3)) at
+          (held known.require.ensures.value known.in_ok-require.is) in
+      let ss : known.single_segment.result ≡ d / 2 ^ 5 % 2 =
+        rw known.descriptor.is at (known.single_segment.is ∙ bit1 (known.descriptor.result / 2 ^ 5)) in
+      let ws0 = known.if-single_segment-eq0.window_size in
+      let i2 = known.if-single_segment-eq0.input.now in
+      let e3 : (if d / 2 ^ 5 % 2 == 0 then (next >>= λ w. pure (window w)) else pure 0) known.borrow-next.new.now
+          ≡ some (ws0, i2) =
+        elim known.if-single_segment-eq0.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ true = grind (rw ss at way.if-single_segment-eq0.is) in
+              let n = gave way.next-then-single_segment-eq0.ensures.value way.in_ok-next-2.is in
+              rw (c, n, way.window_size-is, way.input-is, way.window-window_size.ensures.value) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ false = grind (rw ss at way.if-single_segment-eq0.is) in
+              rw (c, way.window_size-is, way.input-is) refl
+        ] in
+      let flag : known.dictionary_id_flag.result ≡ d % 4 =
+        rw known.descriptor.is at (known.dictionary_id_flag.is ∙ bit3 known.descriptor.result) in
+      let v_eq : get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) (d % 4) 0 ≡ known.element-value.value =
+        rw (← flag) (at-get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) known.dictionary_id_flag.result 0 known.element-value.is) in
+      let e4 = rw (← v_eq) at (gave known.number-dictionary_id.ensures.twin known.in_ok-dictionary_id.is) in
+      let e5 : (known.in_ok-dictionary_id.field-0 == 0) ≡ true =
+        held known.require-2.ensures.value known.in_ok-require-2.is in
+      let cflag : known.content_size_flag.result ≡ d / 2 ^ 6 =
+        rw known.descriptor.is at known.content_size_flag.is in
+      let fs_eq : field_size d ≡ known.element-value-2.value =
+        rw (← cflag, ← ss)
+          (at-get_or (known.single_segment.result ∷ 2 ∷ 4 ∷ 8 ∷ []) known.content_size_flag.result 0
+            known.element-value-2.is) in
+      let e6 = rw (← fs_eq) at (gave known.number.ensures.twin known.in_ok-number.is) in
+      let size = known.in_ok-number.field-0 in
+      let pre = frame-pre input0 _ _ _ _ d _ _ _ e1 e2 e3 e4 e5 e6 in
+      let cs_eq : content_size d size ≡ known.content_size.result =
+        elim known.if-field_size-eq2.branch [
+          | inl way ↦
+              let c : (known.element-value-2.value == 2) ≡ true = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+          | inr way ↦
+              let c : (known.element-value-2.value == 2) ≡ false = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+        ] in
+      let room_eq : room d ws0 size ≡ known.min-room.result =
+        elim known.if-single_segment-eq1.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ true = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, cs_eq, known.wide_words.address_space) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ false = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, known.wide_words.address_space) refl
+        ] in
+      let r = known.min-room.result in
+      let whole : frame input0 ≡ and_then (loop (block r) (first_state, []) known.borrow-number-2.new.now)
+          (frame_end d size) =
+        rw room_eq at pre in
+      let inv = known.blocks.invariant in
+      let now : Blocks = (known.blocks.state, known.blocks.out) in
+      let h = known.in_ok-header.field-0 in
+      let n3 = gave known.number-header.ensures.twin known.in_ok-header.is in
+      let size_is : known.block_size.result ≡ h / 2 ^ 3 = known.block_size.is in
+      let kind : known.block_type.result ≡ h / 2 % 4 = known.block_type.is ∙ bit3 (h / 2 ^ 1) in
+      let last : known.last_block.result ≡ h % 2 = known.last_block.is ∙ bit1 h in
+      let fits : (h / 2 ^ 3 ≤? r) ≡ true =
+        rw known.block_size.is at (held known.require-3.ensures.value known.in_ok-require-3.is) in
+      let ct : content r (h / 2 % 4) (h / 2 ^ 3) now known.borrow-number-3.new.now
+          ≡ some ((known.if-block_type-eq0.state, known.if-block_type-eq0.out), known.if-block_type-eq0.input.now) =
+        elim known.if-block_type-eq0.branch [
+          | inl way ↦
+              let c0 : (h / 2 % 4 == 0) ≡ true = grind (rw kind at way.if-block_type-eq0.is) in
+              let took = rw size_is at (gave way.take.ensures.value (ap seen way.in_ok-take.is)) in
+              let out1 = equal_appends way.extend_from_slice.ensures.value in
+              rw (c0, took, way.state-is, way.out-is, out1, way.input-is) refl
+          | inr way ↦
+              let c0 : (h / 2 % 4 == 0) ≡ false = grind (rw kind at way.if-block_type-eq0.is) in
+              elim way.if-block_type-eq1.branch [
+                | inl w1 ↦
+                    let c1 : (h / 2 % 4 == 1) ≡ true = grind (rw kind at w1.if-block_type-eq1.is) in
+                    let b = gave w1.next-byte.ensures.value w1.in_ok-byte.is in
+                    let count : w1.copies.copies-counter ≡ h / 2 ^ 3 =
+                      omega (w1.copies-test.is, w1.copies.is-between, size_is) in
+                    rw (c0, c1, b, way.state-is, way.out-is, way.input-is, w1.state-is, w1.out-is, w1.input-is,
+                        w1.copies.invariant, count) refl
+                | inr w1 ↦
+                    let c1 : (h / 2 % 4 == 1) ≡ false = grind (rw kind at w1.if-block_type-eq1.is) in
+                    let c2 : (h / 2 % 4 == 2) ≡ true = grind (rw kind at w1.if-block_type-eq2.is) in
+                    let took = rw size_is at
+                      (gave w1.take-then-block_type-eq2.ensures.value (ap seen w1.in_ok-take-2.is)) in
+                    let made = sym w1.compressed.ensures.value
+                      ∙ ap (λ o. o sets (w1.borrow-compressed.new, w1.borrow-compressed-then-block_type-eq2.new))
+                          w1.in_ok-compressed.is in
+                    rw (c0, c1, c2, took, made, way.state-is, way.out-is, way.input-is, w1.state-is, w1.out-is,
+                        w1.input-is) refl
+              ]
+        ] in
+      let bg = block-gave r now _ _ _ _ h n3 fits ct in
+      let c : (h % 2 == 1) ≡ false = grind (rw last at known.if-last_block-eq1.is) in
+      (loop-turns _ inv (takes-block r now) (rw c at bg)).1
+
+  pub frame-frame-returns-in_err-require-4 : needs.frame-frame-returns-in_err-require-4-goal
+  frame-frame-returns-in_err-require-4 known =
+      let input0 = known.args.input.old.now in
+      let d = known.in_ok-next.field-0 in
+      let e1 = gave known.next.ensures.value known.in_ok-next.is in
+      let e2 : (d / 2 ^ 3 % 2 == 0) ≡ true =
+        rw (known.reserved.is, known.descriptor.is, bit1 (d / 2 ^ 3)) at
+          (held known.require.ensures.value known.in_ok-require.is) in
+      let ss : known.single_segment.result ≡ d / 2 ^ 5 % 2 =
+        rw known.descriptor.is at (known.single_segment.is ∙ bit1 (known.descriptor.result / 2 ^ 5)) in
+      let ws0 = known.if-single_segment-eq0.window_size in
+      let i2 = known.if-single_segment-eq0.input.now in
+      let e3 : (if d / 2 ^ 5 % 2 == 0 then (next >>= λ w. pure (window w)) else pure 0) known.borrow-next.new.now
+          ≡ some (ws0, i2) =
+        elim known.if-single_segment-eq0.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ true = grind (rw ss at way.if-single_segment-eq0.is) in
+              let n = gave way.next-then-single_segment-eq0.ensures.value way.in_ok-next-2.is in
+              rw (c, n, way.window_size-is, way.input-is, way.window-window_size.ensures.value) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ false = grind (rw ss at way.if-single_segment-eq0.is) in
+              rw (c, way.window_size-is, way.input-is) refl
+        ] in
+      let flag : known.dictionary_id_flag.result ≡ d % 4 =
+        rw known.descriptor.is at (known.dictionary_id_flag.is ∙ bit3 known.descriptor.result) in
+      let v_eq : get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) (d % 4) 0 ≡ known.element-value.value =
+        rw (← flag) (at-get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) known.dictionary_id_flag.result 0 known.element-value.is) in
+      let e4 = rw (← v_eq) at (gave known.number-dictionary_id.ensures.twin known.in_ok-dictionary_id.is) in
+      let e5 : (known.in_ok-dictionary_id.field-0 == 0) ≡ true =
+        held known.require-2.ensures.value known.in_ok-require-2.is in
+      let cflag : known.content_size_flag.result ≡ d / 2 ^ 6 =
+        rw known.descriptor.is at known.content_size_flag.is in
+      let fs_eq : field_size d ≡ known.element-value-2.value =
+        rw (← cflag, ← ss)
+          (at-get_or (known.single_segment.result ∷ 2 ∷ 4 ∷ 8 ∷ []) known.content_size_flag.result 0
+            known.element-value-2.is) in
+      let e6 = rw (← fs_eq) at (gave known.number.ensures.twin known.in_ok-number.is) in
+      let size = known.in_ok-number.field-0 in
+      let pre = frame-pre input0 _ _ _ _ d _ _ _ e1 e2 e3 e4 e5 e6 in
+      let cs_eq : content_size d size ≡ known.content_size.result =
+        elim known.if-field_size-eq2.branch [
+          | inl way ↦
+              let c : (known.element-value-2.value == 2) ≡ true = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+          | inr way ↦
+              let c : (known.element-value-2.value == 2) ≡ false = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+        ] in
+      let room_eq : room d ws0 size ≡ known.min-room.result =
+        elim known.if-single_segment-eq1.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ true = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, cs_eq, known.wide_words.address_space) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ false = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, known.wide_words.address_space) refl
+        ] in
+      let r = known.min-room.result in
+      let whole : frame input0 ≡ and_then (loop (block r) (first_state, []) known.borrow-number-2.new.now)
+          (frame_end d size) =
+        rw room_eq at pre in
+      let inv = known.blocks.invariant in
+      let now : Blocks = (known.blocks.state, known.blocks.out) in
+      let h = known.in_ok-header.field-0 in
+      let n3 = gave known.number-header.ensures.twin known.in_ok-header.is in
+      let size_is : known.block_size.result ≡ h / 2 ^ 3 = known.block_size.is in
+      let kind : known.block_type.result ≡ h / 2 % 4 = known.block_type.is ∙ bit3 (h / 2 ^ 1) in
+      let last : known.last_block.result ≡ h % 2 = known.last_block.is ∙ bit1 h in
+      let fits : (h / 2 ^ 3 ≤? r) ≡ true =
+        rw known.block_size.is at (held known.require-3.ensures.value known.in_ok-require-3.is) in
+      let ct : content r (h / 2 % 4) (h / 2 ^ 3) now known.borrow-number-3.new.now
+          ≡ some ((known.if-block_type-eq0.state, known.if-block_type-eq0.out), known.if-block_type-eq0.input.now) =
+        elim known.if-block_type-eq0.branch [
+          | inl way ↦
+              let c0 : (h / 2 % 4 == 0) ≡ true = grind (rw kind at way.if-block_type-eq0.is) in
+              let took = rw size_is at (gave way.take.ensures.value (ap seen way.in_ok-take.is)) in
+              let out1 = equal_appends way.extend_from_slice.ensures.value in
+              rw (c0, took, way.state-is, way.out-is, out1, way.input-is) refl
+          | inr way ↦
+              let c0 : (h / 2 % 4 == 0) ≡ false = grind (rw kind at way.if-block_type-eq0.is) in
+              elim way.if-block_type-eq1.branch [
+                | inl w1 ↦
+                    let c1 : (h / 2 % 4 == 1) ≡ true = grind (rw kind at w1.if-block_type-eq1.is) in
+                    let b = gave w1.next-byte.ensures.value w1.in_ok-byte.is in
+                    let count : w1.copies.copies-counter ≡ h / 2 ^ 3 =
+                      omega (w1.copies-test.is, w1.copies.is-between, size_is) in
+                    rw (c0, c1, b, way.state-is, way.out-is, way.input-is, w1.state-is, w1.out-is, w1.input-is,
+                        w1.copies.invariant, count) refl
+                | inr w1 ↦
+                    let c1 : (h / 2 % 4 == 1) ≡ false = grind (rw kind at w1.if-block_type-eq1.is) in
+                    let c2 : (h / 2 % 4 == 2) ≡ true = grind (rw kind at w1.if-block_type-eq2.is) in
+                    let took = rw size_is at
+                      (gave w1.take-then-block_type-eq2.ensures.value (ap seen w1.in_ok-take-2.is)) in
+                    let made = sym w1.compressed.ensures.value
+                      ∙ ap (λ o. o sets (w1.borrow-compressed.new, w1.borrow-compressed-then-block_type-eq2.new))
+                          w1.in_ok-compressed.is in
+                    rw (c0, c1, c2, took, made, way.state-is, way.out-is, way.input-is, w1.state-is, w1.out-is,
+                        w1.input-is) refl
+              ]
+        ] in
+      let bg = block-gave r now _ _ _ _ h n3 fits ct in
+      let c : (h % 2 == 1) ≡ true = grind (rw last at known.if-last_block-eq1.is) in
+      let after : Blocks = (known.if-block_type-eq0.state, known.if-block_type-eq0.out) in
+      let i6 = known.if-block_type-eq0.input.now in
+      let ends = loop-ends _ inv (rw c at bg) in
+      let whole2 : frame input0 ≡ frame_end d size after i6 =
+        whole ∙ ap (λ o. and_then o (frame_end d size)) (sym ends) in
+      let fpos : (0 <? field_size d) ≡ true = rw fs_eq (grind known.if-field_size-gt0.is) in
+      let bad = rw (known.len.ensures.value, ← cs_eq) at
+        (refused known.require-then-field_size-gt0.ensures.value known.in_err-require-4.is) in
+      rw (whole2, fpos, bad) refl
+
+  pub frame-frame-returns-in_err-number-2 : needs.frame-frame-returns-in_err-number-2-goal
+  frame-frame-returns-in_err-number-2 known =
+      let input0 = known.args.input.old.now in
+      let d = known.in_ok-next.field-0 in
+      let e1 = gave known.next.ensures.value known.in_ok-next.is in
+      let e2 : (d / 2 ^ 3 % 2 == 0) ≡ true =
+        rw (known.reserved.is, known.descriptor.is, bit1 (d / 2 ^ 3)) at
+          (held known.require.ensures.value known.in_ok-require.is) in
+      let ss : known.single_segment.result ≡ d / 2 ^ 5 % 2 =
+        rw known.descriptor.is at (known.single_segment.is ∙ bit1 (known.descriptor.result / 2 ^ 5)) in
+      let ws0 = known.if-single_segment-eq0.window_size in
+      let i2 = known.if-single_segment-eq0.input.now in
+      let e3 : (if d / 2 ^ 5 % 2 == 0 then (next >>= λ w. pure (window w)) else pure 0) known.borrow-next.new.now
+          ≡ some (ws0, i2) =
+        elim known.if-single_segment-eq0.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ true = grind (rw ss at way.if-single_segment-eq0.is) in
+              let n = gave way.next-then-single_segment-eq0.ensures.value way.in_ok-next-2.is in
+              rw (c, n, way.window_size-is, way.input-is, way.window-window_size.ensures.value) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ false = grind (rw ss at way.if-single_segment-eq0.is) in
+              rw (c, way.window_size-is, way.input-is) refl
+        ] in
+      let flag : known.dictionary_id_flag.result ≡ d % 4 =
+        rw known.descriptor.is at (known.dictionary_id_flag.is ∙ bit3 known.descriptor.result) in
+      let v_eq : get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) (d % 4) 0 ≡ known.element-value.value =
+        rw (← flag) (at-get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) known.dictionary_id_flag.result 0 known.element-value.is) in
+      let e4 = rw (← v_eq) at (gave known.number-dictionary_id.ensures.twin known.in_ok-dictionary_id.is) in
+      let e5 : (known.in_ok-dictionary_id.field-0 == 0) ≡ true =
+        held known.require-2.ensures.value known.in_ok-require-2.is in
+      let cflag : known.content_size_flag.result ≡ d / 2 ^ 6 =
+        rw known.descriptor.is at known.content_size_flag.is in
+      let fs_eq : field_size d ≡ known.element-value-2.value =
+        rw (← cflag, ← ss)
+          (at-get_or (known.single_segment.result ∷ 2 ∷ 4 ∷ 8 ∷ []) known.content_size_flag.result 0
+            known.element-value-2.is) in
+      let e6 = rw (← fs_eq) at (gave known.number.ensures.twin known.in_ok-number.is) in
+      let size = known.in_ok-number.field-0 in
+      let pre = frame-pre input0 _ _ _ _ d _ _ _ e1 e2 e3 e4 e5 e6 in
+      let cs_eq : content_size d size ≡ known.content_size.result =
+        elim known.if-field_size-eq2.branch [
+          | inl way ↦
+              let c : (known.element-value-2.value == 2) ≡ true = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+          | inr way ↦
+              let c : (known.element-value-2.value == 2) ≡ false = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+        ] in
+      let room_eq : room d ws0 size ≡ known.min-room.result =
+        elim known.if-single_segment-eq1.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ true = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, cs_eq, known.wide_words.address_space) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ false = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, known.wide_words.address_space) refl
+        ] in
+      let r = known.min-room.result in
+      let whole : frame input0 ≡ and_then (loop (block r) (first_state, []) known.borrow-number-2.new.now)
+          (frame_end d size) =
+        rw room_eq at pre in
+      let inv = known.blocks.invariant in
+      let now : Blocks = (known.blocks.state, known.blocks.out) in
+      let h = known.in_ok-header.field-0 in
+      let n3 = gave known.number-header.ensures.twin known.in_ok-header.is in
+      let size_is : known.block_size.result ≡ h / 2 ^ 3 = known.block_size.is in
+      let kind : known.block_type.result ≡ h / 2 % 4 = known.block_type.is ∙ bit3 (h / 2 ^ 1) in
+      let last : known.last_block.result ≡ h % 2 = known.last_block.is ∙ bit1 h in
+      let fits : (h / 2 ^ 3 ≤? r) ≡ true =
+        rw known.block_size.is at (held known.require-3.ensures.value known.in_ok-require-3.is) in
+      let ct : content r (h / 2 % 4) (h / 2 ^ 3) now known.borrow-number-3.new.now
+          ≡ some ((known.if-block_type-eq0.state, known.if-block_type-eq0.out), known.if-block_type-eq0.input.now) =
+        elim known.if-block_type-eq0.branch [
+          | inl way ↦
+              let c0 : (h / 2 % 4 == 0) ≡ true = grind (rw kind at way.if-block_type-eq0.is) in
+              let took = rw size_is at (gave way.take.ensures.value (ap seen way.in_ok-take.is)) in
+              let out1 = equal_appends way.extend_from_slice.ensures.value in
+              rw (c0, took, way.state-is, way.out-is, out1, way.input-is) refl
+          | inr way ↦
+              let c0 : (h / 2 % 4 == 0) ≡ false = grind (rw kind at way.if-block_type-eq0.is) in
+              elim way.if-block_type-eq1.branch [
+                | inl w1 ↦
+                    let c1 : (h / 2 % 4 == 1) ≡ true = grind (rw kind at w1.if-block_type-eq1.is) in
+                    let b = gave w1.next-byte.ensures.value w1.in_ok-byte.is in
+                    let count : w1.copies.copies-counter ≡ h / 2 ^ 3 =
+                      omega (w1.copies-test.is, w1.copies.is-between, size_is) in
+                    rw (c0, c1, b, way.state-is, way.out-is, way.input-is, w1.state-is, w1.out-is, w1.input-is,
+                        w1.copies.invariant, count) refl
+                | inr w1 ↦
+                    let c1 : (h / 2 % 4 == 1) ≡ false = grind (rw kind at w1.if-block_type-eq1.is) in
+                    let c2 : (h / 2 % 4 == 2) ≡ true = grind (rw kind at w1.if-block_type-eq2.is) in
+                    let took = rw size_is at
+                      (gave w1.take-then-block_type-eq2.ensures.value (ap seen w1.in_ok-take-2.is)) in
+                    let made = sym w1.compressed.ensures.value
+                      ∙ ap (λ o. o sets (w1.borrow-compressed.new, w1.borrow-compressed-then-block_type-eq2.new))
+                          w1.in_ok-compressed.is in
+                    rw (c0, c1, c2, took, made, way.state-is, way.out-is, way.input-is, w1.state-is, w1.out-is,
+                        w1.input-is) refl
+              ]
+        ] in
+      let bg = block-gave r now _ _ _ _ h n3 fits ct in
+      let c : (h % 2 == 1) ≡ true = grind (rw last at known.if-last_block-eq1.is) in
+      let after : Blocks = (known.if-block_type-eq0.state, known.if-block_type-eq0.out) in
+      let i6 = known.if-block_type-eq0.input.now in
+      let ends = loop-ends _ inv (rw c at bg) in
+      let whole2 : frame input0 ≡ frame_end d size after i6 =
+        whole ∙ ap (λ o. and_then o (frame_end d size)) (sym ends) in
+      let sizes : (if 0 <? field_size d then require (length known.if-block_type-eq0.out == content_size d size)
+          else pure tt) i6 ≡ some (tt, i6) =
+        elim known.if-field_size-gt0.branch [
+          | inl way ↦
+              let fpos : (0 <? field_size d) ≡ true = rw fs_eq (grind way.if-field_size-gt0.is) in
+              let good = rw (way.len.ensures.value, ← cs_eq) at
+                (held way.require-then-field_size-gt0.ensures.value way.in_ok-require-4.is) in
+              rw (fpos, good) refl
+          | inr way ↦
+              let fz : (0 <? field_size d) ≡ false = rw fs_eq (grind way.if-field_size-gt0.is) in
+              rw fz refl
+        ] in
+      let hc_is : known.has_checksum.result ≡ d / 2 ^ 2 % 2 =
+        rw known.descriptor.is at (known.has_checksum.is ∙ bit1 (known.descriptor.result / 2 ^ 2)) in
+      let hc : (d / 2 ^ 2 % 2 == 1) ≡ true = grind (rw hc_is at known.if-has_checksum-eq1.is) in
+      let fail = failed known.number-then-has_checksum-eq1.ensures.twin known.in_err-number-2.is in
+      rw (whole2, sizes, hc, fail) refl
+
+  pub frame-frame-returns-in_err-require-5 : needs.frame-frame-returns-in_err-require-5-goal
+  frame-frame-returns-in_err-require-5 known =
+      let input0 = known.args.input.old.now in
+      let d = known.in_ok-next.field-0 in
+      let e1 = gave known.next.ensures.value known.in_ok-next.is in
+      let e2 : (d / 2 ^ 3 % 2 == 0) ≡ true =
+        rw (known.reserved.is, known.descriptor.is, bit1 (d / 2 ^ 3)) at
+          (held known.require.ensures.value known.in_ok-require.is) in
+      let ss : known.single_segment.result ≡ d / 2 ^ 5 % 2 =
+        rw known.descriptor.is at (known.single_segment.is ∙ bit1 (known.descriptor.result / 2 ^ 5)) in
+      let ws0 = known.if-single_segment-eq0.window_size in
+      let i2 = known.if-single_segment-eq0.input.now in
+      let e3 : (if d / 2 ^ 5 % 2 == 0 then (next >>= λ w. pure (window w)) else pure 0) known.borrow-next.new.now
+          ≡ some (ws0, i2) =
+        elim known.if-single_segment-eq0.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ true = grind (rw ss at way.if-single_segment-eq0.is) in
+              let n = gave way.next-then-single_segment-eq0.ensures.value way.in_ok-next-2.is in
+              rw (c, n, way.window_size-is, way.input-is, way.window-window_size.ensures.value) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ false = grind (rw ss at way.if-single_segment-eq0.is) in
+              rw (c, way.window_size-is, way.input-is) refl
+        ] in
+      let flag : known.dictionary_id_flag.result ≡ d % 4 =
+        rw known.descriptor.is at (known.dictionary_id_flag.is ∙ bit3 known.descriptor.result) in
+      let v_eq : get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) (d % 4) 0 ≡ known.element-value.value =
+        rw (← flag) (at-get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) known.dictionary_id_flag.result 0 known.element-value.is) in
+      let e4 = rw (← v_eq) at (gave known.number-dictionary_id.ensures.twin known.in_ok-dictionary_id.is) in
+      let e5 : (known.in_ok-dictionary_id.field-0 == 0) ≡ true =
+        held known.require-2.ensures.value known.in_ok-require-2.is in
+      let cflag : known.content_size_flag.result ≡ d / 2 ^ 6 =
+        rw known.descriptor.is at known.content_size_flag.is in
+      let fs_eq : field_size d ≡ known.element-value-2.value =
+        rw (← cflag, ← ss)
+          (at-get_or (known.single_segment.result ∷ 2 ∷ 4 ∷ 8 ∷ []) known.content_size_flag.result 0
+            known.element-value-2.is) in
+      let e6 = rw (← fs_eq) at (gave known.number.ensures.twin known.in_ok-number.is) in
+      let size = known.in_ok-number.field-0 in
+      let pre = frame-pre input0 _ _ _ _ d _ _ _ e1 e2 e3 e4 e5 e6 in
+      let cs_eq : content_size d size ≡ known.content_size.result =
+        elim known.if-field_size-eq2.branch [
+          | inl way ↦
+              let c : (known.element-value-2.value == 2) ≡ true = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+          | inr way ↦
+              let c : (known.element-value-2.value == 2) ≡ false = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+        ] in
+      let room_eq : room d ws0 size ≡ known.min-room.result =
+        elim known.if-single_segment-eq1.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ true = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, cs_eq, known.wide_words.address_space) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ false = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, known.wide_words.address_space) refl
+        ] in
+      let r = known.min-room.result in
+      let whole : frame input0 ≡ and_then (loop (block r) (first_state, []) known.borrow-number-2.new.now)
+          (frame_end d size) =
+        rw room_eq at pre in
+      let inv = known.blocks.invariant in
+      let now : Blocks = (known.blocks.state, known.blocks.out) in
+      let h = known.in_ok-header.field-0 in
+      let n3 = gave known.number-header.ensures.twin known.in_ok-header.is in
+      let size_is : known.block_size.result ≡ h / 2 ^ 3 = known.block_size.is in
+      let kind : known.block_type.result ≡ h / 2 % 4 = known.block_type.is ∙ bit3 (h / 2 ^ 1) in
+      let last : known.last_block.result ≡ h % 2 = known.last_block.is ∙ bit1 h in
+      let fits : (h / 2 ^ 3 ≤? r) ≡ true =
+        rw known.block_size.is at (held known.require-3.ensures.value known.in_ok-require-3.is) in
+      let ct : content r (h / 2 % 4) (h / 2 ^ 3) now known.borrow-number-3.new.now
+          ≡ some ((known.if-block_type-eq0.state, known.if-block_type-eq0.out), known.if-block_type-eq0.input.now) =
+        elim known.if-block_type-eq0.branch [
+          | inl way ↦
+              let c0 : (h / 2 % 4 == 0) ≡ true = grind (rw kind at way.if-block_type-eq0.is) in
+              let took = rw size_is at (gave way.take.ensures.value (ap seen way.in_ok-take.is)) in
+              let out1 = equal_appends way.extend_from_slice.ensures.value in
+              rw (c0, took, way.state-is, way.out-is, out1, way.input-is) refl
+          | inr way ↦
+              let c0 : (h / 2 % 4 == 0) ≡ false = grind (rw kind at way.if-block_type-eq0.is) in
+              elim way.if-block_type-eq1.branch [
+                | inl w1 ↦
+                    let c1 : (h / 2 % 4 == 1) ≡ true = grind (rw kind at w1.if-block_type-eq1.is) in
+                    let b = gave w1.next-byte.ensures.value w1.in_ok-byte.is in
+                    let count : w1.copies.copies-counter ≡ h / 2 ^ 3 =
+                      omega (w1.copies-test.is, w1.copies.is-between, size_is) in
+                    rw (c0, c1, b, way.state-is, way.out-is, way.input-is, w1.state-is, w1.out-is, w1.input-is,
+                        w1.copies.invariant, count) refl
+                | inr w1 ↦
+                    let c1 : (h / 2 % 4 == 1) ≡ false = grind (rw kind at w1.if-block_type-eq1.is) in
+                    let c2 : (h / 2 % 4 == 2) ≡ true = grind (rw kind at w1.if-block_type-eq2.is) in
+                    let took = rw size_is at
+                      (gave w1.take-then-block_type-eq2.ensures.value (ap seen w1.in_ok-take-2.is)) in
+                    let made = sym w1.compressed.ensures.value
+                      ∙ ap (λ o. o sets (w1.borrow-compressed.new, w1.borrow-compressed-then-block_type-eq2.new))
+                          w1.in_ok-compressed.is in
+                    rw (c0, c1, c2, took, made, way.state-is, way.out-is, way.input-is, w1.state-is, w1.out-is,
+                        w1.input-is) refl
+              ]
+        ] in
+      let bg = block-gave r now _ _ _ _ h n3 fits ct in
+      let c : (h % 2 == 1) ≡ true = grind (rw last at known.if-last_block-eq1.is) in
+      let after : Blocks = (known.if-block_type-eq0.state, known.if-block_type-eq0.out) in
+      let i6 = known.if-block_type-eq0.input.now in
+      let ends = loop-ends _ inv (rw c at bg) in
+      let whole2 : frame input0 ≡ frame_end d size after i6 =
+        whole ∙ ap (λ o. and_then o (frame_end d size)) (sym ends) in
+      let sizes : (if 0 <? field_size d then require (length known.if-block_type-eq0.out == content_size d size)
+          else pure tt) i6 ≡ some (tt, i6) =
+        elim known.if-field_size-gt0.branch [
+          | inl way ↦
+              let fpos : (0 <? field_size d) ≡ true = rw fs_eq (grind way.if-field_size-gt0.is) in
+              let good = rw (way.len.ensures.value, ← cs_eq) at
+                (held way.require-then-field_size-gt0.ensures.value way.in_ok-require-4.is) in
+              rw (fpos, good) refl
+          | inr way ↦
+              let fz : (0 <? field_size d) ≡ false = rw fs_eq (grind way.if-field_size-gt0.is) in
+              rw fz refl
+        ] in
+      let hc_is : known.has_checksum.result ≡ d / 2 ^ 2 % 2 =
+        rw known.descriptor.is at (known.has_checksum.is ∙ bit1 (known.descriptor.result / 2 ^ 2)) in
+      let hc : (d / 2 ^ 2 % 2 == 1) ≡ true = grind (rw hc_is at known.if-has_checksum-eq1.is) in
+      let n4 = gave known.number-then-has_checksum-eq1.ensures.twin known.in_ok-number-2.is in
+      let bad = rw (low32 known.xxh64.result, known.xxh64.ensures.value, known.deref.ensures.value) at
+        (refused known.require-then-has_checksum-eq1.ensures.value known.in_err-require-5.is) in
+      rw (whole2, sizes, hc, n4, bad) refl
+
+  pub frame-frame-returns : needs.frame-frame-returns-goal
+  frame-frame-returns known =
+      let input0 = known.args.input.old.now in
+      let d = known.in_ok-next.field-0 in
+      let e1 = gave known.next.ensures.value known.in_ok-next.is in
+      let e2 : (d / 2 ^ 3 % 2 == 0) ≡ true =
+        rw (known.reserved.is, known.descriptor.is, bit1 (d / 2 ^ 3)) at
+          (held known.require.ensures.value known.in_ok-require.is) in
+      let ss : known.single_segment.result ≡ d / 2 ^ 5 % 2 =
+        rw known.descriptor.is at (known.single_segment.is ∙ bit1 (known.descriptor.result / 2 ^ 5)) in
+      let ws0 = known.if-single_segment-eq0.window_size in
+      let i2 = known.if-single_segment-eq0.input.now in
+      let e3 : (if d / 2 ^ 5 % 2 == 0 then (next >>= λ w. pure (window w)) else pure 0) known.borrow-next.new.now
+          ≡ some (ws0, i2) =
+        elim known.if-single_segment-eq0.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ true = grind (rw ss at way.if-single_segment-eq0.is) in
+              let n = gave way.next-then-single_segment-eq0.ensures.value way.in_ok-next-2.is in
+              rw (c, n, way.window_size-is, way.input-is, way.window-window_size.ensures.value) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 0) ≡ false = grind (rw ss at way.if-single_segment-eq0.is) in
+              rw (c, way.window_size-is, way.input-is) refl
+        ] in
+      let flag : known.dictionary_id_flag.result ≡ d % 4 =
+        rw known.descriptor.is at (known.dictionary_id_flag.is ∙ bit3 known.descriptor.result) in
+      let v_eq : get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) (d % 4) 0 ≡ known.element-value.value =
+        rw (← flag) (at-get_or (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) known.dictionary_id_flag.result 0 known.element-value.is) in
+      let e4 = rw (← v_eq) at (gave known.number-dictionary_id.ensures.twin known.in_ok-dictionary_id.is) in
+      let e5 : (known.in_ok-dictionary_id.field-0 == 0) ≡ true =
+        held known.require-2.ensures.value known.in_ok-require-2.is in
+      let cflag : known.content_size_flag.result ≡ d / 2 ^ 6 =
+        rw known.descriptor.is at known.content_size_flag.is in
+      let fs_eq : field_size d ≡ known.element-value-2.value =
+        rw (← cflag, ← ss)
+          (at-get_or (known.single_segment.result ∷ 2 ∷ 4 ∷ 8 ∷ []) known.content_size_flag.result 0
+            known.element-value-2.is) in
+      let e6 = rw (← fs_eq) at (gave known.number.ensures.twin known.in_ok-number.is) in
+      let size = known.in_ok-number.field-0 in
+      let pre = frame-pre input0 _ _ _ _ d _ _ _ e1 e2 e3 e4 e5 e6 in
+      let cs_eq : content_size d size ≡ known.content_size.result =
+        elim known.if-field_size-eq2.branch [
+          | inl way ↦
+              let c : (known.element-value-2.value == 2) ≡ true = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+          | inr way ↦
+              let c : (known.element-value-2.value == 2) ≡ false = grind way.if-field_size-eq2.is in
+              rw (fs_eq, known.content_size.is, way.value-is, c) refl
+        ] in
+      let room_eq : room d ws0 size ≡ known.min-room.result =
+        elim known.if-single_segment-eq1.branch [
+          | inl way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ true = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, cs_eq, known.wide_words.address_space) refl
+          | inr way ↦
+              let c : (d / 2 ^ 5 % 2 == 1) ≡ false = grind (rw ss at way.if-single_segment-eq1.is) in
+              rw (known.min-room.ensures.value, way.window_size-is, c, known.wide_words.address_space) refl
+        ] in
+      let r = known.min-room.result in
+      let whole : frame input0 ≡ and_then (loop (block r) (first_state, []) known.borrow-number-2.new.now)
+          (frame_end d size) =
+        rw room_eq at pre in
+      let inv = known.blocks.invariant in
+      let now : Blocks = (known.blocks.state, known.blocks.out) in
+      let h = known.in_ok-header.field-0 in
+      let n3 = gave known.number-header.ensures.twin known.in_ok-header.is in
+      let size_is : known.block_size.result ≡ h / 2 ^ 3 = known.block_size.is in
+      let kind : known.block_type.result ≡ h / 2 % 4 = known.block_type.is ∙ bit3 (h / 2 ^ 1) in
+      let last : known.last_block.result ≡ h % 2 = known.last_block.is ∙ bit1 h in
+      let fits : (h / 2 ^ 3 ≤? r) ≡ true =
+        rw known.block_size.is at (held known.require-3.ensures.value known.in_ok-require-3.is) in
+      let ct : content r (h / 2 % 4) (h / 2 ^ 3) now known.borrow-number-3.new.now
+          ≡ some ((known.if-block_type-eq0.state, known.if-block_type-eq0.out), known.if-block_type-eq0.input.now) =
+        elim known.if-block_type-eq0.branch [
+          | inl way ↦
+              let c0 : (h / 2 % 4 == 0) ≡ true = grind (rw kind at way.if-block_type-eq0.is) in
+              let took = rw size_is at (gave way.take.ensures.value (ap seen way.in_ok-take.is)) in
+              let out1 = equal_appends way.extend_from_slice.ensures.value in
+              rw (c0, took, way.state-is, way.out-is, out1, way.input-is) refl
+          | inr way ↦
+              let c0 : (h / 2 % 4 == 0) ≡ false = grind (rw kind at way.if-block_type-eq0.is) in
+              elim way.if-block_type-eq1.branch [
+                | inl w1 ↦
+                    let c1 : (h / 2 % 4 == 1) ≡ true = grind (rw kind at w1.if-block_type-eq1.is) in
+                    let b = gave w1.next-byte.ensures.value w1.in_ok-byte.is in
+                    let count : w1.copies.copies-counter ≡ h / 2 ^ 3 =
+                      omega (w1.copies-test.is, w1.copies.is-between, size_is) in
+                    rw (c0, c1, b, way.state-is, way.out-is, way.input-is, w1.state-is, w1.out-is, w1.input-is,
+                        w1.copies.invariant, count) refl
+                | inr w1 ↦
+                    let c1 : (h / 2 % 4 == 1) ≡ false = grind (rw kind at w1.if-block_type-eq1.is) in
+                    let c2 : (h / 2 % 4 == 2) ≡ true = grind (rw kind at w1.if-block_type-eq2.is) in
+                    let took = rw size_is at
+                      (gave w1.take-then-block_type-eq2.ensures.value (ap seen w1.in_ok-take-2.is)) in
+                    let made = sym w1.compressed.ensures.value
+                      ∙ ap (λ o. o sets (w1.borrow-compressed.new, w1.borrow-compressed-then-block_type-eq2.new))
+                          w1.in_ok-compressed.is in
+                    rw (c0, c1, c2, took, made, way.state-is, way.out-is, way.input-is, w1.state-is, w1.out-is,
+                        w1.input-is) refl
+              ]
+        ] in
+      let bg = block-gave r now _ _ _ _ h n3 fits ct in
+      let c : (h % 2 == 1) ≡ true = grind (rw last at known.if-last_block-eq1.is) in
+      let after : Blocks = (known.if-block_type-eq0.state, known.if-block_type-eq0.out) in
+      let i6 = known.if-block_type-eq0.input.now in
+      let ends = loop-ends _ inv (rw c at bg) in
+      let whole2 : frame input0 ≡ frame_end d size after i6 =
+        whole ∙ ap (λ o. and_then o (frame_end d size)) (sym ends) in
+      let sizes : (if 0 <? field_size d then require (length known.if-block_type-eq0.out == content_size d size)
+          else pure tt) i6 ≡ some (tt, i6) =
+        elim known.if-field_size-gt0.branch [
+          | inl way ↦
+              let fpos : (0 <? field_size d) ≡ true = rw fs_eq (grind way.if-field_size-gt0.is) in
+              let good = rw (way.len.ensures.value, ← cs_eq) at
+                (held way.require-then-field_size-gt0.ensures.value way.in_ok-require-4.is) in
+              rw (fpos, good) refl
+          | inr way ↦
+              let fz : (0 <? field_size d) ≡ false = rw fs_eq (grind way.if-field_size-gt0.is) in
+              rw fz refl
+        ] in
+      let hc_is : known.has_checksum.result ≡ d / 2 ^ 2 % 2 =
+        rw known.descriptor.is at (known.has_checksum.is ∙ bit1 (known.descriptor.result / 2 ^ 2)) in
+      elim known.if-has_checksum-eq1.branch [
+        | inl way ↦
+            let hc : (d / 2 ^ 2 % 2 == 1) ≡ true = grind (rw hc_is at way.if-has_checksum-eq1.is) in
+            let n4 = gave way.number-then-has_checksum-eq1.ensures.twin way.in_ok-number-2.is in
+            let good = rw (low32 way.xxh64.result, way.xxh64.ensures.value, way.deref.ensures.value) at
+              (held way.require-then-has_checksum-eq1.ensures.value way.in_ok-require-5.is) in
+            rw (whole2, sizes, hc, n4, good) refl
+        | inr way ↦
+            let hc : (d / 2 ^ 2 % 2 == 1) ≡ false = grind (rw hc_is at way.if-has_checksum-eq1.is) in
+            rw (whole2, sizes, hc, way.end-input) refl
+      ]
+
+pub frame-frame-copies-init : needs.frame-frame-copies-init-goal
+unfolding replicate
+frame-frame-copies-init known = sym (append-nil known.blocks.out)
+
+pub frame-frame-compressed-requires : needs.frame-frame-compressed-requires-goal
+frame-frame-compressed-requires known =
+    let took = gave known.take-then-block_type-eq2.ensures.value (ap seen known.in_ok-take-2.is) in
+    let len = bytes-front took in
+    let fits = held known.require-3.ensures.value known.in_ok-require-3.is in
+    let le : known.block_size.result ≤ known.min-room.result = grind fits in
+    let small : known.min-room.result ≤ 131072 =
+      rw (known.min-room.ensures.value, known.wide_words.address_space) (grind) in
+    let size_is : known.block_size.result ≡ known.in_ok-header.field-0 / 2 ^ 3 = known.block_size.is in
+    omega (len, le, small, size_is)
+
+-- ---- the frames of a stream
+
+abbrev frame_or_skip : List ℕ → ℕ → Parser (List ℕ)
+frame_or_skip out magic =
+    if magic == frame-MAGIC_NUMBER then (frame >>= λ found. pure (out ++ found))
+    else (require (magic / 2 ^ 4 == frame-SKIPPABLE) >> number 4 >>= λ size. bytes size >> pure out)
+
+mod _ where
+  unfolding and_then if◌then◌else◌
+
+  frames-gave : (out after : List ℕ) (input i1 i2 : List ℕ) (magic : ℕ)
+      → number 4 input ≡ some (magic, i1)
+      → frame_or_skip out magic i1 ≡ some (after, i2)
+      → frames out input ≡ some ((if length i2 == 0 then done after else again after), i2)
+  frames-gave out after input i1 i2 magic e1 e2 = rw (e1, e2) refl
+
+  frames-fails-1 : (out input : List ℕ) → number 4 input ≡ none → frames out input ≡ none
+  frames-fails-1 out input e1 = rw e1 refl
+
+  frames-fails-2 : (out input i1 : List ℕ) (magic : ℕ)
+      → number 4 input ≡ some (magic, i1) → frame_or_skip out magic i1 ≡ none → frames out input ≡ none
+  frames-fails-2 out input i1 magic e1 e2 = rw (e1, e2) refl
+
+mod _ where
+  unfolding ◌leaving◌ and_then with if◌then◌else◌
+
+  pub frame-decode-frames-init : needs.frame-decode-frames-init-goal
+  frame-decode-frames-init known =
+      rw known.new-out.ensures.value (loop-starts frames [] known.args.stream.now)
+
+  pub frame-decode-returns-in_err-magic : needs.frame-decode-returns-in_err-magic-goal
+  frame-decode-returns-in_err-magic known =
+      let fail = failed known.number-magic.ensures.twin known.in_err-magic.is in
+      let gone = loop-fails _ known.frames.invariant {rest = known.args.stream.now}
+        (frames-fails-1 known.frames.out _ fail) in
+      rw (← gone) refl
+
+  pub frame-decode-returns-in_err-frame : needs.frame-decode-returns-in_err-frame-goal
+  frame-decode-returns-in_err-frame known =
+      let inv = known.frames.invariant in
+      let out = known.frames.out in
+      let m = known.in_ok-magic.field-0 in
+      let n4 = gave known.number-magic.ensures.twin known.in_ok-magic.is in
+      let i1 = known.borrow-number.new.now in
+      let c : (m == frame-MAGIC_NUMBER) ≡ true = grind known.if-magic-eq4247762216.is in
+      let fail = failed known.frame.ensures.value known.in_err-frame.is in
+      let no_one : frame_or_skip out m i1 ≡ none = rw (c, fail) refl in
+      let gone = loop-fails _ inv {rest = known.args.stream.now} (frames-fails-2 out _ _ m n4 no_one) in
+      rw (← gone) refl
+
+  pub frame-decode-returns-in_err-require : needs.frame-decode-returns-in_err-require-goal
+  frame-decode-returns-in_err-require known =
+      let inv = known.frames.invariant in
+      let out = known.frames.out in
+      let m = known.in_ok-magic.field-0 in
+      let n4 = gave known.number-magic.ensures.twin known.in_ok-magic.is in
+      let i1 = known.borrow-number.new.now in
+      let c : (m == frame-MAGIC_NUMBER) ≡ false = grind known.if-magic-eq4247762216.is in
+      let bad = refused known.require.ensures.value known.in_err-require.is in
+      let no_one : frame_or_skip out m i1 ≡ none = rw (c, bad) refl in
+      let gone = loop-fails _ inv {rest = known.args.stream.now} (frames-fails-2 out _ _ m n4 no_one) in
+      rw (← gone) refl
+
+  pub frame-decode-returns-in_err-size : needs.frame-decode-returns-in_err-size-goal
+  frame-decode-returns-in_err-size known =
+      let inv = known.frames.invariant in
+      let out = known.frames.out in
+      let m = known.in_ok-magic.field-0 in
+      let n4 = gave known.number-magic.ensures.twin known.in_ok-magic.is in
+      let i1 = known.borrow-number.new.now in
+      let c : (m == frame-MAGIC_NUMBER) ≡ false = grind known.if-magic-eq4247762216.is in
+      let rq = held known.require.ensures.value known.in_ok-require.is in
+      let fail = failed known.number-size.ensures.twin known.in_err-size.is in
+      let no_one : frame_or_skip out m i1 ≡ none = rw (c, rq, fail) refl in
+      let gone = loop-fails _ inv {rest = known.args.stream.now} (frames-fails-2 out _ _ m n4 no_one) in
+      rw (← gone) refl
+
+  pub frame-decode-returns-in_err-take : needs.frame-decode-returns-in_err-take-goal
+  frame-decode-returns-in_err-take known =
+      let inv = known.frames.invariant in
+      let out = known.frames.out in
+      let m = known.in_ok-magic.field-0 in
+      let n4 = gave known.number-magic.ensures.twin known.in_ok-magic.is in
+      let i1 = known.borrow-number.new.now in
+      let c : (m == frame-MAGIC_NUMBER) ≡ false = grind known.if-magic-eq4247762216.is in
+      let rq = held known.require.ensures.value known.in_ok-require.is in
+      let sz = gave known.number-size.ensures.twin known.in_ok-size.is in
+      let fail = failed known.take.ensures.value (ap seen known.in_err-take.is) in
+      let no_one : frame_or_skip out m i1 ≡ none = rw (c, rq, sz, fail) refl in
+      let gone = loop-fails _ inv {rest = known.args.stream.now} (frames-fails-2 out _ _ m n4 no_one) in
+      rw (← gone) refl
+
+  pub frame-decode-returns-then-is_empty : needs.frame-decode-returns-then-is_empty-goal
+  frame-decode-returns-then-is_empty known =
+      let inv = known.frames.invariant in
+      let out = known.frames.out in
+      let m = known.in_ok-magic.field-0 in
+      let n4 = gave known.number-magic.ensures.twin known.in_ok-magic.is in
+      let i1 = known.borrow-number.new.now in
+      let one : frame_or_skip out m i1
+          ≡ some (known.if-magic-eq4247762216.out, known.if-magic-eq4247762216.input.now) =
+        elim known.if-magic-eq4247762216.branch [
+          | inl way ↦
+              let c : (m == frame-MAGIC_NUMBER) ≡ true = grind way.if-magic-eq4247762216.is in
+              let fr = gave way.frame.ensures.value way.in_ok-frame.is in
+              let more = way.joined-out.ensures.value in
+              rw (c, fr, way.out-is, way.input-is, more) refl
+          | inr way ↦
+              let c : (m == frame-MAGIC_NUMBER) ≡ false = grind way.if-magic-eq4247762216.is in
+              let rq = held way.require.ensures.value way.in_ok-require.is in
+              let sz = gave way.number-size.ensures.twin way.in_ok-size.is in
+              let tk = gave way.take.ensures.value (ap seen way.in_ok-take.is) in
+              rw (c, rq, sz, tk, way.out-is, way.input-is) refl
+        ] in
+      let fg = frames-gave out _ _ _ _ m n4 one in
+      let e : (length known.if-magic-eq4247762216.input.now == 0) ≡ true =
+        sym known.is_empty.ensures.value ∙ known.if-is_empty.is in
+      let ends = loop-ends _ inv (rw e at fg) in
+      rw (← ends) refl
+
+  pub frame-decode-frames-preserved : needs.frame-decode-frames-preserved-goal
+  frame-decode-frames-preserved known =
+      let inv = known.frames.invariant in
+      let out = known.frames.out in
+      let m = known.in_ok-magic.field-0 in
+      let n4 = gave known.number-magic.ensures.twin known.in_ok-magic.is in
+      let i1 = known.borrow-number.new.now in
+      let one : frame_or_skip out m i1
+          ≡ some (known.if-magic-eq4247762216.out, known.if-magic-eq4247762216.input.now) =
+        elim known.if-magic-eq4247762216.branch [
+          | inl way ↦
+              let c : (m == frame-MAGIC_NUMBER) ≡ true = grind way.if-magic-eq4247762216.is in
+              let fr = gave way.frame.ensures.value way.in_ok-frame.is in
+              let more = way.joined-out.ensures.value in
+              rw (c, fr, way.out-is, way.input-is, more) refl
+          | inr way ↦
+              let c : (m == frame-MAGIC_NUMBER) ≡ false = grind way.if-magic-eq4247762216.is in
+              let rq = held way.require.ensures.value way.in_ok-require.is in
+              let sz = gave way.number-size.ensures.twin way.in_ok-size.is in
+              let tk = gave way.take.ensures.value (ap seen way.in_ok-take.is) in
+              rw (c, rq, sz, tk, way.out-is, way.input-is) refl
+        ] in
+      let fg = frames-gave out _ _ _ _ m n4 one in
+      let e : (length known.if-magic-eq4247762216.input.now == 0) ≡ false =
+        sym known.is_empty.ensures.value ∙ known.if-is_empty.is in
+      (loop-turns _ inv (takes-frames out) (rw e at fg)).0
+
+  pub frame-decode-frames-smaller : needs.frame-decode-frames-smaller-goal
+  frame-decode-frames-smaller known =
+      let inv = known.frames.invariant in
+      let out = known.frames.out in
+      let m = known.in_ok-magic.field-0 in
+      let n4 = gave known.number-magic.ensures.twin known.in_ok-magic.is in
+      let i1 = known.borrow-number.new.now in
+      let one : frame_or_skip out m i1
+          ≡ some (known.if-magic-eq4247762216.out, known.if-magic-eq4247762216.input.now) =
+        elim known.if-magic-eq4247762216.branch [
+          | inl way ↦
+              let c : (m == frame-MAGIC_NUMBER) ≡ true = grind way.if-magic-eq4247762216.is in
+              let fr = gave way.frame.ensures.value way.in_ok-frame.is in
+              let more = way.joined-out.ensures.value in
+              rw (c, fr, way.out-is, way.input-is, more) refl
+          | inr way ↦
+              let c : (m == frame-MAGIC_NUMBER) ≡ false = grind way.if-magic-eq4247762216.is in
+              let rq = held way.require.ensures.value way.in_ok-require.is in
+              let sz = gave way.number-size.ensures.twin way.in_ok-size.is in
+              let tk = gave way.take.ensures.value (ap seen way.in_ok-take.is) in
+              rw (c, rq, sz, tk, way.out-is, way.input-is) refl
+        ] in
+      let fg = frames-gave out _ _ _ _ m n4 one in
+      let e : (length known.if-magic-eq4247762216.input.now == 0) ≡ false =
+        sym known.is_empty.ensures.value ∙ known.if-is_empty.is in
+      (loop-turns _ inv (takes-frames out) (rw e at fg)).1

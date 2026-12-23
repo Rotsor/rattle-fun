@@ -1,0 +1,28 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Xxhash {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+use Rattle.format.crate.given {𝓁} as given
+from Rattle.format.specs.Xxhash use eights, merges, ones, stripe, stripes
+from native.List use drop, length
+from std.Path use ◌≡◌
+
+abbrev pub xxhash-xxh64 : given.xxhash-xxh64-given
+xxhash-xxh64 = record {
+  stripes = λ now.
+      stripes (length now.rest.now / 32) now.accs now.rest.now
+      ≡ stripes (length now.rest-initial.now / 32) now.accs-initial now.rest-initial.now;
+  stripes-measure = λ now. length now.rest;
+  lanes = λ now.
+      (32 ≤ length now.rest-initial.now)
+      × (now.accs ≡ stripe now.i now.accs-initial now.rest-initial.now)
+      × (now.rest.now ≡ drop (8 * now.i) now.rest-initial.now);
+  merges = λ now. now.acc ≡ merges now.i now.acc-initial now.accs;
+  eights = λ now.
+      eights (length now.rest.now / 8) now.acc now.rest.now
+      ≡ eights (length now.rest-initial.now / 8) now.acc-initial now.rest-initial.now;
+  eights-measure = λ now. length now.rest;
+  ones = λ now.
+      ones (length now.rest.now) now.acc now.rest.now
+      ≡ ones (length now.rest-initial.now) now.acc-initial now.rest-initial.now;
+  ones-measure = λ now. length now.rest;
+}

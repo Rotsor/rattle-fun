@@ -1,0 +1,100 @@
+-- Bytes compared a word at a time (`fast.rt`): equal words, or a word's low bytes up to the first
+-- bit that differs, are bytes that repeat. After the zlib example's `bytes` crate.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌, ◌∣◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.encoder.specs use Repeats
+from native.Bits use bit_xor-eq-zero_iff, bit_xor-mod-two-pow, eq_of_test_bit-eq, test_bit-div-two-pow, test_bit-mod-two-pow, two-pow-pos
+from native.Bool use ltb
+from native.Nat use div-lt_iff_lt-mul, mod-mod_of_dvd, dvd-mul_right, pow-add, zero-mod
+from native.List use drop, get_or, get_or-drop, get_or-take, take
+from std.List use List, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Equal below bit 8 (k + 1): equal below bit 8, and so are the numbers over 256 below bit 8 k.
+low-first : (k v w : ℕ) → v % 2 ^ (8 * suc k) ≡ w % 2 ^ (8 * suc k) → v % 256 ≡ w % 256
+low-first k v w h =
+    let e : 8 * suc k ≡ 8 + 8 * k = omega in
+    let split : 2 ^ (8 * suc k) ≡ 256 * 2 ^ (8 * k) = ap (λ x. 2 ^ x) e ∙ pow-add 2 8 (8 * k) in
+    let d : 256 ∣ 2 ^ (8 * suc k) = rw split (dvd-mul_right 256 (2 ^ (8 * k))) in
+    sym (mod-mod_of_dvd 256 v d) ∙ ap (λ x. x % 256) h ∙ mod-mod_of_dvd 256 w d
+
+low-rest : (k v w : ℕ) → v % 2 ^ (8 * suc k) ≡ w % 2 ^ (8 * suc k) → v / 256 % 2 ^ (8 * k) ≡ w / 256 % 2 ^ (8 * k)
+low-rest k v w h =
+    let f : (x : ℕ) → x % 2 ^ (8 * suc k) / 2 ^ 8 ≡ x / 2 ^ 8 % 2 ^ (8 * k) = λ x. eq_of_test_bit-eq _ _ (λ i.
+        let same : ltb (8 + i) (8 * suc k) ≡ ltb i (8 * k) = grind in
+        rw (test_bit-div-two-pow, test_bit-mod-two-pow, test_bit-mod-two-pow, test_bit-div-two-pow, same) refl) in
+    let t : 2 ^ 8 ≡ 256 = refl in
+    rw t at (sym (f v) ∙ ap (λ x. x / 2 ^ 8) h ∙ f w)
+
+-- Numbers equal below bit 8 k have the same k low bytes.
+low-equal : (k v w : ℕ) → v % 2 ^ (8 * k) ≡ w % 2 ^ (8 * k) → little_endian k v ≡ little_endian k w
+low-equal zero v w h = refl
+low-equal (suc k) v w h =
+    let first = low-first k v w h in
+    let rest = low-equal k (v / 256) (w / 256) (low-rest k v w h) in
+    rw (first, rest) refl
+
+take-little_endian : (j n v : ℕ) → j ≤ n → take j (little_endian n v) ≡ little_endian j v
+take-little_endian zero n v h = refl
+take-little_endian (suc j) zero v h = absurd omega
+take-little_endian (suc j) (suc n) v h = ap (λ l. v % 256 ∷ l) (take-little_endian j n (v / 256) omega)
+
+-- Two words whose xor has z zeros at the bottom have their first z / 8 bytes in common.
+pub equal-low-bytes : (a b z : ℕ) → z ≤ 64 → bit_xor a b % 2 ^ z ≡ 0
+    → take (z / 8) (little_endian 8 a) ≡ take (z / 8) (little_endian 8 b)
+equal-low-bytes a b z few zeros =
+    let s = 8 * (z / 8) in
+    let e : z ≡ s + (z - s) = omega in
+    let split : 2 ^ z ≡ 2 ^ s * 2 ^ (z - s) = ap (λ x. 2 ^ x) e ∙ pow-add 2 s (z - s) in
+    let d : 2 ^ s ∣ 2 ^ z = rw split (dvd-mul_right (2 ^ s) (2 ^ (z - s))) in
+    let low : bit_xor a b % 2 ^ s ≡ 0 = sym (mod-mod_of_dvd (2 ^ s) (bit_xor a b) d) ∙ ap (λ x. x % 2 ^ s) zeros ∙ zero-mod (2 ^ s) in
+    let none : bit_xor (a % 2 ^ s) (b % 2 ^ s) ≡ 0 = sym (bit_xor-mod-two-pow s a b) ∙ low in
+    let same : a % 2 ^ s ≡ b % 2 ^ s = (bit_xor-eq-zero_iff _ _).0 none in
+    take-little_endian (z / 8) 8 a omega ∙ low-equal (z / 8) a b same ∙ sym (take-little_endian (z / 8) 8 b omega)
+
+-- Bytes that are the same in two places repeat.
+pub take-repeats : (s : List ℕ) (c p n : ℕ) → c ≤ p → take n (drop c s) ≡ take n (drop p s) → Repeats s p (p - c) n
+take-repeats s c p n le same k small =
+    let back : p - (p - c) + k ≡ c + k = omega in
+    let at : get_or (take n (drop c s)) k 0 ≡ get_or (take n (drop p s)) k 0 = ap (λ l. get_or l k 0) same in
+    let one : get_or s (c + k) 0 ≡ get_or s (p + k) 0 =
+        sym (get_or-drop c s k 0) ∙ sym (get_or-take n (drop c s) k 0 small) ∙ at ∙ get_or-take n (drop p s) k 0 small
+        ∙ get_or-drop p s k 0 in
+    rw back (sym one)
+
+-- A match, and then more
+pub repeats-join : (s : List ℕ) (p d m r : ℕ) → d ≤ p → Repeats s p d m → Repeats s (p + m) d r → Repeats s p d (m + r)
+repeats-join s p d m r le first second k small =
+    let cases : (k < m) ⊎ (m ≤ k) = omega in
+    elim cases [
+      | inl lt ↦ first k lt
+      | inr ge ↦
+          let a : p + m + (k - m) ≡ p + k = omega in
+          let b : p + m - d + (k - m) ≡ p - d + k = omega in
+          rw (a, b) at (second (k - m) omega)
+    ]
+
+-- A byte before a match
+pub repeats-back : (s : List ℕ) (p d m : ℕ) → d < p → Repeats s p d m → get_or s (p - 1) 0 ≡ get_or s (p - 1 - d) 0
+    → Repeats s (p - 1) d (suc m)
+repeats-back s p d m lt old new k small =
+    let cases : (k ≡ 0) ⊎ (1 ≤ k) = omega in
+    elim cases [
+      | inl z ↦
+          let a : p - 1 + k ≡ p - 1 = omega in
+          let b : p - 1 - d + k ≡ p - 1 - d = omega in
+          rw (a, b) new
+      | inr ge ↦
+          let a : p + (k - 1) ≡ p - 1 + k = omega in
+          let b : p - d + (k - 1) ≡ p - 1 - d + k = omega in
+          rw (a, b) at (old (k - 1) omega)
+    ]
+
+-- The high h bits of a word
+pub high-bits : (x h : ℕ) → x < 2 ^ 64 → h ≤ 64 → x / 2 ^ (64 - h) < 2 ^ h
+high-bits x h small le =
+    let e : 64 ≡ h + (64 - h) = omega in
+    let split : 2 ^ 64 ≡ 2 ^ h * 2 ^ (64 - h) = ap (λ k. 2 ^ k) e ∙ pow-add 2 h (64 - h) in
+    (div-lt_iff_lt-mul (two-pow-pos (64 - h))).1 (rw split at small)

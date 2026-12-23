@@ -1,0 +1,140 @@
+-- A distribution has at most max_symbol + 1 values, and a table only its values' symbols.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from Rattle.format.specs.Parsing use then_gave
+from Rattle.format.specs.Bits use bits, number, on_bits
+from Rattle.format.specs.Fse use after_value, description, distribution, next_value, value, zeros
+from Rattle.format.specs.Parser use
+    Parser, Turn, again, and_then, at_most, done, loop, pure, require, if◌then◌else◌, ◌==◌, ◌>>=◌, ◌≤?◌
+from native.Bits use two-pow-le-two-pow
+from native.List use drop, length, length-append
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- what every `done` of a loop has, its answer has
+
+mod _ {S : Type 0} (step : S → Parser (Turn S)) (Inv P : S → Type 0)
+    (keeps : (s t : S) (input rest : List ℕ) → Inv s → step s input ≡ some (again t, rest) → Inv t)
+    (ends : (s t : S) (input rest : List ℕ) → Inv s → step s input ≡ some (done t, rest) → P t) where
+  unfolding at_most and_then
+
+  by-turn : (turns : ℕ) (s : S) (input rest : List ℕ) (r : S)
+      → ((t : S) (mid : List ℕ) → Inv t → at_most step turns (again t) mid ≡ some (r, rest) → P r)
+      → Inv s
+      → (u : Turn S) (mid : List ℕ) → step s input ≡ some (u, mid)
+      → at_most step turns u mid ≡ some (r, rest) → P r
+  by-turn turns s input rest r ih inv (again t) mid e is = ih t mid (keeps s t input mid inv e) is
+  by-turn turns s input rest r ih inv (done t) mid e is =
+      let same : t ≡ r = cc in subst P same (ends s t input mid inv e)
+
+  by-step : (turns : ℕ) (s : S) (input rest : List ℕ) (r : S)
+      → ((t : S) (mid : List ℕ) → Inv t → at_most step turns (again t) mid ≡ some (r, rest) → P r)
+      → Inv s
+      → (d : Option (Turn S × List ℕ)) → step s input ≡ d
+      → and_then d (at_most step turns) ≡ some (r, rest) → P r
+  by-step turns s input rest r ih inv none e is = absurd cc
+  by-step turns s input rest r ih inv (some p) e is = by-turn turns s input rest r ih inv p.0 p.1 e is
+
+  pub at_most-holds : (turns : ℕ) (s : S) (input rest : List ℕ) (r : S)
+      → Inv s → at_most step turns (again s) input ≡ some (r, rest) → P r
+  at_most-holds zero s input rest r inv is = absurd cc
+  at_most-holds (suc turns) s input rest r inv is =
+      by-step turns s input rest r (λ t mid. at_most-holds turns t mid rest r) inv (step s input) refl is
+
+-- ---- a distribution's values
+
+required : {c : Bool} {input rest : List ℕ} {x : Unit {0}} → require c input ≡ some (x, rest) → c ≡ true
+unfolding if◌then◌else◌
+required {c = true} is = refl
+required {c = false} is = absurd cc
+
+turn-again : {S : Type 0} (c : Bool) (a t : S) → (if c then done a else again a) ≡ again t → (c ≡ false) × (a ≡ t)
+unfolding if◌then◌else◌
+turn-again true a t is = absurd cc
+turn-again false a t is = (refl, cc)
+
+turn-done : {S : Type 0} (c : Bool) (a t : S) → (if c then done a else again a) ≡ done t → (c ≡ true) × (a ≡ t)
+unfolding if◌then◌else◌
+turn-done true a t is = (refl, cc)
+turn-done false a t is = absurd cc
+
+-- the values after a symbol's value, when no points are left
+after-shape : (values : List ℕ) (remaining v : ℕ) (input rest : List ℕ) (after : List ℕ × ℕ)
+    → 0 < remaining → after_value values remaining v input ≡ some (after, rest) → after.1 ≡ 0
+    → after.0 ≡ values
+unfolding after_value if◌then◌else◌
+after-shape values remaining v input rest after pos is none_left =
+    let cases : (v ≡ 0) ⊎ ((v ≡ 1) ⊎ (2 ≤ v)) = omega in
+    elim cases [
+      | inl it ↦
+          let c0 : (v == 0) ≡ true = grind it in
+          let same : (values, remaining - 1) ≡ after = cc (rw c0 at is) in
+          ap (λ a. a.0) (sym same)
+      | inr (inl it) ↦
+          let c0 : (v == 0) ≡ false = grind it in
+          let c1 : (v == 1) ≡ true = grind it in
+          let split = then_gave (zeros values input) (λ vs. pure (vs, remaining)) (after, rest)
+            (rw (c0, c1) at is) in
+          let same : (split.0, remaining) ≡ after = cc split.3 in
+          absurd (omega (ap (λ a. a.1) same, none_left, pos))
+      | inr (inr it) ↦
+          let c0 : (v == 0) ≡ false = grind it in
+          let c1 : (v == 1) ≡ false = grind it in
+          let same : (values, remaining - (v - 1)) ≡ after = cc (rw (c0, c1) at is) in
+          ap (λ a. a.0) (sym same)
+    ]
+
+-- a turn of next_value: its parts
+turned : (ms : ℕ) (now : List ℕ × ℕ) (input rest : List ℕ) (u : Turn (List ℕ × ℕ))
+    → next_value ms now input ≡ some (u, rest)
+    → (after : List ℕ × ℕ) × (v : ℕ) × (mid : List ℕ) × (r2 : List ℕ)
+      × (length now.0 ≤ ms) × (after_value (now.0 ++ [ v ]) now.1 v mid ≡ some (after, r2))
+      × ((if after.1 == 0 then done after else again after) ≡ u)
+unfolding next_value
+turned ms now input rest u is =
+    let s1 = then_gave (require (length now.0 ≤? ms) input) _ (u, rest) is in
+    let s2 = then_gave (value now.1 s1.1) _ (u, rest) s1.3 in
+    let s3 = then_gave (after_value (now.0 ++ [ s2.0 ]) now.1 s2.0 s2.1) _ (u, rest) s2.3 in
+    let fits : length now.0 ≤ ms = grind (required s1.2) in
+    (s3.0, s2.0, s2.1, s3.1, fits, s3.2, cc s3.3)
+
+keeps : (ms : ℕ) (s t : List ℕ × ℕ) (input rest : List ℕ)
+    → 0 < s.1 → next_value ms s input ≡ some (again t, rest) → 0 < t.1
+keeps ms s t input rest pos is =
+    let it = turned ms s input rest (again t) is in
+    let k = turn-again (it.0.1 == 0) it.0 t it.6 in
+    let nz : 0 < it.0.1 = grind k.0 in
+    subst (λ a. 0 < a.1) k.1 nz
+
+ends : (ms : ℕ) (s t : List ℕ × ℕ) (input rest : List ℕ)
+    → 0 < s.1 → next_value ms s input ≡ some (done t, rest) → length t.0 ≤ ms + 1
+ends ms s t input rest pos is =
+    let it = turned ms s input rest (done t) is in
+    let k = turn-done (it.0.1 == 0) it.0 t it.6 in
+    let zero_left : it.0.1 ≡ 0 = grind k.0 in
+    let shape = after-shape (s.0 ++ [ it.1 ]) s.1 it.1 it.2 it.3 it.0 pos it.5 zero_left in
+    let len : length it.0.0 ≤ ms + 1 = rw (shape, length-append) (omega it.4) in
+    subst (λ a. length a.0 ≤ ms + 1) k.1 len
+
+pub distribution-length : (ml ms : ℕ) (input rest : List ℕ) (found : List ℕ × ℕ)
+    → distribution ml ms input ≡ some (found, rest) → length found.0 ≤ ms + 1
+unfolding distribution
+distribution-length ml ms input rest found is =
+    let s1 = then_gave (number 4 input) _ (found, rest) is in
+    let s2 = then_gave (require (s1.0 + 5 ≤? ml) s1.1) _ (found, rest) s1.3 in
+    let s3 = then_gave (loop (next_value ms) ([], 2 ^ (s1.0 + 5)) s2.1) _ (found, rest) s2.3 in
+    let same : (s3.0.0, s1.0 + 5) ≡ found = cc s3.3 in
+    let start : 0 < 2 ^ (s1.0 + 5) = omega (two-pow-le-two-pow 0 (s1.0 + 5) omega) in
+    let held = at_most-holds (next_value ms) (λ s. 0 < s.1) (λ s. length s.0 ≤ ms + 1)
+      (keeps ms) (ends ms) (suc (length s2.1)) ([], 2 ^ (s1.0 + 5)) s2.1 s3.1 s3.0 start s3.2 in
+    subst (λ f. length f.0 ≤ ms + 1) same held
+
+pub description-length : (ml ms : ℕ) (input rest : List ℕ) (found : List ℕ × ℕ)
+    → description ml ms input ≡ some (found, rest) → length found.0 ≤ ms + 1
+description-length ml ms input rest found is =
+    let split = then_gave (distribution ml ms (bits input)) _ (found, rest) is in
+    let same : split.0 ≡ found = cc split.3 in
+    subst (λ f. length f.0 ≤ ms + 1) same (distribution-length ml ms (bits input) split.1 split.0 split.2)

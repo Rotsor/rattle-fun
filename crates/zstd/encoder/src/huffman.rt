@@ -1,0 +1,290 @@
+//! Compressed_Literals_Block (3.1.1.3.1, 4.2): a Huffman tree of the block's own for the literals,
+//! and each symbol's code. Nothing is proved of them: `literals.rt` reads the tree with the
+//! reference decoder, checks each code against the decoder's table, and writes the streams.
+
+use crate::custom::{describe, table, Writer};
+use crate::states::{encoding, state};
+
+/// "This specification limits the maximum code length to 11 bits."
+const MAX_BITS: usize = 11;
+
+/// A tree for the literals: its Huffman_Tree_Description, and each symbol's code as the decoder
+/// assigns it (`canonical`). `literals.rt` checks the codes against the decoder's reading of the
+/// description.
+pub fn plan(lits: &[u8]) -> Option<(Vec<u8>, Vec<usize>)> {
+    let n = lits.len();
+    if n < 2 || n > 131072 {
+        return None;
+    }
+    let mut counts: Vec<usize> = vec![0; 256];
+    'counts: for i in 0..n {
+        let b = lits[i] as usize;
+        if b < counts.len() {
+            counts[b] = counts[b].wrapping_add(1);
+        }
+    }
+    let lens = lengths(&counts)?;
+    // Max_Number_of_Bits, and the last symbol, whose weight the decoder deduces
+    let mut max_bits = 0;
+    let mut last = 0;
+    'last: for s in 0..lens.len() {
+        let l = lens[s];
+        if l > 0 {
+            last = s;
+            if l > max_bits {
+                max_bits = l;
+            }
+        }
+    }
+    if last == 0 || max_bits == 0 || max_bits > MAX_BITS {
+        return None;
+    }
+    // Weight: Max_Number_of_Bits + 1 - Number_of_Bits, or 0 for a symbol that doesn't occur
+    let mut weights = Vec::new();
+    'weights: for s in 0..last.wrapping_add(1) {
+        let l = at(&lens, s);
+        weights.push(if l > 0 { max_bits.wrapping_add(1).wrapping_sub(l) } else { 0 });
+    }
+    let body = tree(&weights, last)?;
+    let codes = canonical(&weights, max_bits);
+    Some((body, codes))
+}
+
+/// The item at `i`, or 0 past the end
+fn at(items: &[usize], i: usize) -> usize {
+    if i < items.len() { items[i] } else { 0 }
+}
+
+fn set(items: &mut Vec<usize>, i: usize, value: usize) {
+    if i < items.len() {
+        items[i] = value;
+    }
+}
+
+/// Each symbol's code length, at most 11, or 0 if it doesn't occur: Huffman's, with those over 11
+/// shortened and others lengthened to make up for them, so that the code stays complete
+fn lengths(counts: &[usize]) -> Option<Vec<usize>> {
+    // the symbols that occur, from the least frequent up
+    let mut order = Vec::new();
+    'present: for s in 0..counts.len() {
+        if counts[s] > 0 {
+            order.push(s);
+        }
+    }
+    let m = order.len();
+    if m < 2 || m > 256 {
+        return None;
+    }
+    sort(&mut order, counts);
+    // Huffman's tree: nodes 0 to m - 1 are the leaves, in that order, and each node from m on joins
+    // the two lightest that are left, so those come in order of weight too
+    let nodes = 2 * m - 1;
+    let mut weight = vec![0; nodes];
+    let mut parent = vec![0; nodes];
+    'leaves: for i in 0..m {
+        set(&mut weight, i, at(counts, at(&order, i)));
+    }
+    let mut leaf = 0;
+    let mut joined = m;
+    'joins: for k in m..nodes {
+        let a = lightest(&weight, &mut leaf, &mut joined, m, k);
+        let b = lightest(&weight, &mut leaf, &mut joined, m, k);
+        let sum = at(&weight, a).wrapping_add(at(&weight, b));
+        set(&mut weight, k, sum);
+        set(&mut parent, a, k);
+        set(&mut parent, b, k);
+    }
+    // each node's depth, from the root down: a parent comes after its children
+    let mut depth = vec![0; nodes];
+    'depths: for j in 1..nodes {
+        let x = nodes - 1 - j;
+        let d = at(&depth, at(&parent, x)).wrapping_add(1);
+        set(&mut depth, x, d);
+    }
+    // how many leaves have each length, those over 11 counted at 11
+    let mut per = vec![0; MAX_BITS + 1];
+    'per: for i in 0..m {
+        let d = at(&depth, i).min(MAX_BITS);
+        let c = at(&per, d);
+        set(&mut per, d, c.wrapping_add(1));
+    }
+    // the code's sum of 2^(11 - length), which is over 2^11 by as much as the shortening added
+    let mut total: usize = 0;
+    'total: for l in 1..MAX_BITS + 1 {
+        total = total.wrapping_add(at(&per, l) << (MAX_BITS - l));
+    }
+    if total < 1 << MAX_BITS || total - (1 << MAX_BITS) > 1 << 20 {
+        return None;
+    }
+    // Each turn takes 1 from the sum: a leaf of length 11 goes, and the longest shorter leaf gets
+    // 2 children in its place (as in miniz's tdefl_huffman_enforce_max_code_size).
+    'excess: for _ in 0..total - (1 << MAX_BITS) {
+        let longest = at(&per, MAX_BITS);
+        set(&mut per, MAX_BITS, longest.wrapping_sub(1));
+        let mut split = false;
+        'split: for j in 1..MAX_BITS {
+            let l = MAX_BITS - j;
+            let here = at(&per, l);
+            if !split && here > 0 {
+                let below = at(&per, l + 1);
+                set(&mut per, l, here - 1);
+                set(&mut per, l + 1, below.wrapping_add(2));
+                split = true;
+            }
+        }
+    }
+    // the longest codes to the least frequent symbols
+    let mut out = vec![0; 256];
+    let mut i = 0;
+    'lengths: for j in 0..MAX_BITS {
+        let l = MAX_BITS - j;
+        'of_length: for _ in 0..at(&per, l) {
+            set(&mut out, at(&order, i), l);
+            i = i.wrapping_add(1);
+        }
+    }
+    if i != m {
+        return None;
+    }
+    Some(out)
+}
+
+/// Sorts the symbols by count, from the least, and those of the same count by symbol, as a stable
+/// sort of the symbols in order would
+fn sort(order: &mut Vec<usize>, counts: &[usize]) {
+    let mut keys = Vec::new();
+    'keys: for i in 0..order.len() {
+        let s = order[i];
+        keys.push(at(counts, s).wrapping_mul(256).wrapping_add(s % 256));
+    }
+    keys.sort_unstable();
+    'symbols: for i in 0..order.len() {
+        if i < keys.len() && i < order.len() {
+            order[i] = keys[i] % 256;
+        }
+    }
+}
+
+/// The lighter of the next leaf and the next joined node, which it takes: the leaf if it is no
+/// heavier
+fn lightest(weight: &[usize], leaf: &mut usize, joined: &mut usize, m: usize, made: usize) -> usize {
+    if *leaf < m && (*joined >= made || at(weight, *leaf) <= at(weight, *joined)) {
+        let x = *leaf;
+        *leaf = x.wrapping_add(1);
+        x
+    } else {
+        let x = *joined;
+        *joined = x.wrapping_add(1);
+        x
+    }
+}
+
+/// Each symbol's code and its width, as the decoder assigns them (4.2.1.3), the width from bit 32:
+/// from the lowest weight up, and within a weight from the lowest symbol up, a symbol of weight w
+/// begins the next 2^(w - 1) numbers of Max_Number_of_Bits bits, and its code is the first one's
+/// highest Max_Number_of_Bits + 1 - w bits.
+fn canonical(weights: &[usize], max_bits: usize) -> Vec<usize> {
+    let mut codes = vec![0; 256];
+    // the first number that no symbol begins yet
+    let mut next: usize = 0;
+    'weights: for w in 1..max_bits.wrapping_add(1) {
+        let shift = (w - 1) % 64;
+        'symbols: for s in 0..weights.len() {
+            if weights[s] == w {
+                let width = max_bits.wrapping_add(1).wrapping_sub(w);
+                set(&mut codes, s, (next >> shift) % (1 << 32) | (width % 64) << 32);
+                next = next.wrapping_add(1 << shift);
+            }
+        }
+    }
+    codes
+}
+
+/// The Huffman_Tree_Description (4.2.1) of the weights of the symbols before the last: compressed
+/// with FSE, or 4 bits each if there are at most 128 of them, whichever is shorter
+fn tree(weights: &[usize], last: usize) -> Option<Vec<u8>> {
+    let compressed = fse_weights(weights, last);
+    if last > 128 {
+        return compressed;
+    }
+    // 4.2.1.1: headerByte - 127 weights, the first in the high half of a byte
+    let mut direct = Vec::new();
+    direct.push((127usize.wrapping_add(last) % 256) as u8);
+    'pairs: for i in 0..last.wrapping_add(1) / 2 {
+        let high = at(weights, i.wrapping_mul(2));
+        let low = if i.wrapping_mul(2).wrapping_add(1) < last { at(weights, i.wrapping_mul(2).wrapping_add(1)) } else { 0 };
+        direct.push((high.wrapping_mul(16).wrapping_add(low) % 256) as u8);
+    }
+    match compressed {
+        Some(coded) => {
+            if coded.len() < direct.len() { Some(coded) } else { Some(direct) }
+        }
+        None => Some(direct),
+    }
+}
+
+/// 4.2.1.2: the weights with FSE, a table description and then a bitstream of two states that take
+/// turns. The decoder stops when a state needs more bits than are left, and then the other state
+/// gives the last weight, so the state of the weight before the last needs at least 1 bit.
+fn fse_weights(weights: &[usize], last: usize) -> Option<Vec<u8>> {
+    if last < 2 || last > 255 || weights.len() < last {
+        return None;
+    }
+    let mut counts = vec![0; MAX_BITS + 1];
+    'counts: for i in 0..last {
+        let w = weights[i];
+        if w > MAX_BITS {
+            return None;
+        }
+        let c = at(&counts, w);
+        set(&mut counts, w, c.wrapping_add(1));
+    }
+    let mut out = describe(&counts, last, 6);
+    let t = table(&out, 6, 255)?;
+    let found = encoding(&t, MAX_BITS + 1);
+    let log = t.log();
+    if log > 6 {
+        return None;
+    }
+    let size: usize = 1 << log;
+    // the states of the last two weights
+    let mut s_last = size;
+    let mut s_before = size;
+    'ends: for s in 0..size {
+        let symbol = t.symbol(s);
+        if symbol == weights[last - 1] && s_last == size {
+            s_last = s;
+        }
+        if symbol == weights[last - 2] && t.bits(s) > 0 && s_before == size {
+            s_before = s;
+        }
+    }
+    if s_last == size || s_before == size {
+        return None;
+    }
+    // each weight's state, from the third last back: the one from which the state two after it is
+    // reached
+    let mut states = vec![0; last];
+    set(&mut states, last - 1, s_last);
+    set(&mut states, last - 2, s_before);
+    let mut w = Writer::after(out, last);
+    'states: for j in 3..last.wrapping_add(1) {
+        let k = last - j;
+        let next = at(&states, k.wrapping_add(2));
+        let s = state(&t, &found, at(weights, k), next)?;
+        set(&mut states, k, s);
+        w.put(next.wrapping_sub(t.baseline(s)), t.bits(s));
+        w.flush();
+    }
+    // the first two states, which the decoder reads first
+    w.put(at(&states, 1), log);
+    w.put(at(&states, 0), log);
+    let out = w.close();
+    if out.len() >= 128 {
+        return None;
+    }
+    let mut described = Vec::new();
+    described.push((out.len() % 256) as u8);
+    described.extend_from_slice(&out);
+    Some(described)
+}

@@ -1,0 +1,199 @@
+-- What the compressor's functions promise, in terms of the reference decoder's twins.
+
+pub mod Bitstream
+pub from Bitstream use *
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.format.specs.Block use State, first_state
+from Rattle.format.specs.Frame use Blocks as Decoded, block
+from Rattle.format.specs.Fse use Table, entry, first, table
+from Rattle.format.specs.Huffman use Code, symbol
+from Rattle.format.specs.Parser use Turn, again, done, loop, times, if◌then◌else◌, ◌<?◌, ◌>>=◌
+from Rattle.format.specs.Sequences use Sequence, Tables, decoding, execute, runs, values
+from Rattle.format.specs.Tables use
+    literals_length_baselines, literals_length_bits, literals_length_default, literals_length_default_log,
+    match_length_baselines, match_length_bits, match_length_default, match_length_default_log, offset_default,
+    offset_default_log
+from native.List use drop, get_or, length, take
+from std.Bool use Bool, false, true
+from std.List use List, [], reverse, ◌++◌, ◌∷◌
+from std.Option use Option, some
+from std.Path use ◌≡◌
+
+-- the `count` lowest bytes of n, the lowest first
+unfoldable pub little_endian : ℕ → ℕ → List ℕ
+little_endian zero _ = []
+little_endian (suc count) n = n % 256 ∷ little_endian count (n / 256)
+
+-- Block_Maximum_Size, for the window of 2^23 bytes
+abbrev pub room : ℕ
+room = 131072
+
+abbrev pub turn : Bool → Decoded → Turn Decoded
+turn true b = done b
+turn false b = again b
+
+-- The three recent offsets, the most recent first, as the decoder keeps them (3.1.1.5)
+abbrev pub Rep : Type 0
+Rep = ℕ × ℕ × ℕ
+
+abbrev pub recent : Rep → List ℕ
+recent r = r.0 ∷ r.1 ∷ r.2 ∷ []
+
+-- The bytes are a block that takes the frame's output from the source's first `start` bytes to
+-- its first `end`, and the recent offsets from `before` to `after`, whatever the Huffman tree and
+-- FSE tables of the blocks before it. Last_Block is `last`.
+abbrev pub Step : (source : List ℕ) (start end : ℕ) (last : Bool) (before after : Rep) (bytes : List ℕ) → Type 0
+Step source start end last before after bytes =
+    (code : Option Code) (tables : Tables) → (code' : Option Code) × (tables' : Tables) × ((rest : List ℕ) →
+        block room ((code, tables, recent before), take start source) (bytes ++ rest)
+          ≡ some (turn last ((code', tables', recent after), take end source), rest))
+
+-- The bytes are blocks of a frame, which give the source.
+abbrev pub Blocks : (source bytes : List ℕ) → Type 0
+Blocks source bytes =
+    (rest : List ℕ) → (t : State) × (loop (block room) (first_state, []) (bytes ++ rest) ≡ some ((t, source), rest))
+
+-- No stream that `compress` writes for n bytes is longer: a header of at most 14 bytes, a block
+-- header of 3 bytes for each 128 KiB, the bytes, and the checksum.
+abbrev pub stored_size : ℕ → ℕ
+stored_size n = 18 + 3 * (n / 131072 + 1) + n
+
+-- ---- compressed blocks
+
+-- The tables of Predefined_Mode, for literals lengths, offsets and match lengths
+abbrev pub ll_table : Table
+ll_table = table (values literals_length_default) literals_length_default_log
+
+abbrev pub of_table : Table
+of_table = table (values offset_default) offset_default_log
+
+abbrev pub ml_table : Table
+ml_table = table (values match_length_default) match_length_default_log
+
+abbrev pub predefined : Tables
+predefined = (some ll_table, some of_table, some ml_table)
+
+-- The state s, of the symbol, leads to the next state: the next state is s's baseline plus the
+-- value of s's bits.
+abbrev pub Leads : Table → (s symbol next : ℕ) → Type 0
+Leads t s symbol next =
+    (s < 2 ^ t.0) × ((entry t s).0 ≡ symbol) × ((entry t s).2 ≤ next) × (next < (entry t s).2 + 2 ^ (entry t s).1)
+
+-- A word with a state s of the table, plus 2^log, its bits, and its baseline plus 2^log plus 4096
+-- times its symbol: (s + 2^log) + 2^16 bits + 2^32 (baseline + 2^log + 4096 symbol), so that the
+-- encoder checks the symbol and the range of next states in one subtraction
+abbrev pub Info : Table → ℕ → Type 0
+Info t x =
+    (t.0 ≤ 9) × (2 ^ t.0 ≤ x % 2 ^ 16) × (x % 2 ^ 16 < 2 ^ t.0 + 2 ^ t.0)
+    × ((entry t (x % 2 ^ 16 - 2 ^ t.0)).1 ≡ x / 2 ^ 16 % 2 ^ 8) × (x / 2 ^ 16 % 2 ^ 8 ≤ 9)
+    × ((entry t (x % 2 ^ 16 - 2 ^ t.0)).2 < 512)
+    × (x / 2 ^ 32 ≡ (entry t (x % 2 ^ 16 - 2 ^ t.0)).2 + 2 ^ t.0 + 4096 * (entry t (x % 2 ^ 16 - 2 ^ t.0)).0)
+
+-- 512 such words
+abbrev pub TableInfos : Table → List ℕ → Type 0
+TableInfos t info = (length info ≡ 512) × ((at : ℕ) → at < 512 → Info t (get_or info at 0))
+
+-- Those of the tables of literals lengths, offsets and match lengths, one after the other, and 384
+-- more words
+abbrev pub Infos : (ll of ml : Table) → List ℕ → Type 0
+Infos ll of ml info =
+    (length info ≡ 1920)
+    × ((j : ℕ) → j < 512 → Info ll (get_or info j 0) × Info of (get_or info (512 + j) 0) × Info ml (get_or info (1024 + j) 0))
+
+-- The codes and extra bits of a sequence (x, y, z), in two words r: in the first, the extra bits
+-- of the literals length and then those of the match length, as one value, plus 2^32 times how
+-- many bits they take; in the second, those of the offset, plus 2^32 Offset_Code, 2^40
+-- Literals_Length_Code and 2^48 Match_Length_Code
+abbrev pub Coding : ℕ × ℕ × ℕ → ℕ × ℕ → Type 0
+Coding x r =
+    (lb : ℕ) × (mb : ℕ)
+    × (get_or literals_length_baselines (r.1 / 2 ^ 40 % 2 ^ 8) 0 + lb ≡ x.0)
+    × (lb < 2 ^ get_or literals_length_bits (r.1 / 2 ^ 40 % 2 ^ 8) 0)
+    × (get_or literals_length_bits (r.1 / 2 ^ 40 % 2 ^ 8) 0 ≤ 16) × (r.1 / 2 ^ 40 % 2 ^ 8 < 36)
+    × (get_or match_length_baselines (r.1 / 2 ^ 48) 0 + mb ≡ x.2)
+    × (mb < 2 ^ get_or match_length_bits (r.1 / 2 ^ 48) 0)
+    × (get_or match_length_bits (r.1 / 2 ^ 48) 0 ≤ 16) × (r.1 / 2 ^ 48 < 53)
+    × (r.0 % 2 ^ 32 ≡ mb * 2 ^ get_or literals_length_bits (r.1 / 2 ^ 40 % 2 ^ 8) 0 + lb)
+    × (r.0 / 2 ^ 32 ≡ get_or literals_length_bits (r.1 / 2 ^ 40 % 2 ^ 8) 0 + get_or match_length_bits (r.1 / 2 ^ 48) 0)
+    × (2 ^ (r.1 / 2 ^ 32 % 2 ^ 8) + r.1 % 2 ^ 32 ≡ x.1) × (r.1 % 2 ^ 32 < 2 ^ (r.1 / 2 ^ 32 % 2 ^ 8))
+    × (r.1 / 2 ^ 32 % 2 ^ 8 ≤ 24)
+
+-- Those of each sequence
+abbrev pub Codings : List (ℕ × ℕ × ℕ) → List (ℕ × ℕ) → Type 0
+Codings seqs recs =
+    (length recs ≡ length seqs)
+    × ((i : ℕ) → i < length seqs → Coding (get_or seqs i (0, 0, 0)) (get_or recs i (0, 0)))
+
+-- The decoder's twin reads the sequences from the bits, from the last written: first the states,
+-- then each sequence.
+abbrev pub Encodes : (ll of ml : Table) (sequences : List Sequence) (bits : List ℕ) → Type 0
+Encodes ll of ml sequences bits =
+    (rest : List ℕ) →
+        (first ll >>= λ l. first of >>= λ o. first ml >>= λ m. decoding ll of ml (length sequences) (l, o, m) [])
+            (reverse bits ++ rest)
+        ≡ some (sequences, rest)
+
+-- The decoder's twin reads the sequences from the i-th, starting from the states, from the bits,
+-- from the last written. (The backward pass's invariant)
+abbrev pub Decodes : (ll of ml : Table) (sequences : List Sequence) (i : ℕ) (states : ℕ × ℕ × ℕ) (bits : List ℕ)
+    → Type 0
+Decodes ll of ml sequences i states bits =
+    (acc : List Sequence) (rest : List ℕ) →
+        decoding ll of ml (length sequences - i) states acc (reverse bits ++ rest) ≡ some (acc ++ drop i sequences, rest)
+
+-- Number_of_Sequences, in 1, 2 or 3 bytes
+abbrev pub count_bytes : ℕ → List ℕ
+count_bytes n =
+    if n <? 128 then (n ∷ [])
+    else if n <? 32512 then ((n / 256 + 128) ∷ (n % 256) ∷ [])
+    else (255 ∷ ((n - 32512) % 256) ∷ ((n - 32512) / 256) ∷ [])
+
+-- The m bytes from p repeat those d before them.
+abbrev pub Repeats : (source : List ℕ) (p d m : ℕ) → Type 0
+Repeats source p d m = (k : ℕ) → k < m → get_or source (p + k) 0 ≡ get_or source (p - d + k) 0
+
+-- What a lazy search has found: a match that starts at found.0, not before `low`, from found.1 back,
+-- of found.2 bytes, that ends by `end`. (found.3 is its cost, for the search.)
+abbrev pub Found : (source : List ℕ) (low end : ℕ) (found : ℕ × ℕ × ℕ × ℕ) → Type 0
+Found source low end found =
+    (low ≤ found.0) × (1 ≤ found.1) × (found.1 ≤ found.0) × (found.1 < 2 ^ 32) × (4 ≤ found.2)
+    × (found.0 + found.2 ≤ end) × (found.3 ≤ 63) × Repeats source found.0 found.1 found.2
+
+-- The sequences, with their literals first in the input, take the frame's output from the source's
+-- first `start` bytes to its first `anchor`, and the recent offsets from `before` to `after`.
+abbrev pub Ran : (source : List ℕ) (start anchor : ℕ) (before after : Rep) (sequences : List Sequence)
+    (literals : List ℕ) → Type 0
+Ran source start anchor before after sequences literals =
+    (rest : List ℕ) →
+        runs room start sequences (literals ++ rest, recent before, take start source)
+          ≡ some (rest, recent after, take anchor source)
+
+-- The literals and sequences take the frame's output from the source's first `start` bytes to its
+-- first `end`, and the recent offsets from `before` to `after`.
+abbrev pub Executes : (source : List ℕ) (start end : ℕ) (before after : Rep) (literals : List ℕ)
+    (sequences : List Sequence) → Type 0
+Executes source start end before after literals sequences =
+    execute literals sequences (recent before) room (take start source) ≡ some (take end source, recent after)
+
+-- ---- Huffman-coded literals
+
+-- 4.2.1.3: v, of k bits, is the symbol's code: the symbol's weight gives k, and each number of
+-- Max_Number_of_Bits bits that begins with v is the symbol's in the table.
+abbrev pub Prefix : Code → (symbol v k : ℕ) → Type 0
+Prefix c symbol v k =
+    (1 ≤ k) × (k ≤ c.0) × (k ≤ 11) × (c.0 + 1 - get_or c.1 symbol 0 ≡ k) × (v < 2 ^ k)
+    × ((r : ℕ) → r < 2 ^ (c.0 - k) → get_or c.2 (v * 2 ^ (c.0 - k) + r) 0 ≡ symbol)
+
+-- The encoder's table of the codes: each byte's code v and its bits k as v + 2^32 k, where k is 0
+-- for a byte without one
+abbrev pub Codebook : Code → List ℕ → Type 0
+Codebook c codes =
+    (length codes ≡ 256)
+    × ((symbol : ℕ) → symbol < 256 → 0 < get_or codes symbol 0 / 2 ^ 32
+        → Prefix c symbol (get_or codes symbol 0 % 2 ^ 32) (get_or codes symbol 0 / 2 ^ 32))
+
+-- 4.2.2: the decoder's twin reads the symbols from the bits, from the last written, and leaves
+-- none.
+abbrev pub Coded : Code → List ℕ → List ℕ → Type 0
+Coded c symbols bits = Bits bits × (times (length symbols) (symbol c) (reverse bits) ≡ some (symbols, []))

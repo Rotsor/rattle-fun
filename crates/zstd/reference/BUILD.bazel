@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# Runs `format::decode` on many streams in one process, for tests against libzstd. It reads and
+# writes through the zlib example's proved `cli` crate.
+rattle_binary(
+    name = "reference",
+    o3 = True,
+    deps = [
+        "//zstd/format",
+        "@rattle//examples/zlib/cli",
+        "@rattle//library/std",
+    ],
+)

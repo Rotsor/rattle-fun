@@ -1,0 +1,16 @@
+-- Names for what the functions of `src/` return. Each one's contract ties it to its twin.
+pub mod Parser
+pub mod Bytes
+pub mod Bits
+pub mod Back
+pub mod Fse
+pub mod Huffman
+pub mod Literals
+pub mod Tables
+pub mod Sequences
+pub mod Block
+pub mod Frame
+pub mod Xxhash
+-- Lemmas about the parsers: what they give and leave, `Takes`, and `Looping`, the invariant of a
+-- `loop`. They are here so that other crates may use them.
+pub mod Parsing

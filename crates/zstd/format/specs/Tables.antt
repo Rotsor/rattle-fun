@@ -1,0 +1,42 @@
+-- The tables of `src/tables.rt`, as the RFC gives them.
+
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use ℤ
+from Rattle.format.types use
+    tables-LITERALS_LENGTH_BASELINES, tables-LITERALS_LENGTH_BITS, tables-LITERALS_LENGTH_DEFAULT,
+    tables-LITERALS_LENGTH_DEFAULT_LOG, tables-MATCH_LENGTH_BASELINES, tables-MATCH_LENGTH_BITS,
+    tables-MATCH_LENGTH_DEFAULT, tables-MATCH_LENGTH_DEFAULT_LOG, tables-OFFSET_DEFAULT,
+    tables-OFFSET_DEFAULT_LOG
+from std.List use List
+
+-- 3.1.1.3.2.1.1, Tables 16 and 17: each code's Baseline and Number_of_Bits
+unfoldable pub literals_length_baselines : List ℕ
+literals_length_baselines = tables-LITERALS_LENGTH_BASELINES
+
+unfoldable pub literals_length_bits : List ℕ
+literals_length_bits = tables-LITERALS_LENGTH_BITS
+
+unfoldable pub match_length_baselines : List ℕ
+match_length_baselines = tables-MATCH_LENGTH_BASELINES
+
+unfoldable pub match_length_bits : List ℕ
+match_length_bits = tables-MATCH_LENGTH_BITS
+
+-- 3.1.1.3.2.2: the default distributions, and their accuracy logs
+unfoldable pub literals_length_default : List ℤ
+literals_length_default = tables-LITERALS_LENGTH_DEFAULT
+
+unfoldable pub match_length_default : List ℤ
+match_length_default = tables-MATCH_LENGTH_DEFAULT
+
+unfoldable pub offset_default : List ℤ
+offset_default = tables-OFFSET_DEFAULT
+
+abbrev pub literals_length_default_log : ℕ
+literals_length_default_log = tables-LITERALS_LENGTH_DEFAULT_LOG
+
+abbrev pub match_length_default_log : ℕ
+match_length_default_log = tables-MATCH_LENGTH_DEFAULT_LOG
+
+abbrev pub offset_default_log : ℕ
+offset_default_log = tables-OFFSET_DEFAULT_LOG

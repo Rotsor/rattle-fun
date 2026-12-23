@@ -1,0 +1,375 @@
+-- The goals of `src/fast.rt`: libzstd's fast searches find matches that repeat bytes.
+from RattleGenerated.Prelude use ThisTarget
+mod Fast {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+use Rattle.encoder.crate.needs {𝓁} as needs
+from Rattle.encoder.crate.proofs.Words use equal-low-bytes, high-bits, repeats-back, repeats-join, take-repeats
+from Rattle.encoder.specs use Executes, Ran, Rep, Repeats, recent, room
+from native.List use drop, get_or, length, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.encoder.crate.proofs.Bytes use read-get_or
+from Rattle.encoder.crate.proofs.Matches use repeats-next
+from native.Bits use bit_xor-eq-zero_iff
+from native.Bool use eqb-eq-true_iff
+from native.List use drop-take, length-set, take-take
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
+from Rattle.encoder.crate.proofs.Matches use ran-executes, ran-match
+from Rattle.format.specs.Sequences use offset, runs
+from std.List use append-nil
+from std.Option use some
+
+-- ---- words
+
+pub fast-hash-returns : needs.fast-hash-returns-goal
+fast-hash-returns known =
+    let (_, _, le) = known.requires in
+    high-bits known.wrapping_mul.result known.args.hlog known.wrapping_mul.range (omega le)
+
+pub fast-same4-returns : needs.fast-same4-returns-goal
+fast-same4-returns known same =
+    let (le, fits) = known.requires in
+    let e : known.read32.result ≡ known.read32-2.result = (eqb-eq-true_iff _ _).0 same in
+    take-repeats known.args.data.now known.args.c known.args.p 4 le
+      (sym known.read32.ensures.value ∙ ap (little_endian 4) e ∙ known.read32-2.ensures.value)
+
+pub fast-same8-returns : needs.fast-same8-returns-goal
+fast-same8-returns known same =
+    let (le, fits) = known.requires in
+    let e : known.read64.result ≡ known.read64-2.result = (eqb-eq-true_iff _ _).0 same in
+    take-repeats known.args.data.now known.args.c known.args.p 8 le
+      (sym known.read64.ensures.value ∙ ap (little_endian 8) e ∙ known.read64-2.ensures.value)
+
+-- ---- count
+
+-- The words at r and q are equal up to their first z / 8 bytes.
+pub low-same : (d : List ℕ) (r q z a b : ℕ) → r ≤ q → z ≤ 64 → little_endian 8 a ≡ take 8 (drop r d)
+    → little_endian 8 b ≡ take 8 (drop q d) → take (z / 8) (little_endian 8 a) ≡ take (z / 8) (little_endian 8 b)
+    → Repeats d q (q - r) (z / 8)
+low-same d r q z a b le few at_r at_q same =
+    let least : min (z / 8) 8 ≡ z / 8 = omega in
+    let one : (x : ℕ) → take (z / 8) (take 8 (drop x d)) ≡ take (z / 8) (drop x d) =
+        λ x. take-take (z / 8) 8 (drop x d) ∙ ap (λ k. take k (drop x d)) least in
+    take-repeats d r q (z / 8) le (sym (one r) ∙ rw (at_r, at_q) at same ∙ one q)
+
+pub fast-count-returns-then-diff-ne0 : needs.fast-count-returns-then-diff-ne0-goal
+fast-count-returns-then-diff-ne0 known =
+    let d = known.args.data.now in
+    let p = known.args.p in
+    let c = known.args.c in
+    let q = known.words.q in
+    let r = known.words.r in
+    let z = known.trailing_zeros.result in
+    let (r_q, apart, p_q, q_e, e_len, so_far) = known.words.invariant in
+    let tz = known.trailing_zeros.ensures.value in
+    let some : 0 < known.diff.result = omega known.if-diff-ne0.is in
+    let few : z < 64 = (tz.below_one some).0 in
+    let zeros = rw known.diff.is at tz.zeros in
+    let same = equal-low-bytes known.read64.result known.read64-2.result z (omega few) zeros in
+    let more : Repeats d q (q - r) (z / 8) =
+        low-same d r q z known.read64.result known.read64-2.result (omega r_q) (omega few)
+          known.read64.ensures.value known.read64-2.ensures.value same in
+    let at : p + (q - p) ≡ q = omega p_q in
+    let dist : q - r ≡ p - c = apart in
+    let shifted : Repeats d (p + (q - p)) (p - c) (z / 8) = rw at (rw dist at more) in
+    let joined = repeats-join d p (p - c) (q - p) (z / 8) (omega) so_far shifted in
+    (omega (few, known.words-test.is), joined)
+
+pub fast-count-words-preserved : needs.fast-count-words-preserved-goal
+fast-count-words-preserved known =
+    let d = known.args.data.now in
+    let p = known.args.p in
+    let c = known.args.c in
+    let q = known.words.q in
+    let r = known.words.r in
+    let (r_q, apart, p_q, q_e, e_len, so_far) = known.words.invariant in
+    let none : known.read64.result ≡ known.read64-2.result =
+        (bit_xor-eq-zero_iff _ _).0 (sym known.diff.is ∙ known.if-diff-ne0.is) in
+    let more : Repeats d q (q - r) 8 =
+        take-repeats d r q 8 (omega r_q)
+          (sym known.read64.ensures.value ∙ ap (little_endian 8) none ∙ known.read64-2.ensures.value) in
+    let at : p + (q - p) ≡ q = omega p_q in
+    let shifted : Repeats d (p + (q - p)) (p - c) 8 = rw at (rw apart at more) in
+    let joined = repeats-join d p (p - c) (q - p) 8 omega so_far shifted in
+    let total : q - p + 8 ≡ known.q.result - p = omega (known.q.is, p_q) in
+    (omega (known.q.is, known.r.is, r_q), omega (known.q.is, known.r.is, apart, r_q),
+     omega (known.q.is, p_q), omega (known.q.is, known.words-test.is), e_len, rw total at joined)
+
+pub fast-count-bytes-preserved : needs.fast-count-bytes-preserved-goal
+fast-count-bytes-preserved known =
+    let d = known.args.data.now in
+    let p = known.args.p in
+    let c = known.args.c in
+    let q = known.bytes.q in
+    let r = known.bytes.r in
+    let (r_q, apart, p_q, q_e, e_len, so_far) = known.bytes.invariant in
+    let at_r = read-get_or d r known.element-data.value (omega (r_q, q_e, e_len, known.if-q-end.is)) known.element-data.is in
+    let at_q = read-get_or d q known.element-data-2.value (omega (q_e, e_len, known.if-q-end.is)) known.element-data-2.is in
+    let a : p + (q - p) ≡ q = omega p_q in
+    let b : p - (p - c) + (q - p) ≡ r = omega (apart, r_q, p_q) in
+    let byte : get_or d (p + (q - p)) 0 ≡ get_or d (p - (p - c) + (q - p)) 0 =
+        rw (a, b) (at_q ∙ sym known.if-data-data.is ∙ sym at_r) in
+    let more = repeats-next {𝓁} d p (p - c) (q - p) so_far byte in
+    let total : suc (q - p) ≡ known.q.result - p = omega (known.q.is, p_q) in
+    (omega (known.q.is, known.r.is, r_q), omega (known.q.is, known.r.is, apart, r_q),
+     omega (known.q.is, p_q), omega (known.q.is, known.if-q-end.is), e_len, rw total at more)
+
+pub fast-extend-returns : needs.fast-extend-returns-goal
+fast-extend-returns known =
+    let d = known.args.data.now in
+    let p = known.args.p in
+    let c = known.args.c in
+    let m = known.args.m in
+    let (c_p, fits, e_len, first) = known.requires in
+    let (bound, second) = known.count.ensures.value in
+    let dist : p + m - (c + m) ≡ p - c = omega in
+    (omega, omega bound, repeats-join d p (p - c) m known.count.result omega first (rw dist at second))
+
+-- ---- catch_up
+
+pub fast-catch_up-back-preserved : needs.fast-catch_up-back-preserved-goal
+fast-catch_up-back-preserved known =
+    let d = known.args.data.now in
+    let q = known.back.q in
+    let s = known.back.s in
+    let n = known.back.n in
+    let (s_q, a_q, q_p, m_n, total, apart, fits, so_far) = known.back.invariant in
+    let at_q = read-get_or d (q - 1) known.element-data.value (omega (q_p, fits)) known.element-data.is in
+    let at_s = read-get_or d (s - 1) known.element-data-2.value (omega (s_q, q_p, fits)) known.element-data-2.is in
+    let b : q - 1 - (q - s) ≡ s - 1 = omega (s_q, known.if-s-lowest.is) in
+    let byte : get_or d (q - 1) 0 ≡ get_or d (q - 1 - (q - s)) 0 = rw b (at_q ∙ known.if-data-data.is ∙ sym at_s) in
+    let more = repeats-back d q (q - s) n (omega (s_q, known.if-s-lowest.is)) so_far byte in
+    let dist : q - s ≡ known.q.result - known.s.result = omega (known.q.is, known.s.is, s_q, known.if-s-lowest.is) in
+    let len : suc n ≡ known.n.result = omega known.n.is in
+    let start : q - 1 ≡ known.q.result = sym known.q.is in
+    (omega (known.q.is, known.s.is, s_q, known.if-s-lowest.is), omega (known.q.is, known.if-q-anchor.is),
+     omega (known.q.is, q_p), omega (known.n.is, m_n), omega (known.q.is, known.n.is, total, known.if-q-anchor.is),
+     omega (known.q.is, known.s.is, apart, s_q, known.if-s-lowest.is), fits, rw (start, dist, len) at more)
+
+-- ---- fast_match
+
+pub fast-fast_match-returns-then-data-data : needs.fast-fast_match-returns-then-data-data-goal
+fast-fast_match-returns-then-data-data known positive =
+    let d = known.args.data.now in
+    let off = known.args.off1 in
+    let ip1 = known.ip1.result in
+    let ip2 = known.ip2.result in
+    let (a_ip, fits) = known.requires in
+    let four : Repeats d ip2 off 4 =
+        let e : ip2 - (ip2 - off) ≡ off = omega known.if-off1-ip2.is in
+        rw e at (known.same4.ensures.value known.if-same4.is) in
+    let at_1 = read-get_or d ip1 known.element-data.value (omega (known.ip1.is, fits)) known.element-data.is in
+    let at_2 = read-get_or d (ip1 - off) known.element-data-2.value (omega (known.ip1.is, fits)) known.element-data-2.is in
+    let a : ip2 - 1 ≡ ip1 = omega (known.ip1.is, known.ip2.is) in
+    let b : ip2 - 1 - off ≡ ip1 - off = omega (known.ip1.is, known.ip2.is) in
+    let byte : get_or d (ip2 - 1) 0 ≡ get_or d (ip2 - 1 - off) 0 = rw a (at_1 ∙ known.if-data-data.is ∙ sym at_2) in
+    let five = repeats-back d ip2 off 4 known.if-off1-ip2.is four byte in
+    let dist : off ≡ ip1 - (ip1 - off) = omega (known.ip1.is, known.ip2.is, known.if-off1-ip2.is) in
+    (omega (known.ip1.is, known.ip2.is, known.if-off1-gt0.is, known.if-off1-ip2.is), omega (known.ip1.is, a_ip),
+     omega, omega known.ip1.is, omega known.ip1.is, rw (a, dist) at five)
+
+-- ---- fast
+
+-- Nothing between a position and itself
+pub nothing : (source : List ℕ) (a p : ℕ) → a ≡ p → drop a (take p source) ≡ []
+nothing source a p same =
+    let z : p - a ≡ 0 = omega same in
+    drop-take a p source ∙ ap (λ k. take k (drop a source)) z
+
+pub fast-fast-search-init : needs.fast-fast-search-init-goal
+unfolding runs
+fast-fast-search-init g known =
+    let (s_e, e_len, small, len32, h1, h32, tlen, w32) = known.requires in
+    let ip : (known.args.start ≤ known.if-start-lowest.ip0) × (known.if-start-lowest.ip0 ≤ known.args.start + 1) =
+      elim known.if-start-lowest.branch [
+        | inl way ↦ (omega (way.ip0-is, way.ip0.is), omega (way.ip0-is, way.ip0.is))
+        | inr way ↦ (omega way.ip0-is, omega way.ip0-is)
+      ] in
+    (omega, ip.0, omega (ip.1, s_e, e_len, len32), s_e, e_len, small, len32, h1, h32, tlen,
+     λ rest. rw (known.with_capacity-lits.ensures.value, known.with_capacity-seqs.ensures.value) refl)
+
+pub fast-fast-again-init : needs.fast-fast-again-init-goal
+fast-fast-again-init g known =
+    let source = known.args.data.now in
+    let (s_a, a_ip, ip33, a_e, e_len, small, len32, h1, h32, tlen, ran) = known.search.invariant in
+    let found = known.fast_match-p.result in
+    let ml = known.extend-ml.result in
+    let anchor = known.search.anchor in
+    let (c_p, a_p, four, lo, hi, rep4) = known.fast_match-p.ensures.value (omega known.if-m-eq0.is) in
+    let (m_ml, fits, same) = known.extend-ml.ensures.value in
+    let part : known.index.result.now ≡ drop anchor (take found.0 source) = known.index.ensures.value in
+    let lits : known.borrow-extend_from_slice.new ≡ known.search.lits ++ drop anchor (take found.0 source) =
+        rw (← part) (equal_appends known.extend_from_slice.ensures.value) in
+    let after = ran-match {𝓁} source known.args.start anchor found.0 (found.0 - found.1) ml known.value_of-ov.result.0
+        known.args.rep known.search.reps known.value_of-ov.result.1 known.search.seqs known.search.lits s_a a_p
+        (omega (fits, e_len)) (omega (fits, small, s_a, a_p)) (omega c_p) (omega c_p) same
+        known.value_of-ov.ensures.value ran in
+    (omega (s_a, a_p, known.ip0.is), refl, omega (known.ip0.is, lo, m_ml), omega (known.ip0.is, fits), e_len, small,
+     len32, h1, h32, rw (length-set, length-set, length-set, length-set) tlen,
+     rw (lits, known.push.ensures.value, known.ip0.is) after)
+
+pub fast-fast-again-preserved : needs.fast-fast-again-preserved-goal
+fast-fast-again-preserved g known =
+    let source = known.args.data.now in
+    let (s_a, a_ip, cur, a_e, e_len, small, len32, h1, h32, tlen, ran) = known.again.invariant in
+    let ip = known.again.ip0 in
+    let anchor = known.again.anchor in
+    let off = known.again.off2 in
+    let r = known.extend-r.result in
+    let ov = known.value_of-ov-then-same4.result in
+    let (m_r, fits, same) = known.extend-r.ensures.value in
+    let dist : ip - (ip - off) ≡ off = omega known.if-off2-ip0.is in
+    let none : ip - anchor ≡ 0 = omega a_ip in
+    let seqs : known.borrow-push-then-same4.new ≡ known.again.seqs ++ [ (ip - anchor, ov.0, r) ] =
+        rw none known.push-then-same4.ensures.value in
+    let off_ok : offset ov.0 (ip - anchor) (recent known.again.reps) ≡ some (off, recent ov.1) =
+        rw none known.value_of-ov-then-same4.ensures.value in
+    let after = ran-match {𝓁} source known.args.start anchor ip off r ov.0 known.args.rep known.again.reps ov.1
+        known.again.seqs known.borrow-extend_from_slice.new s_a (omega a_ip) (omega (fits, e_len))
+        (omega (fits, small, s_a, a_ip)) (omega known.if-off2-gt0.is) known.if-off2-ip0.is (rw dist at same) off_ok ran in
+    let empty = nothing source anchor ip a_ip in
+    (omega (s_a, a_ip, known.ip0-2.is), refl, omega (cur, known.ip0-2.is, m_r), omega (known.ip0-2.is, fits), e_len, small,
+     len32, h1, h32, rw length-set tlen,
+     rw (seqs, known.ip0-2.is) (rw (empty, append-nil) at after))
+
+pub fast-fast-search-preserved-2 : needs.fast-fast-search-preserved-2-goal
+fast-fast-search-preserved-2 g known =
+    let source = known.args.data.now in
+    elim known.if-ip0-end.branch [
+      | inl way ↦
+          let (s_a, a_ip, cur, a_e, e_len, small, len32, h1, h32, tlen, ran) = way.again.invariant in
+          rw (way.table-is, way.seqs-is, way.reps-is, way.anchor-is, way.ip0-is)
+            (s_a, omega a_ip, omega (a_ip, a_e, e_len, len32), a_e, e_len, small, len32, h1, h32, tlen, ran)
+      | inr way ↦
+          let (s_a, a_ip, ip33, a_e, e_len, small, len32, h1, h32, tlen, ran) = known.search.invariant in
+          let found = known.fast_match-p.result in
+          let ml = known.extend-ml.result in
+          let anchor = known.search.anchor in
+          let (c_p, a_p, four, lo, hi, rep4) = known.fast_match-p.ensures.value (omega known.if-m-eq0.is) in
+          let (m_ml, fits, same) = known.extend-ml.ensures.value in
+          let part : known.index.result.now ≡ drop anchor (take found.0 source) = known.index.ensures.value in
+          let lits : known.borrow-extend_from_slice.new ≡ known.search.lits ++ drop anchor (take found.0 source) =
+              rw (← part) (equal_appends known.extend_from_slice.ensures.value) in
+          let after = ran-match {𝓁} source known.args.start anchor found.0 (found.0 - found.1) ml
+              known.value_of-ov.result.0 known.args.rep known.search.reps known.value_of-ov.result.1
+              known.search.seqs known.search.lits s_a a_p (omega (fits, e_len)) (omega (fits, small, s_a, a_p))
+              (omega c_p) (omega c_p) same known.value_of-ov.ensures.value ran in
+          rw (way.table-is, way.seqs-is, way.reps-is, way.anchor-is, way.ip0-is)
+            (omega (s_a, a_p, known.ip0.is), omega, omega (known.ip0.is, fits, e_len, len32), omega (known.ip0.is, fits),
+             e_len, small, len32, h1, h32, rw (length-set, length-set) tlen,
+             rw (lits, known.push.ensures.value, known.ip0.is) after)
+    ]
+
+pub fast-fast-returns : needs.fast-fast-returns-goal
+fast-fast-returns g known =
+    let source = known.args.data.now in
+    let (s_a, a_ip, ip33, a_e, e_len, small, len32, h1, h32, tlen, ran) = known.search.invariant in
+    let part : known.index-2.result.now ≡ drop known.search.anchor (take known.args.end source) =
+        known.index-2.ensures.value in
+    let lits : known.borrow-extend_from_slice-2.new ≡ known.search.lits ++ drop known.search.anchor (take known.args.end source) =
+        rw (← part) (equal_appends known.extend_from_slice-2.ensures.value) in
+    rw lits
+      (ran-executes {𝓁} source known.args.start known.search.anchor known.args.end known.args.rep known.search.reps
+         known.search.seqs known.search.lits s_a a_e e_len (omega small) ran)
+
+-- ---- double_fast
+
+pub fast-double_fast-search-init : needs.fast-double_fast-search-init-goal
+unfolding runs
+fast-double_fast-search-init g known =
+    let (s_e, e_len, small, len32, h1, h32, llen, s1, s32, slen, w32) = known.requires in
+    let ip : (known.args.start ≤ known.if-start-lowest.ip) × (known.if-start-lowest.ip ≤ known.args.start + 1) =
+      elim known.if-start-lowest.branch [
+        | inl way ↦ (omega (way.ip-is, way.ip.is), omega (way.ip-is, way.ip.is))
+        | inr way ↦ (omega way.ip-is, omega way.ip-is)
+      ] in
+    (omega, ip.0, omega (ip.1, s_e, e_len, len32), s_e, e_len, small, len32, h1, h32, llen, s1, s32, slen,
+     λ rest. rw (known.with_capacity-lits.ensures.value, known.with_capacity-seqs.ensures.value) refl)
+
+pub fast-double_fast-again-init : needs.fast-double_fast-again-init-goal
+fast-double_fast-again-init g known =
+    let source = known.args.data.now in
+    let (s_a, a_ip, ip33, a_e, e_len, small, len32, h1, h32, llen, s1, s32, slen, ran) = known.search.invariant in
+    let found = known.double_match-p.result in
+    let ml = known.extend-ml.result in
+    let anchor = known.search.anchor in
+    let (c_p, a_p, four, lo, hi, rep4) = known.double_match-p.ensures.unnamed-2 (omega known.if-m-eq0.is) in
+    let (m_ml, fits, same) = known.extend-ml.ensures.value in
+    let part : known.index.result.now ≡ drop anchor (take found.0 source) = known.index.ensures.value in
+    let lits : known.borrow-extend_from_slice.new ≡ known.search.lits ++ drop anchor (take found.0 source) =
+        rw (← part) (equal_appends known.extend_from_slice.ensures.value) in
+    let after = ran-match {𝓁} source known.args.start anchor found.0 (found.0 - found.1) ml known.value_of-ov.result.0
+        known.args.rep known.search.reps known.value_of-ov.result.1 known.search.seqs known.search.lits s_a a_p
+        (omega (fits, e_len)) (omega (fits, small, s_a, a_p)) (omega c_p) (omega c_p) same
+        known.value_of-ov.ensures.value ran in
+    (omega (s_a, a_p, known.ip.is), refl, omega (known.ip.is, lo, m_ml), omega (known.ip.is, fits), e_len, small,
+     len32, h1, h32, rw (length-set, length-set) known.double_match-p.ensures.value, s1, s32,
+     rw (length-set, length-set, length-set) slen,
+     rw (lits, known.push.ensures.value, known.ip.is) after)
+
+pub fast-double_fast-again-preserved : needs.fast-double_fast-again-preserved-goal
+fast-double_fast-again-preserved g known =
+    let source = known.args.data.now in
+    let (s_a, a_ip, cur, a_e, e_len, small, len32, h1, h32, llen, s1, s32, slen, ran) = known.again.invariant in
+    let ip = known.again.ip in
+    let anchor = known.again.anchor in
+    let off = known.again.off2 in
+    let r = known.extend-r.result in
+    let ov = known.value_of-ov-then-same4.result in
+    let (m_r, fits, same) = known.extend-r.ensures.value in
+    let dist : ip - (ip - off) ≡ off = omega known.if-off2-ip.is in
+    let none : ip - anchor ≡ 0 = omega a_ip in
+    let seqs : known.borrow-push-then-same4.new ≡ known.again.seqs ++ [ (ip - anchor, ov.0, r) ] =
+        rw none known.push-then-same4.ensures.value in
+    let off_ok : offset ov.0 (ip - anchor) (recent known.again.reps) ≡ some (off, recent ov.1) =
+        rw none known.value_of-ov-then-same4.ensures.value in
+    let after = ran-match {𝓁} source known.args.start anchor ip off r ov.0 known.args.rep known.again.reps ov.1
+        known.again.seqs known.borrow-extend_from_slice.new s_a (omega a_ip) (omega (fits, e_len))
+        (omega (fits, small, s_a, a_ip)) (omega known.if-off2-gt0.is) known.if-off2-ip.is (rw dist at same) off_ok ran in
+    let empty = nothing source anchor ip a_ip in
+    (omega (s_a, a_ip, known.ip-2.is), refl, omega (cur, known.ip-2.is, m_r), omega (known.ip-2.is, fits), e_len, small,
+     len32, h1, h32, rw length-set llen, s1, s32, rw length-set slen,
+     rw (seqs, known.ip-2.is) (rw (empty, append-nil) at after))
+
+pub fast-double_fast-search-preserved-2 : needs.fast-double_fast-search-preserved-2-goal
+fast-double_fast-search-preserved-2 g known =
+    let source = known.args.data.now in
+    elim known.if-ip-end.branch [
+      | inl way ↦
+          let (s_a, a_ip, cur, a_e, e_len, small, len32, h1, h32, llen, s1, s32, slen, ran) = way.again.invariant in
+          rw (way.long-is, way.small-is, way.seqs-is, way.reps-is, way.anchor-is, way.ip-is)
+            (s_a, omega a_ip, omega (a_ip, a_e, e_len, len32), a_e, e_len, small, len32, h1, h32, llen, s1, s32, slen, ran)
+      | inr way ↦
+          let (s_a, a_ip, ip33, a_e, e_len, small, len32, h1, h32, llen, s1, s32, slen, ran) = known.search.invariant in
+          let found = known.double_match-p.result in
+          let ml = known.extend-ml.result in
+          let anchor = known.search.anchor in
+          let (c_p, a_p, four, lo, hi, rep4) = known.double_match-p.ensures.unnamed-2 (omega known.if-m-eq0.is) in
+          let (m_ml, fits, same) = known.extend-ml.ensures.value in
+          let part : known.index.result.now ≡ drop anchor (take found.0 source) = known.index.ensures.value in
+          let lits : known.borrow-extend_from_slice.new ≡ known.search.lits ++ drop anchor (take found.0 source) =
+              rw (← part) (equal_appends known.extend_from_slice.ensures.value) in
+          let after = ran-match {𝓁} source known.args.start anchor found.0 (found.0 - found.1) ml
+              known.value_of-ov.result.0 known.args.rep known.search.reps known.value_of-ov.result.1
+              known.search.seqs known.search.lits s_a a_p (omega (fits, e_len)) (omega (fits, small, s_a, a_p))
+              (omega c_p) (omega c_p) same known.value_of-ov.ensures.value ran in
+          rw (way.long-is, way.small-is, way.seqs-is, way.reps-is, way.anchor-is, way.ip-is)
+            (omega (s_a, a_p, known.ip.is), omega, omega (known.ip.is, fits, e_len, len32), omega (known.ip.is, fits),
+             e_len, small, len32, h1, h32, known.double_match-p.ensures.value, s1, s32, rw length-set slen,
+             rw (lits, known.push.ensures.value, known.ip.is) after)
+    ]
+
+pub fast-double_fast-returns : needs.fast-double_fast-returns-goal
+fast-double_fast-returns g known =
+    let source = known.args.data.now in
+    let (s_a, a_ip, ip33, a_e, e_len, small, len32, h1, h32, llen, s1, s32, slen, ran) = known.search.invariant in
+    let part : known.index-2.result.now ≡ drop known.search.anchor (take known.args.end source) =
+        known.index-2.ensures.value in
+    let lits : known.borrow-extend_from_slice-2.new ≡ known.search.lits ++ drop known.search.anchor (take known.args.end source) =
+        rw (← part) (equal_appends known.extend_from_slice-2.ensures.value) in
+    rw lits
+      (ran-executes {𝓁} source known.args.start known.search.anchor known.args.end known.args.rep known.search.reps
+         known.search.seqs known.search.lits s_a a_e e_len (omega small) ran)

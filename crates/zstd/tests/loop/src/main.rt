@@ -1,0 +1,26 @@
+//! `loop LEVEL REPS FILE`: compresses the file REPS times in this process, one after the other, and
+//! prints the time of all of them in nanoseconds on standard error and the last frame on standard
+//! output. `../zloop.c` does the same with libzstd. For `../tune.py`; unproved.
+
+use encoder::compress_level;
+use std::env;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::time::Instant;
+
+#[unconfined]
+fn main() {
+    let mut arguments = env::args().skip(1);
+    let level: usize = arguments.next().unwrap().parse().unwrap();
+    let reps: usize = arguments.next().unwrap().parse().unwrap();
+    let mut input = Vec::new();
+    File::open(&arguments.next().unwrap()).unwrap().read_to_end(&mut input).unwrap();
+    let mut frame = Vec::new();
+    let start = Instant::now();
+    for _ in 0..reps {
+        frame = compress_level(&input, level);
+    }
+    let time = start.elapsed();
+    io::stdout().write_all(&frame).unwrap();
+    eprintln!("{}", time.as_nanos());
+}

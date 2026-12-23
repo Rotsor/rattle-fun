@@ -1,0 +1,279 @@
+-- Copied from rattle/rattle/examples/zlib/format/proofs/Parsing.antt (Copyright 2026 Anthropic PBC,
+-- Apache-2.0), with additions for zstd.
+
+-- Following a parser one call at a time.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.format.specs.Parser use
+    Parser, Turn, again, and_then, at_most, done, expect, fail, loop, next, pure, require, times,
+    extend, if◌then◌else◌, ◌<|>◌, ◌==◌, ◌>>=◌, ◌leaving◌
+from native.List use drop, drop-drop, get_elem?, get_or, length, length-drop
+from std.Bool use Bool, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, fun_ext, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- a call and its `?`
+
+mod _ {A : Type 0} {result : Option A} {rest : List ℕ} {d : Option (A × List ℕ)} where
+  unfolding ◌leaving◌ and_then
+
+  pub gave : {x : A} → result leaving rest ≡ d → result ≡ some x → d ≡ some (x, rest)
+  gave call is = sym call ∙ ap (λ r. r leaving rest) is
+
+  pub failed : result leaving rest ≡ d → result ≡ none → d ≡ none
+  failed call is = sym call ∙ ap (λ r. r leaving rest) is
+
+  mod _ {X : Type 0} {K : A → List ℕ → Option X} (call : result leaving rest ≡ d) where
+    pub ok : {x : A} → result ≡ some x → and_then d K ≡ K x rest
+    ok is = ap (λ e. and_then e K) (gave call is)
+
+    pub err : result ≡ none → and_then d K ≡ none
+    err is = ap (λ e. and_then e K) (failed call is)
+
+mod _ {X : Type 0} {c : Bool} {x y : X} where
+  unfolding if◌then◌else◌
+
+  pub yes : c ≡ true → (if c then x else y) ≡ x
+  yes is = ap (λ b. if b then x else y) is
+
+  pub no : c ≡ false → (if c then x else y) ≡ y
+  no is = ap (λ b. if b then x else y) is
+
+pub then_gave : {A X : Type 0} (d : Option (A × List ℕ)) (K : A → List ℕ → Option X) (x : X)
+    → and_then d K ≡ some x
+    → (first : A) × (rest : List ℕ) × (d ≡ some (first, rest)) × (K first rest ≡ some x)
+unfolding and_then
+then_gave none _ _ is = absurd cc
+then_gave (some p) _ _ is = (p.0, p.1, refl, is)
+
+pub held : {c : Bool} {result : Option Unit} {it : Unit}
+    → ((input : List ℕ) → result leaving input ≡ require c input)
+    → result ≡ some it
+    → c ≡ true
+unfolding if◌then◌else◌
+held {c = true} _ _ = refl
+held {c = false} call is = absurd (cc (gave (call []) is))
+
+pub refused : {c : Bool} {result : Option Unit}
+    → ((input : List ℕ) → result leaving input ≡ require c input)
+    → result ≡ none
+    → c ≡ false
+unfolding if◌then◌else◌
+refused {c = true} call is = absurd (cc (failed (call []) is))
+refused {c = false} _ _ = refl
+
+-- an index
+pub read : (xs : List ℕ) (i : ℕ) {x : ℕ} → get_elem? xs i ≡ some x → x ≡ get_or xs i 0
+read [] _ is = absurd cc
+read (_ ∷ _) zero is = cc
+read (_ ∷ xs) (suc i) is = read xs i is
+
+-- ---- what a parser leaves
+
+abbrev pub After : (n : ℕ) (input rest : List ℕ) → Type 0
+After n input rest = (k : ℕ) × (n ≤ k) × (k ≤ length input) × (rest ≡ drop k input)
+
+-- It takes at least n items from the front.
+pub record Takes {A : Type 0} (n : ℕ) (p : Parser A) : Type 0 where
+  pub after : (input : List ℕ) (found : A × List ℕ) → p input ≡ some found → After n input found.1
+
+pub shorter : {input rest : List ℕ} → After 1 input rest → length rest < length input
+shorter {input} (k, least, most, is) = omega (ap length is ∙ length-drop k input)
+
+pub takes-bind : {A B : Type 0} {n m : ℕ} {p : Parser A} {K : A → Parser B}
+    → Takes n p
+    → ((x : A) → Takes m (K x))
+    → Takes n (p >>= K)
+takes-bind {p = p} {K = K} first second = record {
+  after = λ input found is.
+      let (x, between, one, two) = then_gave (p input) K found is in
+      let (j, j_least, j_most, j_is) = first.after input (x, between) one in
+      let (k, _, k_most, k_is) = (second x).after between found two in
+      let left = ap length j_is ∙ length-drop j input in
+      (j + k, omega, omega, k_is ∙ ap (drop k) j_is ∙ drop-drop k j input);
+}
+
+-- the same, where the rest takes some
+pub takes-then : {A B : Type 0} {n m : ℕ} {p : Parser A} {K : A → Parser B}
+    → Takes n p
+    → ((x : A) → Takes m (K x))
+    → Takes m (p >>= K)
+takes-then {p = p} {K = K} first second = record {
+  after = λ input found is.
+      let (x, between, one, two) = then_gave (p input) K found is in
+      let (j, j_least, j_most, j_is) = first.after input (x, between) one in
+      let (k, k_least, k_most, k_is) = (second x).after between found two in
+      let left = ap length j_is ∙ length-drop j input in
+      (j + k, omega, omega, k_is ∙ ap (drop k) j_is ∙ drop-drop k j input);
+}
+
+mod _ {A : Type 0} where
+  pub takes-less : {n : ℕ} {p : Parser A} → Takes n p → Takes 0 p
+  takes-less it = record {
+    after = λ input found is.
+        let (k, _, most, left) = it.after input found is in (k, omega, most, left);
+  }
+
+  pub takes-pure : {x : A} → Takes 0 (pure x)
+  takes-pure = record { after = λ input found is. (0, omega, omega, cc) }
+
+  pub takes-fail : {n : ℕ} → Takes n (fail {A = A})
+  takes-fail = record { after = λ input found is. absurd cc }
+
+  pub takes-if :
+      {n : ℕ} (c : Bool) {p q : Parser A} → Takes n p → Takes n q → Takes n (if c then p else q)
+  unfolding if◌then◌else◌
+  takes-if true it _ = it
+  takes-if false _ it = it
+
+  pub takes-or : {n : ℕ} {p q : Parser A} → Takes n p → Takes n q → Takes n (p <|> q)
+  unfolding ◌<|>◌
+  takes-or {n} {p} {q} first second = record {
+    after = λ input found. by input found (p input) refl;
+  }
+    where
+      by : (input : List ℕ) (found : A × List ℕ) (d : Option (A × List ℕ))
+          → p input ≡ d
+          → (p <|> q) input ≡ some found
+          → After n input found.1
+      by input found none e is = second.after input found (rw e at is)
+      by input found (some it) e is = first.after input found (e ∙ rw e at is)
+
+pub takes-times : {A : Type 0} (n : ℕ) {m : ℕ} {p : Parser A} → Takes m p → Takes 0 (times n p)
+unfolding times
+takes-times zero it = takes-pure
+takes-times (suc n) it =
+    takes-less (takes-bind it λ _. takes-bind (takes-times n it) λ _. takes-pure)
+
+pub takes-next : Takes 1 next
+unfolding next
+takes-next = record { after = by }
+  where
+    by : (input : List ℕ) (found : ℕ × List ℕ) → next input ≡ some found → After 1 input found.1
+    by [] found is = absurd cc
+    by (x ∷ rest) found is = (1, omega, omega, cc)
+
+pub takes-require : (c : Bool) → Takes 0 (require c)
+takes-require c = takes-if c takes-pure takes-fail
+
+pub takes-expect : (word : List ℕ) → Takes 0 (expect word)
+unfolding expect
+takes-expect [] = takes-pure
+takes-expect (x ∷ word) =
+    takes-less (takes-bind takes-next λ _. takes-bind (takes-require _) λ _. takes-expect word)
+
+-- ---- loops
+
+mod _ {S : Type 0} (step : S → Parser (Turn S)) where
+  unfolding at_most and_then
+
+  pub takes-loop : {n : ℕ} → ((s : S) → Takes n (step s)) → (s : S) → Takes 0 (loop step s)
+  takes-loop each s = record { after = λ input. (by (suc (length input)) (again s)).after input }
+    where
+      by : (turns : ℕ) (t : Turn S) → Takes 0 (at_most step turns t)
+      by _ (done s) = takes-pure
+      by zero (again s) = takes-fail
+      by (suc turns) (again s) = takes-less (takes-bind (each s) (by turns))
+
+  -- The invariant of a `loop`: from here, with turns to spare, it gives the answer.
+  pub record Looping (s : S) (input : List ℕ) (answer : Option (S × List ℕ)) : Type 0 where
+    turns : ℕ
+    enough : length input ≤ turns
+    gives : and_then (step s input) (at_most step turns) ≡ answer
+
+  pub loop-starts : (s : S) (input : List ℕ) → Looping s input (loop step s input)
+  loop-starts s input = record { turns = length input; enough = omega; gives = refl }
+
+  mod _ {s : S} {input : List ℕ} {answer : Option (S × List ℕ)} (it : Looping s input answer) where
+    unfolding ◌leaving◌
+
+    pub loop-fails : {rest : List ℕ} → step s input ≡ none → none leaving rest ≡ answer
+    loop-fails is = rw is at it.gives
+
+    pub loop-ends :
+        {t : S} {rest : List ℕ} → step s input ≡ some (done t, rest) → some t leaving rest ≡ answer
+    loop-ends is = rw is at it.gives
+
+    pub loop-turns : {t : S} {rest : List ℕ}
+        → Takes 1 (step s)
+        → step s input ≡ some (again t, rest)
+        → Looping t rest answer × length rest < length input
+    loop-turns {t} {rest} takes is =
+        let fewer = shorter (takes.after input _ is) in
+        (by it.turns (omega it.enough) (rw is at it.gives), fewer)
+      where
+        by : (turns : ℕ)
+            → length rest < turns
+            → at_most step turns (again t) rest ≡ answer
+            → Looping t rest answer
+        by zero few _ = absurd omega
+        by (suc turns) few gives = record { turns = turns; enough = omega; gives = gives }
+
+-- ---- parsers in sequence
+
+pub and_then-assoc : {A B X : Type 0} (d : Option (A × List ℕ))
+    (F : A → List ℕ → Option (B × List ℕ)) (G : B → List ℕ → Option X)
+    → and_then (and_then d F) G ≡ and_then d (λ a r. and_then (F a r) G)
+unfolding and_then
+and_then-assoc none F G = refl
+and_then-assoc (some p) F G = refl
+
+-- n more items of p, after those of acc: `times`, as a loop gathers them
+unfoldable pub gather : Parser ℕ → ℕ → List ℕ → Parser (List ℕ)
+gather p zero acc = pure acc
+gather p (suc n) acc = p >>= λ x. gather p n (acc ++ [ x ])
+
+pub times-gather : (p : Parser ℕ) (n : ℕ) (acc input : List ℕ) {X : Type 0}
+    (K : List ℕ → List ℕ → Option X)
+    → and_then (times n p input) (λ xs r. K (acc ++ xs) r) ≡ and_then (gather p n acc input) K
+unfolding times gather and_then
+times-gather p zero acc input K = ap (λ l. K l input) (append-nil acc)
+times-gather p (suc n) acc input {X} K =
+    and_then-assoc (p input) (λ x r. and_then (times n p r) (λ xs. pure (x ∷ xs)))
+      (λ xs r. K (acc ++ xs) r)
+    ∙ ap (λ (G : ℕ → List ℕ → Option X). and_then (p input) G)
+        (fun_ext λ x. fun_ext λ r.
+          and_then-assoc (times n p r) (λ xs. pure (x ∷ xs)) (λ xs r. K (acc ++ xs) r)
+          ∙ ap (λ (f : List ℕ → List ℕ). and_then (times n p r) (λ xs r2. K (f xs) r2))
+              (fun_ext λ xs. sym (append_assoc acc [ x ] xs))
+          ∙ times-gather p n (acc ++ [ x ]) r K)
+    ∙ sym (and_then-assoc (p input) (λ x. gather p n (acc ++ [ x ])) K)
+
+pub gather-step : (p : Parser ℕ) (n : ℕ) (acc input rest : List ℕ) {x : ℕ}
+    → p input ≡ some (x, rest) → gather p (suc n) acc input ≡ gather p n (acc ++ [ x ]) rest
+unfolding gather and_then
+gather-step p n acc input rest is = ap (λ d. and_then d (λ x. gather p n (acc ++ [ x ]))) is
+
+pub gather-fails : (p : Parser ℕ) (n : ℕ) (acc input : List ℕ)
+    → p input ≡ none → gather p (suc n) acc input ≡ none
+unfolding gather and_then
+gather-fails p n acc input is = ap (λ d. and_then d (λ x. gather p n (acc ++ [ x ]))) is
+
+pub gather-done : (p : Parser ℕ) (acc input : List ℕ) → gather p zero acc input ≡ some (acc, input)
+unfolding gather
+gather-done p acc input = refl
+
+extend-and_then : (old : List ℕ) {A : Type 0} (d : Option (A × List ℕ))
+    (K : A → List ℕ → Option (List ℕ))
+    → extend old (and_then d K) ≡ and_then d (λ a r. extend old (K a r))
+unfolding and_then extend
+extend-and_then old none K = refl
+extend-and_then old (some p) K = refl
+
+extend-if : (old : List ℕ) (c : Bool) (s : List ℕ)
+    → extend old (if c then some s else none) ≡ (if c then some (old ++ s) else none)
+unfolding if◌then◌else◌ extend
+extend-if old true s = refl
+extend-if old false s = refl
+
+-- what a stream's twin appends, as its loop gathers it
+pub stream-gather : (p : Parser ℕ) (n : ℕ) (old input : List ℕ)
+    → extend old (and_then (times n p input) (λ s r. if length r == 0 then some s else none))
+      ≡ and_then (gather p n old input) (λ s r. if length r == 0 then some s else none)
+stream-gather p n old input =
+    extend-and_then old (times n p input) (λ s r. if length r == 0 then some s else none)
+    ∙ ap (λ (F : List ℕ → List ℕ → Option (List ℕ)). and_then (times n p input) F)
+        (fun_ext λ s. fun_ext λ r. extend-if old (length r == 0) s)
+    ∙ times-gather p n old input (λ s r. if length r == 0 then some s else none)
+

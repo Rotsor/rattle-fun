@@ -1,0 +1,43 @@
+-- What the verdict claims of the executable. This fails if `main` loses a mark or a clause.
+--
+-- In words: at every moment, each system call so far reads standard input or writes standard
+-- output, and it has written nothing yet, or it has read all of the input and what it wrote is the
+-- start of what the reference decoder gives for it. It never panics. If it ends and no call
+-- failed, it has read all of the input; then it exits with 0 and has written exactly what
+-- `decode` gives, or with 2 and has written nothing if `decode` refuses the input. If a call
+-- failed, it exits with 1.
+from RattleGenerated.Prelude use ThisTarget
+mod Guarantee {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ
+from Rattle.cli.specs.Filter use Exits, OnCourse
+from Rattle.decompress.contracts {𝓁} use main-guarantee
+from Rattle.format.specs.Frame use decode
+from Rattle.std.specs.Lemmas.Claims use AlwaysOfCalls, EndsOfCalls
+from RattleDenotation.Platform use Exchange
+from RattleGenerated.Logic.Special {𝓁} use Both
+from std.Bool use false, true
+from std.List use List, []
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+abbrev Always : List Exchange → Type 0
+Always = OnCourse λ stream output. decode stream ≡ some output
+
+abbrev Ends : (status : ℕ) → List Exchange → Type 0
+Ends status calls =
+    Exits
+      (λ stream output. elim (decode stream) [
+        | some decoded ↦ (status ≡ 0) × (output ≡ decoded)
+        | none ↦ (status ≡ 2) × (output ≡ [])
+      ])
+      calls status
+
+its_claim : main-guarantee ≡ λ _. record {
+  always = AlwaysOfCalls Always;
+  ensures = EndsOfCalls Always λ status calls. Both (Unit {0}) (Ends status calls);
+  may_panic = false;
+  total = none;
+  detaches = true;
+  limit = none;
+}
+its_claim = refl

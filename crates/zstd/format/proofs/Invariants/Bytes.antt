@@ -1,0 +1,16 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Bytes {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.format.crate.given {𝓁} as given
+from Rattle.format.specs.Bytes use from_le
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub bytes-little_endian : given.bytes-little_endian-given
+bytes-little_endian = record {
+  loop-byte = λ now.
+      (length now.byte-iterator ≤ length now.args.bytes.now)
+      × (now.place ≡ 8 * (length now.args.bytes.now - length now.byte-iterator))
+      × (now.value < 2 ^ now.place)
+      × (now.value + 2 ^ now.place * from_le now.byte-iterator ≡ from_le now.args.bytes.now);
+}

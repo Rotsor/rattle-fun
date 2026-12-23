@@ -1,0 +1,15 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Back {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.format.crate.given {𝓁} as given
+from Rattle.format.specs.Back use from_msb, number, padded, peek
+from Rattle.format.specs.Parser use next, pure, times, ◌>>=◌
+from native.List use get_or
+from std.Path use ◌≡◌
+
+abbrev pub back-word : given.back-word-given
+back-word = record {
+  bytes = λ now.
+      ((i : ℕ) → i < now.j → get_or now.chunk i 0 ≡ get_or now.args.bytes.now (now.args.at + i) 0)
+      × ((i : ℕ) → now.j ≤ i → get_or now.chunk i 0 ≡ 0);
+}

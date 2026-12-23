@@ -1,0 +1,741 @@
+//! libzstd 1.4.8's Sequences_Section, byte for byte, for `exact.rt`: how it chooses the three FSE
+//! tables, makes and describes them, and writes the bitstream. Ported from
+//! `lib/compress/zstd_compress_sequences.c`, `lib/compress/zstd_compress.c`
+//! (`ZSTD_entropyCompressSequences_internal`) and `lib/compress/fse_compress.c`. Those files are
+//! Copyright (c) 2013-2020, Yann Collet, Facebook, Inc., all rights reserved, under the BSD license
+//! of libzstd's `LICENSE`.
+//!
+//! Nothing is proved of what this writes: `exact.rt` decodes the whole frame.
+
+use format::{LITERALS_LENGTH_BITS, MATCH_LENGTH_BITS};
+
+use crate::codes::{high_bit, ll_guess, ml_guess};
+use crate::custom::Writer;
+
+/// A normalized count of -1, "less than 1"
+const LOW: usize = 1 << 20;
+/// FSE_normalizeM2's NOT_YET_ASSIGNED
+const LATER: usize = 1 << 21;
+/// The cost of a table that can't be used: ERROR(GENERIC)
+const NEVER: usize = usize::MAX;
+
+// ZSTD's symbolEncodingType_e, which is the mode's number in Symbol_Compression_Modes
+const BASIC: usize = 0;
+const RLE: usize = 1;
+const COMPRESSED: usize = 2;
+const REPEAT: usize = 3;
+
+// The three codes: literals lengths, offsets and match lengths
+const LL: usize = 0;
+const OF: usize = 1;
+const ML: usize = 2;
+
+/// An FSE_CTable: libzstd's encoding table
+#[derive(Drop)]
+struct Coder {
+    log: usize,
+    /// maxSymbolValue
+    max: usize,
+    /// stateTable: each symbol's next states, in order
+    states: [u16; 512],
+    /// symbolTT's deltaNbBits and deltaFindState, wrapping
+    bits: [usize; 64],
+    find: [usize; 64],
+}
+
+/// The three tables of the last compressed block with sequences, each if it may be used again
+/// (FSE_repeat_check, not FSE_repeat_none)
+#[derive(Drop)]
+pub struct Tables {
+    ll: Option<Coder>,
+    of: Option<Coder>,
+    ml: Option<Coder>,
+}
+
+/// No tables, as at a frame's start
+pub fn no_tables() -> Tables {
+    Tables { ll: None, of: None, ml: None }
+}
+
+/// What a section is
+#[derive(Drop)]
+pub enum Section {
+    /// The bytes, and the tables after them, if they aren't those before
+    Written(Vec<u8>, Option<Tables>),
+    /// libzstd leaves the block raw, though it has room
+    Refused,
+}
+
+/// Each sequence's codes and extra bits, packed: Literals_Length_Code, Offset_Code and
+/// Match_Length_Code as bytes from the lowest, then how many extra bits the lengths have; and those
+/// bits' value, the literals length's lowest. The offset's extra bits are its value's low ones.
+/// `ZSTD_seqToCodes`, with the counts of the codes.
+#[inline(never)]
+fn to_codes(seqs: &[(usize, usize, usize)], counts: &mut [[usize; 64]; 3]) -> Vec<(u64, u64)> {
+    let mut out = Vec::with_capacity(seqs.len());
+    let mut ll_counts = [0usize; 64];
+    let mut of_counts = [0usize; 64];
+    let mut ml_counts = [0usize; 64];
+    'seqs: for &(ll, ov, ml) in seqs {
+        let lc = ll_guess(ll) % 64;
+        let oc = high_bit(ov);
+        let mc = ml_guess(ml) % 64;
+        let lk = if lc < 36 { LITERALS_LENGTH_BITS[lc] % 32 } else { 0 };
+        let mk = if mc < 53 { MATCH_LENGTH_BITS[mc] % 32 } else { 0 };
+        let lb = ll as u64 & (1u64 << lk).wrapping_sub(1);
+        let mb = ml.wrapping_sub(3) as u64 & (1u64 << mk).wrapping_sub(1);
+        ll_counts[lc] = ll_counts[lc].wrapping_add(1);
+        of_counts[oc] = of_counts[oc].wrapping_add(1);
+        ml_counts[mc] = ml_counts[mc].wrapping_add(1);
+        let codes = lc as u64 | (oc as u64) << 8 | (mc as u64) << 16 | (lk.wrapping_add(mk) as u64) << 24
+            | (ov as u64) << 32;
+        out.push((codes, lb | mb << lk));
+    }
+    counts[LL] = ll_counts;
+    counts[OF] = of_counts;
+    counts[ML] = ml_counts;
+    out
+}
+
+/// The section of the sequences (from Number_of_Sequences on), after the tables of the blocks before,
+/// with the search's strategy; or none, where libzstd fails
+pub fn section(seqs: &[(usize, usize, usize)], before: &Tables, strategy: usize) -> Option<Section> {
+    let n = seqs.len();
+    let mut out: Vec<u8> = Vec::with_capacity(131136);
+    if n < 128 {
+        out.push(n as u8);
+    } else if n < 0x7F00 {
+        out.push(((n >> 8) % 128 + 128) as u8);
+        out.push((n % 256) as u8);
+    } else {
+        let m = n - 0x7F00;
+        out.push(255);
+        out.push((m % 256) as u8);
+        out.push(((m >> 8) % 256) as u8);
+    }
+    if n == 0 {
+        return Some(Section::Written(out, None));
+    }
+    let modes_at = out.len();
+    out.push(0);
+    let mut counts = [[0usize; 64]; 3];
+    let recs = to_codes(seqs, &mut counts);
+    let &(first, _) = recs.first()?;
+    let &(last, _) = recs.last()?;
+    // where the last FSE_Compressed_Mode description starts
+    let mut last_table = 0;
+    let (ll_mode, ll) = choose(&counts[LL], n, LL, &before.ll, strategy, first, last, &mut out, &mut last_table)?;
+    let (of_mode, of) = choose(&counts[OF], n, OF, &before.of, strategy, first, last, &mut out, &mut last_table)?;
+    let (ml_mode, ml) = choose(&counts[ML], n, ML, &before.ml, strategy, first, last, &mut out, &mut last_table)?;
+    if modes_at < out.len() {
+        out[modes_at] = ((ll_mode % 4) << 6 | (of_mode % 4) << 4 | (ml_mode % 4) << 2) as u8;
+    }
+    let out = encode(&recs, &ll, &of, &ml, out);
+    // "zstd versions <= 1.3.4 mistakenly report corruption when FSE_readNCount() receives a buffer < 4
+    // bytes", so libzstd leaves such a block raw
+    if last_table > 0 && out.len().wrapping_sub(last_table) < 4 {
+        return Some(Section::Refused);
+    }
+    // a table that isn't FSE_Compressed_Mode's isn't used again (FSE_repeat_none), but for one that
+    // was used again
+    let after = Tables {
+        ll: if ll_mode >= COMPRESSED { Some(ll) } else { None },
+        of: if of_mode >= COMPRESSED { Some(of) } else { None },
+        ml: if ml_mode >= COMPRESSED { Some(ml) } else { None },
+    };
+    Some(Section::Written(out, Some(after)))
+}
+
+/// The mode of one of the three codes and its table (`ZSTD_selectEncodingType` and
+/// `ZSTD_buildCTable`), whose description, if it has one, goes to `out`
+#[inline(never)]
+fn choose(
+    counts: &[usize; 64],
+    n: usize,
+    which: usize,
+    before: &Option<Coder>,
+    strategy: usize,
+    first: u64,
+    last: u64,
+    out: &mut Vec<u8>,
+    last_table: &mut usize,
+) -> Option<(usize, Coder)> {
+    let mut max: usize = 0;
+    let mut most = 0;
+    'counts: for s in 0..64 {
+        if counts[s] > 0 {
+            max = s;
+            if counts[s] > most {
+                most = counts[s];
+            }
+        }
+    }
+    let max_log = if which == OF { 8 } else { 9 };
+    // "We can only use the basic table if max <= DefaultMaxOff, otherwise the offsets are too large"
+    let basic_allowed = which != OF || max <= 28;
+    let mode = select(counts, max, most, n, which, max_log, before, basic_allowed, strategy)?;
+    let place = ((which % 4) * 8) as u32;
+    if mode == RLE {
+        out.push(((first >> place) % 256) as u8);
+        return Some((mode, single(max)));
+    }
+    if mode == BASIC {
+        let (norm, log, default_max) = default_norm(which);
+        return Some((mode, coder(&norm, default_max, log)));
+    }
+    if mode == REPEAT {
+        return Some((mode, copy(before.as_ref()?)));
+    }
+    let log = optimal_log(max_log, n, max, 2);
+    // the last sequence's code costs nothing
+    let mut counts = *counts;
+    let mut total = n;
+    let symbol = ((last >> place) % 64) as usize;
+    if counts[symbol] > 1 {
+        counts[symbol] = counts[symbol] - 1;
+        total = total.wrapping_sub(1);
+    }
+    let norm = normalize(&counts, total, max, log, total >= 2048)?;
+    *last_table = out.len();
+    out.extend_from_slice(&describe(&norm, max, log)?);
+    Some((mode, coder(&norm, max, log)))
+}
+
+/// ZSTD_selectEncodingType
+fn select(
+    counts: &[usize; 64],
+    max: usize,
+    most: usize,
+    n: usize,
+    which: usize,
+    max_log: usize,
+    before: &Option<Coder>,
+    basic_allowed: bool,
+    strategy: usize,
+) -> Option<usize> {
+    if most == n {
+        return Some(if basic_allowed && n <= 2 { BASIC } else { RLE });
+    }
+    let (norm, log, _) = default_norm(which);
+    if strategy < crate::levels::LAZY {
+        // the strategies fast, double fast and greedy: no table is used again, since that takes
+        // FSE_repeat_valid, which only a dictionary gives
+        if basic_allowed {
+            let fewest = (1usize << (log % 64)).wrapping_mul(10usize.wrapping_sub(strategy)) >> 3;
+            if n < fewest || most < n >> (log.wrapping_sub(1) % 64) {
+                return Some(BASIC);
+            }
+        }
+        return Some(COMPRESSED);
+    }
+    let basic_cost = if basic_allowed { cross_entropy_cost(&norm, log, counts, max) } else { NEVER };
+    let repeat_cost = match before {
+        Some(table) => bit_cost(table, counts, max),
+        None => NEVER,
+    };
+    // ZSTD_NCountCost
+    let own_log = optimal_log(max_log, n, max, 2);
+    let own = describe(&normalize(counts, n, max, own_log, n >= 2048)?, max, own_log)?;
+    let own_cost = own.len().wrapping_mul(8).wrapping_add(entropy_cost(counts, max, n));
+    if basic_cost <= repeat_cost && basic_cost <= own_cost {
+        return Some(BASIC);
+    }
+    if repeat_cost <= own_cost {
+        return Some(REPEAT);
+    }
+    Some(COMPRESSED)
+}
+
+/// ZSTD_entropyCost: how many bits the codes take by their entropy
+fn entropy_cost(counts: &[usize; 64], max: usize, total: usize) -> usize {
+    let mut cost: usize = 0;
+    'counts: for s in 0..64 {
+        let c = counts[s];
+        if s <= max && c > 0 && total > 0 {
+            let norm = (c.wrapping_mul(256) / total).max(1);
+            cost = cost.wrapping_add(c.wrapping_mul(INVERSE_LOG[norm % 256] as usize));
+        }
+    }
+    cost >> 8
+}
+
+/// ZSTD_crossEntropyCost: how many bits the codes take with the table of the normalized counts
+fn cross_entropy_cost(norm: &[usize; 64], log: usize, counts: &[usize; 64], max: usize) -> usize {
+    let shift = 8usize.wrapping_sub(log) % 64;
+    let mut cost: usize = 0;
+    'counts: for s in 0..64 {
+        if s <= max {
+            let points = if norm[s] == LOW { 1 } else { norm[s] };
+            cost = cost.wrapping_add(counts[s].wrapping_mul(INVERSE_LOG[(points << shift) % 256] as usize));
+        }
+    }
+    cost >> 8
+}
+
+/// ZSTD_fseBitCost: how many bits the codes take with the table, or NEVER if it lacks one
+fn bit_cost(table: &Coder, counts: &[usize; 64], max: usize) -> usize {
+    if table.max < max {
+        return NEVER;
+    }
+    let log = table.log % 16;
+    let bad = (log + 1) << 8;
+    let mut cost: usize = 0;
+    'counts: for s in 0..64 {
+        if s <= max && counts[s] > 0 {
+            // FSE_bitCost
+            let delta = table.bits[s];
+            let fewest = delta >> 16;
+            let threshold = fewest.wrapping_add(1) << 16;
+            let from = threshold.wrapping_sub(delta.wrapping_add(1 << log));
+            let bits = (fewest.wrapping_add(1) << 8).wrapping_sub((from << 8) >> log);
+            if bits >= bad {
+                return NEVER;
+            }
+            cost = cost.wrapping_add(counts[s].wrapping_mul(bits));
+        }
+    }
+    cost >> 8
+}
+
+/// FSE_optimalTableLog_internal, where `n` - 1 may be too small for `minus`, and then counts as
+/// large, as libzstd's does
+pub fn optimal_log(max_log: usize, n: usize, max: usize, minus: usize) -> usize {
+    let most = high_bit(n.wrapping_sub(1)).wrapping_sub(minus);
+    let mut log = max_log;
+    if most < log {
+        log = most;
+    }
+    let least = min_log(n, max);
+    if least > log {
+        log = least;
+    }
+    if log < 5 {
+        5
+    } else if log > 12 {
+        12
+    } else {
+        log
+    }
+}
+
+/// FSE_minTableLog
+fn min_log(n: usize, max: usize) -> usize {
+    (high_bit(n) + 1).min(high_bit(max) + 2)
+}
+
+/// FSE_normalizeCount: the points of each symbol, which sum to 2^log; `low` says that a symbol that
+/// is rare gets a probability of "less than 1"
+pub fn normalize(counts: &[usize; 64], total: usize, max: usize, log: usize, low: bool) -> Option<[usize; 64]> {
+    if total < 2 || log < 5 || log > 12 || log < min_log(total, max) {
+        return None;
+    }
+    let low_count = if low { LOW } else { 1 };
+    let scale = 62 - log;
+    let step = (1usize << 62) / total;
+    let v_step = 1usize << (scale - 20);
+    let size = 1usize << log;
+    let low_threshold = total >> log;
+    let mut norm = [0usize; 64];
+    // the points given so far
+    let mut given: usize = 0;
+    let mut largest = 0;
+    let mut largest_points = 0;
+    'symbols: for s in 0..64 {
+        let c = counts[s];
+        if s > max || c == 0 {
+            continue 'symbols;
+        }
+        if c <= low_threshold {
+            norm[s] = low_count;
+            given = given.wrapping_add(1);
+            continue 'symbols;
+        }
+        let scaled = c.wrapping_mul(step);
+        let mut points = scaled >> scale;
+        if points < 8 {
+            let rest = scaled.wrapping_sub(points << scale);
+            if rest > v_step.wrapping_mul(REST_TO_BEAT[points]) {
+                points = points.wrapping_add(1);
+            }
+        }
+        if points > largest_points {
+            largest_points = points;
+            largest = s;
+        }
+        norm[s] = points;
+        given = given.wrapping_add(points);
+    }
+    if given >= size.wrapping_add(norm[largest % 64] >> 1) {
+        return normalize_again(counts, total, max, log, low_count);
+    }
+    norm[largest % 64] = norm[largest % 64].wrapping_add(size).wrapping_sub(given);
+    Some(norm)
+}
+
+/// FSE_normalizeM2: "Secondary normalization method. To be used when primary method fails."
+fn normalize_again(
+    counts: &[usize; 64],
+    total: usize,
+    max: usize,
+    log: usize,
+    low_count: usize,
+) -> Option<[usize; 64]> {
+    let log = log % 32;
+    let size = 1usize << log;
+    let mut total = total;
+    let mut norm = [0usize; 64];
+    let mut distributed: usize = 0;
+    let low_threshold = total >> log;
+    let mut low_one = total.wrapping_mul(3) >> (log + 1);
+    'first: for s in 0..64 {
+        let c = counts[s];
+        if s > max || c == 0 {
+            continue 'first;
+        }
+        if c <= low_threshold {
+            norm[s] = low_count;
+        } else if c <= low_one {
+            norm[s] = 1;
+        } else {
+            norm[s] = LATER;
+            continue 'first;
+        }
+        distributed = distributed.wrapping_add(1);
+        total = total.wrapping_sub(c);
+    }
+    let mut left = size.wrapping_sub(distributed);
+    if left == 0 {
+        return Some(norm);
+    }
+    if total / left > low_one {
+        // "risk of rounding to zero"
+        let twice = left.wrapping_mul(2);
+        if twice == 0 {
+            return None;
+        }
+        low_one = total.wrapping_mul(3) / twice;
+        'second: for s in 0..64 {
+            if s <= max && norm[s] == LATER && counts[s] <= low_one {
+                norm[s] = 1;
+                distributed = distributed.wrapping_add(1);
+                total = total.wrapping_sub(counts[s]);
+            }
+        }
+        left = size.wrapping_sub(distributed);
+    }
+    if distributed == max.wrapping_add(1) {
+        // "all values are pretty poor": the most frequent gets the rest
+        let mut symbol = 0;
+        let mut most = 0;
+        'most: for s in 0..64 {
+            if s <= max && counts[s] > most {
+                symbol = s;
+                most = counts[s];
+            }
+        }
+        let points = norm[symbol % 64];
+        norm[symbol % 64] = if points == LOW { left.wrapping_sub(1) } else { points.wrapping_add(left) };
+        return Some(norm);
+    }
+    if total == 0 {
+        // "all of the symbols were low enough for the lowOne or lowThreshold"
+        'rounds: for _ in 0..4096 {
+            'round: for s in 0..64 {
+                if left == 0 {
+                    return Some(norm);
+                }
+                if s <= max && norm[s] > 0 && norm[s] != LOW {
+                    left = left.wrapping_sub(1);
+                    norm[s] = norm[s].wrapping_add(1);
+                }
+            }
+        }
+        return None;
+    }
+    let v_log = 62 - log;
+    let mid = (1usize << (v_log - 1)).wrapping_sub(1);
+    let step = (1usize << v_log).wrapping_mul(left).wrapping_add(mid) / total;
+    let mut so_far = mid;
+    'rest: for s in 0..64 {
+        if s <= max && norm[s] == LATER {
+            let end = so_far.wrapping_add(counts[s].wrapping_mul(step));
+            let points = (end >> v_log).wrapping_sub(so_far >> v_log);
+            if points < 1 {
+                return None;
+            }
+            norm[s] = points;
+            so_far = end;
+        }
+    }
+    Some(norm)
+}
+
+/// FSE_writeNCount: the table's description
+pub fn describe(norm: &[usize; 64], max: usize, log: usize) -> Option<Vec<u8>> {
+    if log < 5 || log > 12 {
+        return None;
+    }
+    let mut w = Writer::after(Vec::new(), 64);
+    w.put(log - 5, 4);
+    let size = 1usize << log;
+    let mut remaining = size.wrapping_add(1);
+    let mut threshold = size;
+    let mut width = log + 1;
+    // how many symbols have had 0 points since the last one that had some, but for the first of them
+    let mut zeros: usize = 0;
+    let mut after_zero = false;
+    'symbols: for s in 0..64 {
+        if s > max || remaining <= 1 {
+            break 'symbols;
+        }
+        let points = norm[s];
+        if after_zero {
+            if points == 0 {
+                zeros = zeros.wrapping_add(1);
+                continue 'symbols;
+            }
+            // 2-bit flags, each but the last a 3
+            'flags: for _ in 0..zeros / 3 {
+                w.put(3, 2);
+                w.flush();
+            }
+            w.put(zeros % 3, 2);
+            zeros = 0;
+        }
+        let (count, taken) = if points == LOW { (0, 1) } else { (points.wrapping_add(1), points) };
+        let limit = threshold.wrapping_mul(2).wrapping_sub(1).wrapping_sub(remaining);
+        remaining = remaining.wrapping_sub(taken);
+        let value = if count >= threshold { count.wrapping_add(limit) } else { count };
+        w.put(value, if value < limit { width.wrapping_sub(1) } else { width });
+        w.flush();
+        after_zero = count == 1;
+        if remaining < 1 || remaining > size.wrapping_add(1) {
+            return None;
+        }
+        'narrower: for _ in 0..16 {
+            if remaining < threshold {
+                width = width.wrapping_sub(1);
+                threshold = threshold >> 1;
+            }
+        }
+    }
+    if remaining != 1 {
+        return None;
+    }
+    Some(w.end())
+}
+
+/// FSE_buildCTable
+fn coder(norm: &[usize; 64], max: usize, log: usize) -> Coder {
+    let log = log % 10;
+    let size = 1usize << log;
+    let mask = size.wrapping_sub(1);
+    let mut symbols = [0u8; 512];
+    // where each symbol's states start
+    let mut cumul = [0usize; 65];
+    let mut high = mask;
+    'starts: for s in 0..64 {
+        let mut points = if s <= max { norm[s] } else { 0 };
+        if points == LOW {
+            symbols[high % 512] = s as u8;
+            high = high.wrapping_sub(1);
+            points = 1;
+        }
+        cumul[s + 1] = cumul[s].wrapping_add(points);
+    }
+    // FSE_TABLESTEP
+    let step = (size >> 1) + (size >> 3) + 3;
+    let mut position: usize = 0;
+    'spread: for s in 0..64 {
+        let points = if s <= max && norm[s] != LOW { norm[s] } else { 0 };
+        'points: for _ in 0..points {
+            symbols[position % 512] = s as u8;
+            position = position.wrapping_add(step) & mask;
+            'low: for _ in 0..512 {
+                if position <= high {
+                    break 'low;
+                }
+                position = position.wrapping_add(step) & mask;
+            }
+        }
+    }
+    let mut states = [0u16; 512];
+    let mut next = cumul;
+    'states: for u in 0..size {
+        let s = symbols[u % 512] as usize % 64;
+        states[next[s] % 512] = (size.wrapping_add(u) % 65536) as u16;
+        next[s] = next[s].wrapping_add(1);
+    }
+    let mut bits = [0usize; 64];
+    let mut find = [0usize; 64];
+    let mut total: usize = 0;
+    'symbols: for s in 0..64 {
+        let points = if s <= max { norm[s] } else { 0 };
+        if points == 0 {
+            bits[s] = ((log + 1) << 16).wrapping_sub(size);
+        } else if points == LOW || points == 1 {
+            bits[s] = (log << 16).wrapping_sub(size);
+            find[s] = total.wrapping_sub(1);
+            total = total.wrapping_add(1);
+        } else {
+            let most = log.wrapping_sub(high_bit(points - 1)) % 64;
+            bits[s] = (most << 16).wrapping_sub(points << most);
+            find[s] = total.wrapping_sub(points);
+            total = total.wrapping_add(points);
+        }
+    }
+    Coder { log, max, states, bits, find }
+}
+
+/// FSE_buildCTable_rle: the table of one symbol, whose state takes no bits
+fn single(max: usize) -> Coder {
+    Coder { log: 0, max, states: [0; 512], bits: [0; 64], find: [0; 64] }
+}
+
+fn copy(table: &Coder) -> Coder {
+    Coder { log: table.log, max: table.max, states: table.states, bits: table.bits, find: table.find }
+}
+
+impl Coder {
+    /// FSE_initCState2: the smallest state for the symbol
+    #[inline(always)]
+    fn first(&self, symbol: usize) -> usize {
+        let s = symbol % 64;
+        let delta = self.bits[s];
+        let bits = (delta.wrapping_add(1 << 15) >> 16) % 64;
+        let value = (bits << 16).wrapping_sub(delta);
+        self.states[(value >> bits).wrapping_add(self.find[s]) % 512] as usize
+    }
+
+    /// FSE_encodeSymbol: the state after the symbol, and how many low bits of the state before go
+    /// to the stream
+    #[inline(always)]
+    fn next(&self, state: usize, symbol: usize) -> (usize, usize) {
+        let s = symbol % 64;
+        let bits = (state.wrapping_add(self.bits[s]) >> 16) % 64;
+        (self.states[(state >> bits).wrapping_add(self.find[s]) % 512] as usize, bits)
+    }
+}
+
+/// ZSTD_encodeSequences: the bitstream, after the bytes
+#[inline(never)]
+fn encode(recs: &[(u64, u64)], ll: &Coder, of: &Coder, ml: &Coder, out: Vec<u8>) -> Vec<u8> {
+    let n = recs.len();
+    if n == 0 {
+        return out;
+    }
+    let mut w = Writer::after(out, n.wrapping_mul(4));
+    let (codes, extra) = recs[n - 1];
+    let mut sl = ll.first((codes % 256) as usize);
+    let mut so = of.first((codes >> 8) as usize % 256);
+    let mut sm = ml.first((codes >> 16) as usize % 256);
+    w.put(extra as usize, (codes >> 24) as usize % 64);
+    w.put((codes >> 32) as usize, (codes >> 8) as usize % 64);
+    w.flush();
+    let mut i = n - 1;
+    'seqs: while i > 0 {
+        i -= 1;
+        let (codes, extra) = recs[i];
+        let oc = (codes >> 8) as usize % 64;
+        let (no, bo) = of.next(so, oc);
+        let (nm, bm) = ml.next(sm, (codes >> 16) as usize % 64);
+        let (nl, bl) = ll.next(sl, codes as usize % 64);
+        w.put(so, bo);
+        w.put(sm, bm);
+        w.put(sl, bl);
+        so = no;
+        sm = nm;
+        sl = nl;
+        w.flush();
+        w.put(extra as usize, (codes >> 24) as usize % 64);
+        w.flush();
+        w.put((codes >> 32) as usize, oc);
+        w.flush();
+    }
+    w.put(sm, ml.log);
+    w.put(so, of.log);
+    w.put(sl, ll.log);
+    w.close()
+}
+
+/// FSE_compress_usingCTable, for the weights of a Huffman tree (4.2.1.2): two states take turns, the
+/// first one at the symbols of even index
+pub fn weights_stream(symbols: &[u8], norm: &[usize; 64], max: usize, log: usize, out: Vec<u8>) -> Vec<u8> {
+    let table = coder(norm, max, log);
+    let n = symbols.len();
+    if n < 3 {
+        return out;
+    }
+    let mut w = Writer::after(out, n);
+    let mut a = table.first(symbols[n - 1] as usize);
+    let mut b = table.first(symbols[n - 2] as usize);
+    // `a` is the state of the symbols of index n - 1, n - 3 ..
+    let mut i = n - 2;
+    'symbols: while i > 0 {
+        i -= 1;
+        let (next, bits) = table.next(a, symbols[i] as usize);
+        w.put(a, bits);
+        w.flush();
+        a = b;
+        b = next;
+    }
+    // the state that wrote the symbol of index 0 last is `b`, the first state of the two, which the
+    // decoder reads first
+    w.put(a, table.log);
+    w.put(b, table.log);
+    w.close()
+}
+
+/// The normalized counts of Predefined_Mode, their log and the last symbol: LL_defaultNorm,
+/// OF_defaultNorm and ML_defaultNorm
+fn default_norm(which: usize) -> ([usize; 64], usize, usize) {
+    if which == LL {
+        (LL_NORM, 6, 35)
+    } else if which == OF {
+        (OF_NORM, 5, 28)
+    } else {
+        (ML_NORM, 6, 52)
+    }
+}
+
+const LL_NORM: [usize; 64] = [
+    4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1, LOW, LOW,
+    LOW, LOW, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+const OF_NORM: [usize; 64] = [
+    1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, LOW, LOW, LOW, LOW, LOW, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+const ML_NORM: [usize; 64] = [
+    1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, LOW, LOW, LOW, LOW, LOW, LOW, LOW, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+
+/// FSE_normalizeCount's rtbTable
+const REST_TO_BEAT: [usize; 8] = [0, 473195, 504333, 520860, 550000, 700000, 750000, 830000];
+
+/// kInverseProbabilityLog256: -log2(x / 256) · 256
+static INVERSE_LOG: [u16; 256] = [
+    0,    2048, 1792, 1642, 1536, 1453, 1386, 1329, 1280, 1236, 1197, 1162,
+    1130, 1100, 1073, 1047, 1024, 1001, 980,  960,  941,  923,  906,  889,
+    874,  859,  844,  830,  817,  804,  791,  779,  768,  756,  745,  734,
+    724,  714,  704,  694,  685,  676,  667,  658,  650,  642,  633,  626,
+    618,  610,  603,  595,  588,  581,  574,  567,  561,  554,  548,  542,
+    535,  529,  523,  517,  512,  506,  500,  495,  489,  484,  478,  473,
+    468,  463,  458,  453,  448,  443,  438,  434,  429,  424,  420,  415,
+    411,  407,  402,  398,  394,  390,  386,  382,  377,  373,  370,  366,
+    362,  358,  354,  350,  347,  343,  339,  336,  332,  329,  325,  322,
+    318,  315,  311,  308,  305,  302,  298,  295,  292,  289,  286,  282,
+    279,  276,  273,  270,  267,  264,  261,  258,  256,  253,  250,  247,
+    244,  241,  239,  236,  233,  230,  228,  225,  222,  220,  217,  215,
+    212,  209,  207,  204,  202,  199,  197,  194,  192,  190,  187,  185,
+    182,  180,  178,  175,  173,  171,  168,  166,  164,  162,  159,  157,
+    155,  153,  151,  149,  146,  144,  142,  140,  138,  136,  134,  132,
+    130,  128,  126,  123,  121,  119,  117,  115,  114,  112,  110,  108,
+    106,  104,  102,  100,  98,   96,   94,   93,   91,   89,   87,   85,
+    83,   82,   80,   78,   76,   74,   73,   71,   69,   67,   66,   64,
+    62,   61,   59,   57,   55,   54,   52,   50,   49,   47,   46,   44,
+    42,   41,   39,   37,   36,   34,   33,   31,   30,   28,   26,   25,
+    23,   22,   20,   19,   17,   16,   14,   13,   11,   10,   8,    7,
+    5,    4,    2,    1,
+];

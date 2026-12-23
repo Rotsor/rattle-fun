@@ -1,0 +1,36 @@
+-- A backward bitstream as the encoder writes it: a list of bits, the first the lowest bit of the
+-- first byte. The decoder reads it from the end (`Rattle.format.specs.Back`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌
+from Rattle.format.specs.Parser use All
+from native.List use take
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- the k lowest bits of v, the lowest first
+unfoldable pub lsb : ℕ → ℕ → List ℕ
+lsb zero _ = []
+lsb (suc k) v = v % 2 ∷ lsb k (v / 2)
+
+-- each is a bit
+abbrev pub Bits : List ℕ → Type 0
+Bits = All (λ b. b < 2)
+
+-- the number of bits, the first the lowest
+unfoldable pub value : List ℕ → ℕ
+value [] = 0
+value (b ∷ bs) = b + 2 * value bs
+
+-- Each 8 bits make a byte, and the last byte holds those left, the 1, and zeros.
+unfoldable pub pack : List ℕ → List ℕ
+pack (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ rest) =
+    value (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ []) ∷ pack rest
+pack short = [ value (short ++ [ 1 ]) ]
+
+-- the bits of bytes, the lowest of the first byte first
+unfoldable pub bits : List ℕ → List ℕ
+bits [] = []
+bits (x ∷ xs) = lsb 8 x ++ bits xs
+
+-- the bits in the first `at` bytes of a buffer, then the `count` that wait in a word
+abbrev pub written : (buffer : List ℕ) (at word count : ℕ) → List ℕ
+written buffer at word count = bits (take at buffer) ++ lsb count word

@@ -1,0 +1,236 @@
+//! 3.1.1.3.1: the Literals_Section: a Compressed_Literals_Block, with a Huffman tree of the
+//! block's own, if that is shorter, else a Raw_Literals_Block. `huffman.rt` chooses the tree and
+//! each byte's code, unproved; here the decoder's own reading of the tree's description gives the
+//! table that each code is checked against, and the streams are written with the proved word
+//! writer.
+
+use format::{tree, Huffman};
+
+use crate::huffman;
+use crate::put;
+use crate::writer::{add, flush};
+
+ghost { use Rattle.format.specs.Literals as twin };
+ghost { from Rattle.format.specs.Huffman use Code };
+ghost { use Rattle.format.specs.Huffman as huff };
+ghost { from native.List use get_or };
+
+/// The section of the literals, before `tail`, the Sequences_Section. Whatever the tree of the
+/// blocks before, the decoder reads the literals from it and leaves the tail.
+pub fn section(lits: &[u8], tail: &[u8]) -> Vec<u8>
+    requires { length lits.now ≤ 131072 }
+    ensures {
+        (previous : Option Code) → (code : Option Code)
+            × (twin.literals previous (result ++ tail.now) ≡ Some ((lits.now, code), tail.now))
+    }
+{
+    match compressed(lits) {
+        Some(coded) => {
+            if coded.len() < lits.len() + 3 {
+                return coded;
+            }
+        }
+        None => {}
+    }
+    // Raw_Literals_Block, Size_Format 3 and Regenerated_Size
+    let mut out = Vec::with_capacity(131136);
+    put(&mut out, 12 + 16 * lits.len() as u64, 3);
+    out.extend_from_slice(lits);
+    out
+}
+
+/// A Compressed_Literals_Block of the literals: its header, the Huffman_Tree_Description, and 1
+/// stream for fewer than 1024 literals, else 4 with their Jump_Table
+fn compressed(lits: &[u8]) -> Option<Vec<u8>>
+    ensures {
+        (out : List ℕ) → result ≡ Some out → (tail : List ℕ) → (code : Code)
+            × ((previous : Option Code) → twin.literals previous (out ++ tail) ≡ Some ((lits.now, Some code), tail))
+    }
+{
+    let n = lits.len();
+    if n < 2 || n > 131072 {
+        return None;
+    }
+    let (desc, hints) = huffman::plan(lits)?;
+    let mut input: &[u8] = &desc;
+    let code = tree(&mut input)?;
+    if input.len() != 0 {
+        return None;
+    }
+    let codes = checked(&code, &hints);
+    if n < 1024 {
+        one_stream(lits, &desc, &code, &codes)
+    } else {
+        four_streams(lits, &desc, &code, &codes)
+    }
+}
+
+/// The block with Size_Format 0: 1 stream, and sizes of 10 bits
+fn one_stream(lits: &[u8], desc: &[u8], code: &Huffman, codes: &[u64]) -> Option<Vec<u8>>
+    requires { (huff.tree desc.now ≡ Some (code.now, [])) × specs.Codebook code.now codes.now }
+    ensures {
+        (out : List ℕ) → result ≡ Some out → (tail : List ℕ) → (code : Code)
+            × ((previous : Option Code) → twin.literals previous (out ++ tail) ≡ Some ((lits.now, Some code), tail))
+    }
+{
+    let n = lits.len();
+    let s = stream(lits, code, codes)?;
+    let size = desc.len() + s.len();
+    if n >= 1024 || size >= 1024 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(131136);
+    put(&mut out, (2 + 16 * n + (size << 14)) as u64, 3);
+    out.extend_from_slice(desc);
+    out.extend_from_slice(&s);
+    Some(out)
+}
+
+/// The block with 4 streams, the first 3 of (Regenerated_Size + 3) / 4 literals, and a Jump_Table
+/// of their sizes (3.1.1.3.1.6), with Size_Format 2 if the sizes fit in 14 bits, else 3
+fn four_streams(lits: &[u8], desc: &[u8], code: &Huffman, codes: &[u64]) -> Option<Vec<u8>>
+    requires { (huff.tree desc.now ≡ Some (code.now, [])) × specs.Codebook code.now codes.now }
+    ensures {
+        (out : List ℕ) → result ≡ Some out → (tail : List ℕ) → (code : Code)
+            × ((previous : Option Code) → twin.literals previous (out ++ tail) ≡ Some ((lits.now, Some code), tail))
+    }
+{
+    let n = lits.len();
+    if n < 1024 || n > 131072 {
+        return None;
+    }
+    let segment = (n + 3) / 4;
+    let s1 = stream(&lits[..segment], code, codes)?;
+    let s2 = stream(&lits[segment..2 * segment], code, codes)?;
+    let s3 = stream(&lits[2 * segment..3 * segment], code, codes)?;
+    let s4 = stream(&lits[3 * segment..], code, codes)?;
+    if s1.len() >= 65536 || s2.len() >= 65536 || s3.len() >= 65536 || s4.len() >= 131072 {
+        return None;
+    }
+    let size = desc.len() + 6 + s1.len() + s2.len() + s3.len() + s4.len();
+    let mut out = Vec::with_capacity(131136);
+    if n < 16384 && size < 16384 {
+        put(&mut out, (10 + 16 * n + (size << 18)) as u64, 4);
+    } else {
+        if size >= 262144 {
+            return None;
+        }
+        put(&mut out, (14 + 16 * n + (size << 22)) as u64, 5);
+    }
+    out.extend_from_slice(desc);
+    put(&mut out, s1.len() as u64, 2);
+    put(&mut out, s2.len() as u64, 2);
+    put(&mut out, s3.len() as u64, 2);
+    out.extend_from_slice(&s1);
+    out.extend_from_slice(&s2);
+    out.extend_from_slice(&s3);
+    out.extend_from_slice(&s4);
+    Some(out)
+}
+
+/// Each byte's code from the hints, v + 2^32 k, if the decoder's table agrees, else 0
+fn checked(code: &Huffman, hints: &[usize]) -> Vec<u64>
+    ensures { specs.Codebook code.now result }
+{
+    let max_bits = code.max_bits();
+    let mut codes: Vec<u64> = Vec::new();
+    'symbols: for s in 0..256 {
+        let mut entry: u64 = 0;
+        let weight = code.weight(s);
+        if weight >= 1 && weight <= max_bits && s < hints.len() {
+            let k = max_bits + 1 - weight;
+            let v = hints[s] % 2048;
+            let shift = max_bits - k;
+            if v < 1 << k {
+                let first = v << shift;
+                if first + (1 << shift) <= 1 << max_bits && agrees(code, s, first, 1 << shift) {
+                    entry = (v + (k << 32)) as u64;
+                }
+            }
+        }
+        codes.push(entry);
+    }
+    codes
+}
+
+/// Whether the table gives the symbol for each of the `count` numbers from `first`
+fn agrees(code: &Huffman, symbol: usize, first: usize, count: usize) -> bool
+    requires { (first + count ≤ 2 ^ code.now.0) × (first + count ≤ 2048) }
+    ensures { result ≡ true → (r : ℕ) → r < count → get_or code.now.2 (first + r) 0 ≡ symbol }
+{
+    'numbers: for r in 0..count {
+        if code.symbol_at(first + r) != symbol {
+            return false;
+        }
+    }
+    true
+}
+
+/// The stream (4.2.2) of the bytes: each one's code, from the last, then a 1
+fn stream(part: &[u8], code: &Huffman, codes: &[u64]) -> Option<Vec<u8>>
+    requires { specs.Codebook code.now codes.now }
+    ensures {
+        (bytes : List ℕ) → result ≡ Some bytes → (w : List ℕ) × specs.Coded code.now part.now w × (bytes ≡ specs.pack w)
+    }
+{
+    let len = part.len();
+    if len > 131072 {
+        return None;
+    }
+    // at most 11 bits each
+    let mut buffer: Vec<u8> = Vec::with_capacity(262160);
+    buffer.resize(len * 2 + 16, 0);
+    let mut at = 0;
+    let mut word: u64 = 0;
+    let mut count = 0;
+    let mut i = len;
+    'fours: while i >= 4 {
+        i -= 4;
+        let a = codes[part[i + 3] as usize];
+        let b = codes[part[i + 2] as usize];
+        let c = codes[part[i + 1] as usize];
+        let d = codes[part[i] as usize];
+        let ka = (a >> 32) as usize;
+        let kb = (b >> 32) as usize;
+        let kc = (c >> 32) as usize;
+        let kd = (d >> 32) as usize;
+        if ka == 0 || kb == 0 || kc == 0 || kd == 0 {
+            return None;
+        }
+        let (w1, c1) = add(word, count, a % (1 << 32), ka);
+        let (w2, c2) = add(w1, c1, b % (1 << 32), kb);
+        let (w3, c3) = add(w2, c2, c % (1 << 32), kc);
+        let (w4, c4) = add(w3, c3, d % (1 << 32), kd);
+        if at + 8 > buffer.len() {
+            return None;
+        }
+        let (a5, w5, c5) = flush(buffer.as_mut_slice(), at, w4, c4);
+        at = a5;
+        word = w5;
+        count = c5;
+    }
+    'ones: while i > 0 {
+        i -= 1;
+        let a = codes[part[i] as usize];
+        let ka = (a >> 32) as usize;
+        if ka == 0 {
+            return None;
+        }
+        let (w1, c1) = add(word, count, a % (1 << 32), ka);
+        if at + 8 > buffer.len() {
+            return None;
+        }
+        let (a2, w2, c2) = flush(buffer.as_mut_slice(), at, w1, c1);
+        at = a2;
+        word = w2;
+        count = c2;
+    }
+    // the 1 above the last bit
+    let (w1, c1) = add(word, count, 1, 1);
+    if at + 8 > buffer.len() {
+        return None;
+    }
+    let (end, _, left) = flush(buffer.as_mut_slice(), at, w1, c1);
+    buffer.truncate(if left > 0 { end + 1 } else { end });
+    Some(buffer)
+}

@@ -1,0 +1,86 @@
+-- The Sequences_Section as the decoder's twin reads it: Number_of_Sequences, the modes of
+-- Predefined_Mode, and the bitstream.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from Rattle.encoder.crate.proofs.Bytes use bytes-front
+from Rattle.encoder.crate.proofs.Reading use stream-pack
+from Rattle.encoder.specs use Bits, Encodes, count_bytes, ll_table, ml_table, of_table, pack, predefined
+from Rattle.format.specs.Bytes use bytes, from_le, number
+from Rattle.format.specs.Parser use and_then, next, with, if◌then◌else◌, ◌<?◌, ◌==◌
+from Rattle.format.specs.Fse use description, table
+from Rattle.format.specs.Sequences use Sequence, Tables, count, sequences
+from native.List use length
+from std.Bool use false, true
+from std.List use List, [], append-nil, append_assoc, reverse, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+number-two : (a b : ℕ) (rest : List ℕ) → number 2 (a ∷ b ∷ rest) ≡ some (a + 256 * (b + 256 * 0), rest)
+unfolding number and_then from_le
+number-two a b rest = rw (bytes-front (a ∷ b ∷ []) rest) refl
+
+-- Number_of_Sequences
+pub count-read : (n : ℕ) (rest : List ℕ) → 0 < n → n < 98048 → count (count_bytes n ++ rest) ≡ some (n, rest)
+unfolding and_then next if◌then◌else◌
+count-read n rest pos few =
+    let low : (n < 128) ⊎ (128 ≤ n) = omega in
+    elim low [
+      | inl one ↦
+          let c1 : (n <? 128) ≡ true = grind one in
+          rw (c1, c1) refl
+      | inr more ↦
+          let c1 : (n <? 128) ≡ false = grind more in
+          let mid : (n < 32512) ⊎ (32512 ≤ n) = omega in
+          elim mid [
+            | inl two ↦
+                let c2 : (n <? 32512) ≡ true = grind two in
+                let c3 : (n / 256 + 128 <? 128) ≡ false = grind in
+                let c4 : (n / 256 + 128 <? 255) ≡ true = grind two in
+                let e : (n / 256 + 128 - 128) * 256 + n % 256 ≡ n = omega in
+                rw (c1, c2, c3, c4, e) refl
+            | inr three ↦
+                let c2 : (n <? 32512) ≡ false = grind three in
+                let e : (n - 32512) % 256 + 256 * ((n - 32512) / 256 + 256 * 0) + 32512 ≡ n = omega (three, few) in
+                rw (c1, c2, number-two ((n - 32512) % 256) ((n - 32512) / 256) rest, e) refl
+          ]
+    ]
+
+-- The whole section, with the tables of Predefined_Mode
+pub section-read : (seqs : List Sequence) (w : List ℕ) (tables : Tables)
+    → 0 < length seqs → length seqs < 98048 → Bits w → Encodes ll_table of_table ml_table seqs w
+    → sequences tables ((count_bytes (length seqs) ++ [ 0 ]) ++ pack w) ≡ some (seqs, predefined)
+unfolding and_then with next if◌then◌else◌
+section-read seqs w tables some_seqs few bits enc =
+    let n = length seqs in
+    let read = count-read n ([ 0 ] ++ pack w) some_seqs few in
+    let nonzero : (n == 0) ≡ false = grind some_seqs in
+    let whole = rw (append-nil (reverse w)) at (enc []) in
+    rw (append_assoc (count_bytes n) [ 0 ] (pack w), read, nonzero, stream-pack w bits, whole) refl
+
+-- With FSE_Compressed_Mode for all three codes, the section reads no tables of the blocks before.
+pub free : (n : ℕ) (body : List ℕ) (t1 t2 : Tables) → 0 < n → n < 98048
+    → sequences t1 ((count_bytes n ++ [ 168 ]) ++ body) ≡ sequences t2 ((count_bytes n ++ [ 168 ]) ++ body)
+unfolding and_then with next if◌then◌else◌
+free n body t1 t2 pos few =
+    let read = count-read n ([ 168 ] ++ body) pos few in
+    let nonzero : (n == 0) ≡ false = grind pos in
+    rw (append_assoc (count_bytes n) [ 168 ] body, read, nonzero) refl
+
+-- The whole section, with FSE_Compressed_Mode for all three codes: their tables are those of the
+-- descriptions, and then the bitstream.
+pub custom-read : (seqs : List Sequence) (w body r1 r2 : List ℕ) (tables : Tables) (f1 f2 f3 : List ℕ × ℕ)
+    → 0 < length seqs → length seqs < 98048 → Bits w
+    → description 9 35 body ≡ some (f1, r1)
+    → description 8 31 r1 ≡ some (f2, r2)
+    → description 9 52 r2 ≡ some (f3, pack w)
+    → Encodes (table f1.0 f1.1) (table f2.0 f2.1) (table f3.0 f3.1) seqs w
+    → sequences tables ((count_bytes (length seqs) ++ [ 168 ]) ++ body)
+      ≡ some (seqs, (some (table f1.0 f1.1), some (table f2.0 f2.1), some (table f3.0 f3.1)))
+unfolding and_then with next if◌then◌else◌
+custom-read seqs w body r1 r2 tables f1 f2 f3 some_seqs few bits d1 d2 d3 enc =
+    let n = length seqs in
+    let read = count-read n ([ 168 ] ++ body) some_seqs few in
+    let nonzero : (n == 0) ≡ false = grind some_seqs in
+    let whole = rw (append-nil (reverse w)) at (enc []) in
+    rw (append_assoc (count_bytes n) [ 168 ] body, read, nonzero, d1, d2, d3, stream-pack w bits, whole) refl

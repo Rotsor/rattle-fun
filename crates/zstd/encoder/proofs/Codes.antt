@@ -1,0 +1,24 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Codes {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌, ◌%◌
+from Rattle.core.specs.Lemmas.Numbers.Integers.Bits use one_shifted
+from Rattle.encoder.crate.needs use codes-code-returns-then-extra-k-goal
+from Rattle.encoder.crate.proofs.Bytes use read-get_or
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, length
+from std.List use List
+from std.Option use some, some-injective
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+pub codes-code-returns-then-extra-k : codes-code-returns-then-extra-k-goal {𝓁}
+codes-code-returns-then-extra-k known c b k same =
+    let e = some-injective _ _ same in
+    let ec : known.codes.c ≡ c = ap (λ t. t.0) e in
+    let eb : known.extra.result ≡ b = ap (λ t. t.1) e in
+    let ek : known.element-bits.value ≡ k = ap (λ t. t.2) e in
+    let base = read-get_or known.args.baselines.now known.codes.c known.element-baselines.value (omega (known.if-c-len.is, known.len.ensures.value)) known.element-baselines.is in
+    let bits = read-get_or known.args.bits.now known.codes.c known.element-bits.value (omega (known.if-c-len-then-c-len.is, known.len-then-c-len.ensures.value)) known.element-bits.is in
+    let power = one_shifted known.element-bits.value 64 (omega known.if-k-lt32.is) in
+    rw (← ec, ← eb, ← ek)
+      (omega (base, known.extra.is, known.if-base-value.is), bits,
+       omega (known.if-extra-k.is, power, known.wide_words.address_space))

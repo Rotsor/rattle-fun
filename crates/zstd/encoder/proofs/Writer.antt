@@ -1,0 +1,364 @@
+-- The goals of `src/writer.rt`, and the bits of bytes: the bits of a word move to the buffer a
+-- whole byte at a time. After the zlib example's `lemmas` crate (BitLaws, Base, LittleEndian),
+-- Copyright 2026 Anthropic PBC, Apache-2.0.
+from RattleGenerated.Prelude use ThisTarget
+mod Writer {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.encoder.crate.needs {𝓁} as needs
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.encoder.specs.Bitstream use Bits, bits, lsb, pack, value, written
+from Rattle.format.specs.Parser use All
+from native.Bits use bit_or_comm, mul-two-pow-bit_or, mul-two-pow-lt-two-pow, two-pow-le-two-pow, two-pow-pos
+from native.List use
+    drop, get_elem?, get_or, get_or-append, get_or-append_right, length, length-append, length-eq-zero_iff,
+    length-replicate, length-take_of_le, replicate, take, take-nil, take-suc,
+    take-append, take-append_of_le, take_of_length-le
+from Rattle.core.specs.Traits.Clone use Appends, Relation, or_itself
+from Rattle.core.specs.Lemmas.Traits.Clone use length-clones
+from native.Nat use
+    add-mul-div_right, add-suc, add-zero, add_comm, div-add-mod', div-div-eq-div-mul, div-eq_of_lt,
+    div-lt_iff_lt-mul, div-one, mod-eq_of_lt, zero-mod, mod-lt, mul-add-mod_self_right, mul-le-mul_right,
+    pow-add, pow-suc, suc-mul
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- digits
+
+digits_div : (q : ℕ) {m r : ℕ} → r < m → (q * m + r) / m ≡ q
+digits_div q {m} {r} h =
+    ap (λ (x : ℕ). x / m) (add_comm (q * m) r)
+    ∙ add-mul-div_right r q {z = m} omega
+    ∙ omega (div-eq_of_lt h)
+
+digits_mod : (q : ℕ) {m r : ℕ} → r < m → (q * m + r) % m ≡ r
+digits_mod q {m} {r} h = mul-add-mod_self_right q m r ∙ mod-eq_of_lt h
+
+digits_lt : {q m r c : ℕ} → q < m → r < c → q * c + r < m * c
+digits_lt {q} {c = c} h k = omega (mul-le-mul_right c h, suc-mul q c)
+
+-- the two low digits, to the bases c and then m
+mod-mul : (n : ℕ) {m c : ℕ} → 0 < m → 0 < c → n % (m * c) ≡ (n / c % m) * c + n % c
+mod-mul n {m} {c} hm hc =
+    let parts : n ≡ n / c / m * (m * c) + (n / c % m * c + n % c) =
+      omega (div-add-mod' n c, ap (λ (x : ℕ). x * c) (div-add-mod' (n / c) m)) in
+    ap (λ (x : ℕ). x % (m * c)) parts
+    ∙ digits_mod (n / c / m) (digits_lt (mod-lt (n / c) hm) (mod-lt n hc))
+
+div-pow-suc : (v n : ℕ) → v / 2 ^ suc n ≡ v / 2 / 2 ^ n
+div-pow-suc v n =
+    let e : 2 ^ suc n ≡ 2 * 2 ^ n = omega in
+    ap (λ (x : ℕ). v / x) e ∙ sym (div-div-eq-div-mul v 2 (2 ^ n))
+
+pub shr_lt : {n : ℕ} (j k : ℕ) → n < 2 ^ (j + k) → n / 2 ^ k < 2 ^ j
+shr_lt {n} j k h =
+    (div-lt_iff_lt-mul (two-pow-pos k)).1 (subst (λ (x : ℕ). n < x) (pow-add 2 j k) h)
+
+pub joined_lt : (low high n k : ℕ) → low < 2 ^ n → high < 2 ^ k → high * 2 ^ n + low < 2 ^ (k + n)
+joined_lt low high n k small fits = omega (digits_lt fits small, pow-add 2 k n)
+
+-- `low | high << n`, in a word of w bits
+pub placed : (low high n k w : ℕ)
+    → low < 2 ^ n
+    → high < 2 ^ k
+    → k + n ≤ w
+    → bit_or low (high * 2 ^ n % 2 ^ w) ≡ high * 2 ^ n + low
+placed low high n k w small fits room =
+    ap (bit_or low) (mod-eq_of_lt (mul-two-pow-lt-two-pow k n w high fits room))
+    ∙ bit_or_comm low (high * 2 ^ n) ∙ mul-two-pow-bit_or n high low small
+
+-- ---- the low bits of a number
+
+pub lsb-mod : (k v : ℕ) → lsb k (v % 2 ^ k) ≡ lsb k v
+unfolding lsb
+lsb-mod zero v = refl
+lsb-mod (suc k) v =
+    let two : 0 < 2 = omega in
+    ap (λ (x : ℕ). lsb (suc k) x)
+      (ap (λ (x : ℕ). v % x) (pow-suc 2 k) ∙ mod-mul v (two-pow-pos k) two)
+    ∙ ap₂ (λ (x y : ℕ). x ∷ lsb k y) (digits_mod (v / 2 % 2 ^ k) (mod-lt v two))
+        (digits_div (v / 2 % 2 ^ k) (mod-lt v two))
+    ∙ ap (λ (l : List ℕ). v % 2 ∷ l) (lsb-mod k (v / 2))
+
+pub lsb-append : (j k v : ℕ) → lsb j v ++ lsb k (v / 2 ^ j) ≡ lsb (k + j) v
+unfolding lsb
+lsb-append zero k v = ap (lsb k) (div-one v) ∙ ap (λ (x : ℕ). lsb x v) (sym (add-zero k))
+lsb-append (suc j) k v =
+    ap (λ (l : List ℕ). v % 2 ∷ l)
+      (ap (λ (x : ℕ). lsb j (v / 2) ++ lsb k x) (div-pow-suc v j) ∙ lsb-append j k (v / 2))
+    ∙ ap (λ (x : ℕ). lsb x v) (sym (add-suc k j))
+
+pub lsb_joined :
+    (low high n k : ℕ) → low < 2 ^ n → lsb (n + k) (high * 2 ^ n + low) ≡ lsb n low ++ lsb k high
+lsb_joined low high n k small =
+    let x : ℕ = high * 2 ^ n + low in
+    ap (λ (m : ℕ). lsb m x) (add_comm n k)
+    ∙ sym (lsb-append n k x)
+    ∙ ap₂ (λ (a b : List ℕ). a ++ b) (sym (lsb-mod n x) ∙ ap (lsb n) (digits_mod high small))
+        (ap (lsb k) (digits_div high small))
+
+-- ---- buffers
+
+-- A Vec that `resize` grows from empty has the length asked for, whatever its items are.
+pub resized : {A : Type 0} (R : Relation A) (len : ℕ) (v : A) (new : List A)
+    → Appends (or_itself R) (take len []) (replicate (len - length {A = A} []) v) new → length new ≡ len
+resized R len v new (clones, are, whole) =
+    let lc = length-clones (or_itself R) (replicate (len - 0) v) clones are in
+    rw (whole, take-nil len, lc, length-replicate (len - 0) v) omega
+
+-- ---- bytes
+
+pub bits-of-append : (p q : List ℕ) → bits (p ++ q) ≡ bits p ++ bits q
+unfolding bits
+bits-of-append [] q = refl
+bits-of-append (x ∷ p) q =
+    ap (λ (l : List ℕ). lsb 8 x ++ l) (bits-of-append p q)
+    ∙ sym (append_assoc (lsb 8 x) (bits p) (bits q))
+
+pub bits-little_endian : (n v : ℕ) → bits (little_endian n v) ≡ lsb (n * 8) v
+unfolding bits lsb
+bits-little_endian zero v = refl
+bits-little_endian (suc n) v =
+    ap₂ (λ (a b : List ℕ). a ++ b) (lsb-mod 8 v) (bits-little_endian n (v / 256))
+    ∙ lsb-append 8 (n * 8) v
+    ∙ ap (λ (m : ℕ). lsb m v) (sym (suc-mul n 8))
+
+take-little_endian : (j n v : ℕ) → j ≤ n → take j (little_endian n v) ≡ little_endian j v
+take-little_endian zero n v h = refl
+take-little_endian (suc j) zero v h = absurd omega
+take-little_endian (suc j) (suc n) v h = ap (λ l. v % 256 ∷ l) (take-little_endian j n (v / 256) omega)
+
+get_or-little_endian : (j n v : ℕ) → j < n → get_or (little_endian n v) j 0 ≡ v / 2 ^ (j * 8) % 256
+get_or-little_endian zero zero v h = absurd omega
+get_or-little_endian zero (suc n) v h = ap (λ x. x % 256) (sym (div-one v))
+get_or-little_endian (suc j) zero v h = absurd omega
+get_or-little_endian (suc j) (suc n) v h =
+    let e : 2 ^ (suc j * 8) ≡ 256 * 2 ^ (j * 8) = ap (λ x. 2 ^ x) (suc-mul j 8 ∙ add_comm (j * 8) 8) ∙ pow-add 2 8 (j * 8) in
+    get_or-little_endian j n (v / 256) omega
+    ∙ ap (λ x. x % 256) (div-div-eq-div-mul v 256 (2 ^ (j * 8)) ∙ ap (λ x. v / x) (sym e))
+
+-- ---- a word stored, and its whole bytes moved on past
+
+-- after `chunk_at_mut` stores the word
+stored-written : (old : List ℕ) (at word count : ℕ) → at + 8 ≤ length old → count < 64 → word < 2 ^ count
+    → written (take at old ++ little_endian 8 word ++ drop (at + 8) old) (at + count / 8) (word / 2 ^ (count / 8 * 8)) (count % 8)
+      ≡ written old at word count
+stored-written old at word count room few fits =
+    let whole = count / 8 in
+    let A = take at old in
+    let LE = little_endian 8 word in
+    let D = drop (at + 8) old in
+    let front : length A ≡ at = length-take_of_le at old omega in
+    let le_len : length LE ≡ 8 = grind in
+    let first : take (at + whole) A ≡ A = take_of_length-le A (omega front) in
+    let second : take (at + whole - length A) LE ≡ little_endian whole word =
+        ap (λ k. take k LE) (omega front) ∙ take-little_endian whole 8 word omega in
+    let cut : take (at + whole) (A ++ LE ++ D) ≡ A ++ little_endian whole word =
+        take-append_of_le (at + whole) (A ++ LE) D (omega (length-append A LE, front, le_len))
+        ∙ take-append (at + whole) A LE
+        ∙ ap₂ (λ a b. a ++ b) first second in
+    let all : count % 8 + whole * 8 ≡ count = omega in
+    rw (cut, bits-of-append A (little_endian whole word), bits-little_endian whole word,
+        append_assoc (bits A) (lsb (whole * 8) word) (lsb (count % 8) (word / 2 ^ (whole * 8))),
+        lsb-append (whole * 8) (count % 8) word, all) refl
+
+-- the byte of the word's bits that wait
+stored-byte : (old : List ℕ) (at word count : ℕ) → at + 8 ≤ length old → count < 64 → word < 2 ^ count
+    → get_or (take at old ++ little_endian 8 word ++ drop (at + 8) old) (at + count / 8) 0 ≡ word / 2 ^ (count / 8 * 8)
+stored-byte old at word count room few fits =
+    let whole = count / 8 in
+    let A = take at old in
+    let LE = little_endian 8 word in
+    let D = drop (at + 8) old in
+    let front : length A ≡ at = length-take_of_le at old omega in
+    let le_len : length LE ≡ 8 = grind in
+    let all : count ≡ count % 8 + whole * 8 = omega in
+    let small : word / 2 ^ (whole * 8) < 2 ^ (count % 8) = shr_lt (count % 8) (whole * 8) (rw all at fits) in
+    get_or-append (A ++ LE) D 0 (at + whole) (omega (length-append A LE, front, le_len))
+    ∙ get_or-append_right A LE 0 (at + whole) (omega front)
+    ∙ ap (λ k. get_or LE k 0) (omega front)
+    ∙ get_or-little_endian whole 8 word omega
+    ∙ mod-eq_of_lt (omega (small, two-pow-le-two-pow (count % 8) 8 omega))
+
+-- ---- the bytes in the end: those that `pack` makes
+
+pub value-lsb : (k v : ℕ) → value (lsb k v) ≡ v % 2 ^ k
+unfolding value lsb
+value-lsb zero v = omega
+value-lsb (suc k) v =
+    let two : 0 < 2 = omega in
+    let split : v % 2 ^ suc k ≡ (v / 2 % 2 ^ k) * 2 + v % 2 =
+        ap (λ (x : ℕ). v % x) (pow-suc 2 k) ∙ mod-mul v (two-pow-pos k) two in
+    rw (value-lsb k (v / 2), split) omega
+
+pub value-append : (xs ys : List ℕ) → value (xs ++ ys) ≡ value xs + 2 ^ length xs * value ys
+unfolding value
+value-append [] ys = omega
+value-append (x ∷ xs) ys =
+    let e : 2 ^ length (x ∷ xs) ≡ 2 * 2 ^ length xs = omega in
+    rw (value-append xs ys, e) omega
+
+length-lsb : (k v : ℕ) → length (lsb k v) ≡ k
+unfolding lsb
+length-lsb zero v = refl
+length-lsb (suc k) v = ap suc (length-lsb k (v / 2))
+
+pub length-bits : (p : List ℕ) → length (bits p) ≡ length p * 8
+unfolding bits
+length-bits [] = refl
+length-bits (x ∷ p) = rw (length-append (lsb 8 x) (bits p), length-bits p) (omega (length-lsb 8 x))
+
+-- each is a byte
+abbrev pub Bytes : List ℕ → Type 0
+Bytes = All (λ b. b < 256)
+
+pub bytes-of : (xs : List ℕ) → ((i x : ℕ) → get_elem? xs i ≡ some x → x < 2 ^ 8) → Bytes xs
+bytes-of [] h = tt
+bytes-of (x ∷ xs) h = (h 0 x refl, bytes-of xs (λ i. h (suc i)))
+
+-- the last byte: the bits left, the 1, and zeros
+last-byte : (w B : List ℕ) (pad : ℕ) → Bytes B → pad < 8 → length w < 8
+    → bits B ≡ (w ++ [ 1 ]) ++ lsb pad 0 → B ≡ [ value (w ++ [ 1 ]) ]
+unfolding bits
+last-byte w [] pad bytes few short e =
+    absurd (omega (ap length e, length-append (w ++ [ 1 ]) (lsb pad 0), length-append w [ 1 ], length-lsb pad 0))
+last-byte w (x ∷ B) pad (small, bytes) few short e =
+    let lens : length B ≡ 0 = omega (ap length e, length-append (lsb 8 x) (bits B), length-lsb 8 x, length-bits B,
+        length-append (w ++ [ 1 ]) (lsb pad 0), length-append w [ 1 ], length-lsb pad 0) in
+    let none : B ≡ [] = (length-eq-zero_iff B).0 lens in
+    let e' : lsb 8 x ≡ (w ++ [ 1 ]) ++ lsb pad 0 = rw (append-nil (lsb 8 x)) at (rw none at e) in
+    let v : x ≡ value (w ++ [ 1 ]) =
+        sym (mod-eq_of_lt small) ∙ sym (value-lsb 8 x) ∙ ap value e'
+        ∙ value-append (w ++ [ 1 ]) (lsb pad 0) ∙ rw (value-lsb pad 0, zero-mod (2 ^ pad)) omega in
+    rw (none, v) refl
+
+-- Bytes whose bits are those written, then the 1, then zeros, are those that `pack` makes.
+pub pack-bits : (w B : List ℕ) (pad : ℕ) → Bytes B → pad < 8 → bits B ≡ (w ++ [ 1 ]) ++ lsb pad 0 → B ≡ pack w
+unfolding pack bits lsb value
+pack-bits (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ rest) [] pad bytes few e = absurd (cc e)
+pack-bits (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ rest) (x ∷ B) pad (small, bytes) few e =
+    let at = λ (j : ℕ). ap (λ l. get_or l j 0) e in
+    let more : bits B ≡ (rest ++ [ 1 ]) ++ lsb pad 0 = ap (drop 8) e in
+    let v : x ≡ b0 + 2 * (b1 + 2 * (b2 + 2 * (b3 + 2 * (b4 + 2 * (b5 + 2 * (b6 + 2 * (b7 + 2 * 0))))))) =
+        omega (small, at 0, at 1, at 2, at 3, at 4, at 5, at 6, at 7) in
+    rw (v, pack-bits rest B pad bytes few more) refl
+pack-bits [] B pad bytes few e = last-byte [] B pad bytes few omega e
+pack-bits (b0 ∷ []) B pad bytes few e = last-byte (b0 ∷ []) B pad bytes few omega e
+pack-bits (b0 ∷ b1 ∷ []) B pad bytes few e = last-byte (b0 ∷ b1 ∷ []) B pad bytes few omega e
+pack-bits (b0 ∷ b1 ∷ b2 ∷ []) B pad bytes few e = last-byte (b0 ∷ b1 ∷ b2 ∷ []) B pad bytes few omega e
+pack-bits (b0 ∷ b1 ∷ b2 ∷ b3 ∷ []) B pad bytes few e = last-byte (b0 ∷ b1 ∷ b2 ∷ b3 ∷ []) B pad bytes few omega e
+pack-bits (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ []) B pad bytes few e =
+    last-byte (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ []) B pad bytes few omega e
+pack-bits (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ []) B pad bytes few e =
+    last-byte (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ []) B pad bytes few omega e
+pack-bits (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ []) B pad bytes few e =
+    last-byte (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ []) B pad bytes few omega e
+
+-- ---- what is written
+
+-- Bits added to the word are added to what is written.
+pub written-add : (buffer : List ℕ) (at word count word' count' n v : ℕ)
+    → lsb count' word' ≡ lsb count word ++ lsb n v
+    → written buffer at word' count' ≡ written buffer at word count ++ lsb n v
+written-add buffer at word count word' count' n v e =
+    ap (λ l. bits (take at buffer) ++ l) e ∙ sym (append_assoc (bits (take at buffer)) (lsb count word) (lsb n v))
+
+pub Bits-lsb : (k v : ℕ) → Bits (lsb k v)
+unfolding lsb
+Bits-lsb zero v = tt
+Bits-lsb (suc k) v = (omega, Bits-lsb k (v / 2))
+
+pub Bits-append : (xs ys : List ℕ) → Bits xs → Bits ys → Bits (xs ++ ys)
+Bits-append [] ys _ h = h
+Bits-append (x ∷ xs) ys (hx, h) hy = (hx, Bits-append xs ys h hy)
+
+pub Bits-bits : (xs : List ℕ) → Bits (bits xs)
+unfolding bits
+Bits-bits [] = tt
+Bits-bits (x ∷ xs) = Bits-append (lsb 8 x) (bits xs) (Bits-lsb 8 x) (Bits-bits xs)
+
+pub Bits-written : (buffer : List ℕ) (at word count : ℕ) → Bits (written buffer at word count)
+Bits-written buffer at word count = Bits-append _ _ (Bits-bits (take at buffer)) (Bits-lsb count word)
+
+pub written-zero : (buffer : List ℕ) → written buffer 0 0 0 ≡ []
+unfolding bits lsb
+written-zero buffer = refl
+
+pub lsb-one : lsb 1 1 ≡ [ 1 ]
+unfolding lsb
+lsb-one = refl
+
+bits-one : (x : ℕ) → bits [ x ] ≡ lsb 8 x
+unfolding bits
+bits-one x = append-nil (lsb 8 x)
+
+bytes-take : (n : ℕ) (xs : List ℕ) → Bytes xs → Bytes (take n xs)
+bytes-take zero xs h = tt
+bytes-take (suc n) [] h = tt
+bytes-take (suc n) (x ∷ xs) (hx, h) = (hx, bytes-take n xs h)
+
+-- After the last flush, the bytes up to the word's bits that wait are those that `pack` makes of
+-- what was written before the 1.
+pub closed : (buffer : List ℕ) (at word count end : ℕ) (w : List ℕ) → count < 8 → word < 2 ^ count
+    → Bytes buffer → at + 1 ≤ length buffer → get_or buffer at 0 ≡ word
+    → ((count ≤ 0) × (end ≡ at)) ⊎ ((0 < count) × (end ≡ at + 1))
+    → written buffer at word count ≡ w ++ [ 1 ]
+    → take end buffer ≡ pack w
+unfolding lsb
+closed buffer at word count end w few fits bytes inside byte which e =
+    let front = take at buffer in
+    elim which [
+      | inl none ↦
+          let zero : count ≡ 0 = omega none.0 in
+          let e' : bits front ≡ (w ++ [ 1 ]) ++ lsb 0 0 =
+              sym (append-nil (bits front)) ∙ rw zero at e ∙ sym (append-nil (w ++ [ 1 ])) in
+          rw none.1 (pack-bits w front 0 (bytes-take at buffer bytes) omega e')
+      | inr some_left ↦
+          let one : at + 1 ≡ suc at = omega in
+          let next : take (at + 1) buffer ≡ front ++ [ word ] =
+              rw (one, ← byte) (take-suc buffer at 0 (omega inside)) in
+          let gone : word / 2 ^ count ≡ 0 = div-eq_of_lt fits in
+          let split : lsb count word ++ lsb (8 - count) 0 ≡ lsb 8 word =
+              let eight : 8 - count + count ≡ 8 = omega some_left.0 in
+              rw gone at (lsb-append count (8 - count) word) ∙ ap (λ k. lsb k word) eight in
+          let e' : bits (front ++ [ word ]) ≡ (w ++ [ 1 ]) ++ lsb (8 - count) 0 =
+              bits-of-append front [ word ] ∙ ap (λ l. bits front ++ l) (bits-one word ∙ sym split)
+              ∙ sym (append_assoc (bits front) (lsb count word) (lsb (8 - count) 0))
+              ∙ ap (λ l. l ++ lsb (8 - count) 0) e in
+          rw (some_left.1, next) (pack-bits w (front ++ [ word ]) (8 - count) (rw (sym next) (bytes-take (at + 1) buffer bytes)) omega e')
+    ]
+
+-- ---- the goals
+
+pub writer-add-returns : needs.writer-add-returns-goal
+writer-add-returns known =
+    let (small, fits, room) = known.requires in
+    let w = known.args.word in
+    let c = known.args.count in
+    let v = known.args.value in
+    let n = known.args.n in
+    let e : bit_or w (v * 2 ^ c % 2 ^ 64) ≡ v * 2 ^ c + w = placed w v c n 64 small fits (omega room) in
+    rw e (refl, rw (add_comm c n) (joined_lt w v c n small fits), lsb_joined w v c n small)
+
+pub writer-flush-returns : needs.writer-flush-returns-goal
+writer-flush-returns known =
+    let (room, fits, few) = known.requires in
+    let old = known.args.buffer.old in
+    let at = known.args.at in
+    let word = known.args.word in
+    let count = known.args.count in
+    let le : known.chunk_at_mut.result.new ≡ little_endian 8 word =
+        known.end-value ∙ known.to_le_bytes-chunk_at_mut.ensures.value in
+    let len8 : length known.chunk_at_mut.result.new ≡ 8 =
+        rw known.end-value known.to_le_bytes-chunk_at_mut.range-length in
+    let new : known.args.buffer.new ≡ take at old ++ little_endian 8 word ++ drop (at + 8) old =
+        known.end-buffer ∙ rw le at (known.chunk_at_mut.ensures.after len8) in
+    let whole_is = known.whole.is in
+    let all : count ≡ count % 8 + count / 8 * 8 = omega in
+    (ap (λ x. at + x) whole_is, refl,
+     rw whole_is (shr_lt (count % 8) (count / 8 * 8) (rw all at fits)),
+     known.ranges.buffer-last_length,
+     rw (new, whole_is) (stored-written old at word count room few fits),
+     rw (new, whole_is) (stored-byte old at word count room few fits))

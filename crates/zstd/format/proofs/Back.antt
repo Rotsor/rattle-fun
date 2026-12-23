@@ -1,0 +1,304 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Back {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use bit_and, log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.format.crate.needs {𝓁} as needs
+from Rattle.format.crate.proofs.Words use
+    byte-bit, drop-below, from_msb-append, from_msb-zeros, length-below, msb-window, number-below,
+    number-short, padded-long, padded-take
+from Rattle.format.specs.Parsing use err, failed, gave, held, no, ok, read, refused, yes
+from Rattle.format.specs.Back use below, bit, from_msb, number, padded, peek, skip, stream
+from Rattle.format.specs.Parser use
+    Parser, and_then, next, pure, times, if◌then◌else◌, ◌==◌, ◌>>=◌, ◌leaving◌, ◌≤?◌
+from native.Bits use bit_and-two-pow-sub-one, log2_self-le, mul-two-pow-lt-two-pow, two-pow-le-two-pow
+from native.List use
+    drop, get_or, get_or-drop, get_or-eq_default, get_or-replicate, get_or-set-ne, get_or-set_same, get_or-take,
+    length, length-eq-zero_iff, length-replicate, replicate, take, take_of_length-le
+from native.Nat use div-div-eq-div-mul, mod-eq_of_lt, pow-add, pow-succ', sub-zero
+from std.Bool use Bool, false, true
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from RattleLanguage.Target use address_space
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+low_bit : (n : ℕ) → bit_and n 1 ≡ n % 2
+low_bit = bit_and-two-pow-sub-one 1
+
+-- ---- back_bits
+
+-- The highest set bit of a byte is one of its 8.
+log2-byte : (x : ℕ) → x < 256 → log2 x < 8
+log2-byte zero small = omega
+log2-byte (suc x) small =
+    let at_most = log2_self-le (suc x) omega in
+    let cases : (log2 (suc x) < 8) ⊎ (8 ≤ log2 (suc x)) = omega in
+    elim cases [
+      | inl it ↦ it
+      | inr it ↦ absurd (omega (two-pow-le-two-pow 8 (log2 (suc x)) it))
+    ]
+
+mod _ where
+  unfolding stream if◌then◌else◌
+
+  pub back-back_bits-returns-in_err-last : needs.back-back_bits-returns-in_err-last-goal
+  back-back_bits-returns-in_err-last known =
+      let empty : length known.args.bytes.now ≡ 0 =
+        let none_at = rw known.in_err-last.is at known.last.ensures.value in omega (none_at) in
+      sym (rw empty refl)
+
+  pub back-back_bits-returns-in_err-require : needs.back-back_bits-returns-in_err-require-goal
+  back-back_bits-returns-in_err-require known =
+      let c = refused known.require.ensures.value known.in_err-require.is in
+      let at = rw known.in_ok-last.is at known.last.ensures.value in
+      let last_is = read known.args.bytes.now (length known.args.bytes.now - 1) at.1 in
+      let zero_last : get_or known.args.bytes.now (length known.args.bytes.now - 1) 0 ≡ 0 =
+        sym last_is ∙ grind (c, known.last-2.is) in
+      let some_bytes : (length known.args.bytes.now == 0) ≡ false = grind at.0 in
+      sym (rw (some_bytes, zero_last) refl)
+
+  pub back-back_bits-overflow_add-result : needs.back-back_bits-overflow_add-result-goal
+  back-back_bits-overflow_add-result known =
+      let few = log2-byte known.last-2.result (omega known.ranges-value-field-0.value) in
+      rw known.wide_words.address_space
+        (omega (known.len.ensures.value, known.ranges.bytes-length, known.highbit.ensures.value))
+
+  pub back-back_bits-invariant_of-result : needs.back-back_bits-invariant_of-result-goal
+  back-back_bits-invariant_of-result known =
+      let few = log2-byte known.last-2.result (omega known.ranges-value-field-0.value) in
+      let at = rw known.in_ok-last.is at known.last.ensures.value in
+      record { within = omega (known.len.ensures.value, known.highbit.ensures.value, at.0) }
+
+  pub back-back_bits-returns : needs.back-back_bits-returns-goal
+  back-back_bits-returns known =
+      let c = held known.require.ensures.value known.in_ok-require.is in
+      let at = rw known.in_ok-last.is at known.last.ensures.value in
+      let last_is : known.last-2.result ≡ get_or known.args.bytes.now (length known.args.bytes.now - 1) 0 =
+        known.last-2.is ∙ read known.args.bytes.now (length known.args.bytes.now - 1) at.1 in
+      let nonzero : (get_or known.args.bytes.now (length known.args.bytes.now - 1) 0 == 0) ≡ false =
+        grind (c, last_is) in
+      let some_bytes : (length known.args.bytes.now == 0) ≡ false = grind at.0 in
+      rw (some_bytes, nonzero, known.highbit.ensures.value, last_is, known.len.ensures.value) refl
+
+-- ---- left
+
+pub back-impl-BackBits-a-left-returns : needs.back-impl-BackBits-a-left-returns-goal
+back-impl-BackBits-a-left-returns known =
+    sym (ap length known.fields_of-self.is ∙ length-below _ _)
+
+-- ---- next
+
+mod _ where
+  unfolding next ◌leaving◌ below
+
+  pub back-impl-BackBits-a-next-returns-in_err-require-clause-twin :
+      needs.back-impl-BackBits-a-next-returns-in_err-require-clause-twin-goal
+  back-impl-BackBits-a-next-returns-in_err-require-clause-twin known =
+      let c = refused known.require.ensures.value known.in_err-require.is in
+      let none_left : known.fields_of-self.left ≡ 0 = grind c in
+      rw (known.fields_of-self.is, none_left) refl
+
+  pub back-impl-BackBits-a-next-overflow_sub-left :
+      needs.back-impl-BackBits-a-next-overflow_sub-left-goal
+  back-impl-BackBits-a-next-overflow_sub-left known =
+      grind (held known.require.ensures.value known.in_ok-require.is)
+
+  pub back-impl-BackBits-a-next-in_bounds-self-bytes :
+      needs.back-impl-BackBits-a-next-in_bounds-self-bytes-goal
+  back-impl-BackBits-a-next-in_bounds-self-bytes known =
+      let some_left : 1 ≤ known.fields_of-self.left =
+        grind (held known.require.ensures.value known.in_ok-require.is) in
+      omega known.invariant_of-self.within
+
+  pub back-impl-BackBits-a-next-returns-clause-twin :
+      needs.back-impl-BackBits-a-next-returns-clause-twin-goal
+  back-impl-BackBits-a-next-returns-clause-twin known =
+      let bytes = known.fields_of-self.bytes.now in
+      let some_left : 1 ≤ known.fields_of-self.left =
+        grind (held known.require.ensures.value known.in_ok-require.is) in
+      let more : suc (known.fields_of-self.left - 1) ≡ known.fields_of-self.left = omega in
+      let byte_is =
+        read bytes ((known.fields_of-self.left - 1) / 8) known.element-self-bytes.is in
+      rw (known.end-self, low_bit, byte_is)
+        (ap (λ n. next (below bytes n)) more ∙ ap next (sym known.fields_of-self.is))
+
+-- ---- number and peek, a word at a time (see Words.antt)
+
+mod _ where
+  unfolding ◌leaving◌
+
+  pub back-impl-BackBits-a-number-returns-in_err-require-clause-twin :
+      needs.back-impl-BackBits-a-number-returns-in_err-require-clause-twin-goal
+  back-impl-BackBits-a-number-returns-in_err-require-clause-twin known =
+      let c = refused known.require.ensures.value known.in_err-require.is in
+      let short : known.fields_of-self.left < known.args.k = grind c in
+      rw known.fields_of-self.is (sym (number-short _ _ _ short))
+
+  pub back-impl-BackBits-a-number-overflow_sub-left :
+      needs.back-impl-BackBits-a-number-overflow_sub-left-goal
+  back-impl-BackBits-a-number-overflow_sub-left known =
+      grind (held known.require.ensures.value known.in_ok-require.is)
+
+  pub back-impl-BackBits-a-number-returns-clause-twin :
+      needs.back-impl-BackBits-a-number-returns-clause-twin-goal
+  back-impl-BackBits-a-number-returns-clause-twin known =
+      let c = held known.require.ensures.value known.in_ok-require.is in
+      let fits : known.args.k ≤ known.fields_of-self.left = grind c in
+      let back : known.fields_of-self.left - known.args.k + known.args.k ≡ known.fields_of-self.left = omega in
+      let t = rw back at known.bits_at.ensures.twin in
+      rw (known.end-self, known.fields_of-self.is, number-below _ _ _ fits, t) refl
+
+take-length-below : (bytes : List ℕ) (n : ℕ) → take n (below bytes n) ≡ below bytes n
+take-length-below bytes n = take_of_length-le (below bytes n) (omega (length-below bytes n))
+
+zeros-at : (n i : ℕ) → get_or (replicate n zero) i zero ≡ zero
+zeros-at n i =
+    let cases : (i < n) ⊎ (n ≤ i) = omega in
+    elim cases [
+      | inl lt ↦ get_or-replicate 0 0 n lt
+      | inr ge ↦ get_or-eq_default (replicate n zero) zero (omega (length-replicate {A = ℕ} n 0))
+    ]
+
+-- the bits below `left`, read with 0s after them up to k
+peek-low : (bytes : List ℕ) (k left v : ℕ) → left ≤ k → v ≡ from_msb 0 (below bytes left)
+    → v * 2 ^ (k - left) ≡ peek k (below bytes left)
+peek-low bytes k left v le is =
+    let xs = below bytes left in
+    let len = length-below bytes left in
+    let long : padded k xs ≡ xs ++ replicate (k - left) 0 =
+      padded-long k xs (rw len le) ∙ ap (λ n. xs ++ replicate (k - n) 0) len in
+    ap (λ u. u * 2 ^ (k - left)) is
+    ∙ sym (from_msb-zeros (from_msb 0 xs) (k - left))
+    ∙ sym (from_msb-append 0 xs (replicate (k - left) 0))
+    ∙ ap (from_msb 0) (sym long)
+
+pub back-impl-BackBits-a-peek-returns-clause-twin : needs.back-impl-BackBits-a-peek-returns-clause-twin-goal
+back-impl-BackBits-a-peek-returns-clause-twin known =
+    let bytes = known.fields_of-self.bytes.now in
+    let left = known.fields_of-self.left in
+    let k = known.args.k in
+    let len = length-below bytes left in
+    rw known.fields_of-self.is (elim known.if-k-left.branch [
+      | inl way ↦
+          let back : left - k + k ≡ left = omega in
+          let t = rw back at way.bits_at.ensures.twin in
+          let p = padded-take k (below bytes left) (rw len way.if-k-left.is) in
+          way.value-is ∙ t ∙ ap (from_msb 0) (sym p)
+      | inr way ↦
+          let v = way.bits_at-else-k-left.result in
+          let start : 0 + left ≡ left = omega in
+          let t = rw (start, take-length-below bytes left) at way.bits_at-else-k-left.ensures.twin in
+          let small = mul-two-pow-lt-two-pow left (k - left) 64 v way.bits_at-else-k-left.ensures.fits omega in
+          let kept : v * 2 ^ (k - left) % address_space known.target ≡ v * 2 ^ (k - left) =
+            rw known.wide_words.address_space (mod-eq_of_lt small) in
+          way.value-is ∙ kept ∙ peek-low bytes k left v omega t
+    ])
+
+pub back-impl-BackBits-a-peek-returns-clause-fits : needs.back-impl-BackBits-a-peek-returns-clause-fits-goal
+back-impl-BackBits-a-peek-returns-clause-fits known =
+    let left = known.fields_of-self.left in
+    let k = known.args.k in
+    elim known.if-k-left.branch [
+      | inl way ↦ rw way.value-is way.bits_at.ensures.fits
+      | inr way ↦
+          let v = way.bits_at-else-k-left.result in
+          let fits = way.bits_at-else-k-left.ensures.fits in
+          let small = mul-two-pow-lt-two-pow left (k - left) 64 v fits omega in
+          let kept : v * 2 ^ (k - left) % address_space known.target ≡ v * 2 ^ (k - left) =
+            rw known.wide_words.address_space (mod-eq_of_lt small) in
+          rw (way.value-is, kept) (mul-two-pow-lt-two-pow left (k - left) k v fits omega)
+    ]
+
+-- ---- bits_at and word
+
+pub back-bits_at-returns-clause-twin : needs.back-bits_at-returns-clause-twin-goal
+back-bits_at-returns-clause-twin known =
+    let k = known.args.k in
+    let low = known.args.low in
+    let bytes = known.args.bytes.now in
+    let w = known.word.result in
+    let sh = low % 8 in
+    let wide = two-pow-le-two-pow k 32 known.requires.0 in
+    let kept : 1 * 2 ^ k % 2 ^ 64 ≡ 1 * 2 ^ k = mod-eq_of_lt (omega wide) in
+    let mask : 1 * 2 ^ k % address_space known.target ≡ 2 ^ k =
+      rw known.wide_words.address_space (kept ∙ omega) in
+    let bits : (i : ℕ) → i < k → bit bytes (low + i) ≡ w / 2 ^ sh / 2 ^ i % 2 =
+      λ i lt.
+        let j = (sh + i) / 8 in
+        let quot : (low + i) / 8 ≡ low / 8 + j = omega in
+        let rem : (low + i) % 8 ≡ (sh + i) % 8 = omega in
+        let dd : w / 2 ^ sh / 2 ^ i ≡ w / 2 ^ (sh + i) =
+          div-div-eq-div-mul w (2 ^ sh) (2 ^ i) ∙ ap (λ d. w / d) (sym (pow-add 2 sh i)) in
+        let b = byte-bit 8 w (sh + i) omega in
+        let at = known.word.ensures.value j omega in
+        let same : get_or bytes ((low + i) / 8) 0 / 2 ^ ((low + i) % 8) % 2 ≡ w / 2 ^ (sh + i) % 2 =
+          rw (quot, rem) (sym (b ∙ ap (λ u. u / 2 ^ ((sh + i) % 8) % 2) at)) in
+        same ∙ ap (λ u. u % 2) (sym dd) in
+    let window = msb-window bytes (w / 2 ^ sh) low k 0 bits in
+    rw (mask, bit_and-two-pow-sub-one k (w / 2 ^ sh)) (omega ∙ sym window)
+
+pub back-word-returns-then-len-ge8 : needs.back-word-returns-then-len-ge8-goal
+back-word-returns-then-len-ge8 known j lt =
+    rw (known.from_le_bytes.ensures.value.1, known.copy_chunk_at.ensures.value,
+        get_or-take {A = ℕ} 8 _ j 0 lt, get_or-drop) refl
+
+pub back-word-returns : needs.back-word-returns-goal
+back-word-returns known i lt =
+    let inv = known.bytes.invariant in
+    let done : known.bytes.j ≡ known.len-2.result - known.args.at = omega in
+    let cases : (i < known.bytes.j) ⊎ (known.bytes.j ≤ i) = omega in
+    rw known.from_le_bytes-2.ensures.value.1 (elim cases [
+      | inl before ↦ inv.0 i before
+      | inr after ↦
+          let past : length known.args.bytes.now ≤ known.args.at + i =
+            omega (known.len-2.ensures.value) in
+          inv.1 i after ∙ sym (get_or-eq_default _ 0 past)
+    ])
+
+-- ---- skip
+
+mod _ where
+  unfolding skip ◌leaving◌
+
+  pub back-impl-BackBits-a-skip-returns-in_err-require :
+      needs.back-impl-BackBits-a-skip-returns-in_err-require-goal
+  back-impl-BackBits-a-skip-returns-in_err-require known =
+      let c = refused known.require.ensures.value known.in_err-require.is in
+      let len = ap length known.fields_of-self.is ∙ length-below _ _ in
+      sym (no (rw (← len) at c))
+
+  pub back-impl-BackBits-a-skip-overflow_sub-left :
+      needs.back-impl-BackBits-a-skip-overflow_sub-left-goal
+  back-impl-BackBits-a-skip-overflow_sub-left known =
+      grind (held known.require.ensures.value known.in_ok-require.is)
+
+  pub back-impl-BackBits-a-skip-returns : needs.back-impl-BackBits-a-skip-returns-goal
+  back-impl-BackBits-a-skip-returns known =
+      let c = held known.require.ensures.value known.in_ok-require.is in
+      let len = ap length known.fields_of-self.is ∙ length-below _ _ in
+      let fits : known.args.k ≤ known.fields_of-self.left = grind c in
+      rw (known.end-self, yes (rw (← len) at c), known.fields_of-self.is,
+          drop-below _ _ _ fits)
+        refl
+
+pub back-word-bytes-init : needs.back-word-bytes-init-goal
+back-word-bytes-init known = (λ i lt. absurd omega, λ i le. zeros-at 8 i)
+
+pub back-word-bytes-preserved : needs.back-word-bytes-preserved-goal
+back-word-bytes-preserved known =
+    let j = known.bytes.j in
+    let chunk = known.bytes.chunk in
+    let v = known.element-bytes.value in
+    let inv = known.bytes.invariant in
+    let step : (j + 1) % address_space known.target ≡ suc j =
+      rw known.wide_words.address_space (omega (known.ranges-bytes.bytes-end, known.bytes-test.is)) in
+    let inside : j < length chunk =
+      omega (known.ranges-bytes.chunk-length, known.bytes-test.is, known.if-len-ge8.is, known.len.ensures.value,
+        known.len-2.ensures.value) in
+    rw step (
+      λ i lt.
+        let cases : (i < j) ⊎ (i ≡ j) = omega in
+        elim cases [
+          | inl before ↦ get_or-set-ne chunk j i v 0 (λ e. absurd omega) ∙ inv.0 i before
+          | inr same ↦ rw same (get_or-set_same chunk j v 0 inside ∙ read known.args.bytes.now (known.args.at + j) known.element-bytes.is)
+        ],
+      λ i le. get_or-set-ne chunk j i v 0 (λ e. absurd omega) ∙ inv.1 i omega)

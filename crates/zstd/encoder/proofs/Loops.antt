@@ -1,0 +1,43 @@
+-- What a parser's `loop` gives, from the turns that it takes: the encoder's view of the loops,
+-- from the steps it writes rather than from the input.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.format.specs.Parsing use Takes, shorter
+from Rattle.format.specs.Parser use Parser, Turn, again, and_then, at_most, done, loop, pure
+from native.List use length
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ {S : Type 0} (step : S → Parser (Turn S)) where
+  unfolding at_most and_then
+
+  -- The last turn
+  pub loop-done : {s t : S} {input rest : List ℕ}
+      → step s input ≡ some (done t, rest) → loop step s input ≡ some (t, rest)
+  loop-done is = rw is refl
+
+  bound-step : (n m : ℕ) (s : S) (input : List ℕ) (r : Option (Turn S × List ℕ)) → step s input ≡ r
+      → ((found : Turn S × List ℕ) → r ≡ some found → at_most step n found.0 found.1 ≡ at_most step m found.0 found.1)
+      → and_then (step s input) (at_most step n) ≡ and_then (step s input) (at_most step m)
+  bound-step n m s input none is _ = rw is refl
+  bound-step n m s input (some found) is each = rw is (each found refl)
+
+  mod _ (takes : (s : S) → Takes 1 (step s)) where
+    -- With more turns than input, the number of turns doesn't matter.
+    pub at_most-enough : (n m : ℕ) (t : Turn S) (input : List ℕ) → length input < n → length input < m
+        → at_most step n t input ≡ at_most step m t input
+    at_most-enough n m (done s) input _ _ = refl
+    at_most-enough zero m (again s) input few _ = absurd omega
+    at_most-enough (suc n) zero (again s) input _ few = absurd omega
+    at_most-enough (suc n) (suc m) (again s) input a b =
+        bound-step n m s input (step s input) refl λ found is.
+          let fewer = shorter ((takes s).after input found is) in
+          at_most-enough n m found.0 found.1 (omega (fewer, a)) (omega (fewer, b))
+
+    -- A turn that isn't the last: the loop goes on from where it left the input.
+    pub loop-again : {s t : S} {input rest : List ℕ}
+        → step s input ≡ some (again t, rest) → loop step s input ≡ loop step t rest
+    loop-again {s} {t} {input} {rest} is =
+        let fewer = shorter ((takes s).after input (again t, rest) is) in
+        rw is (at_most-enough (length input) (suc (length rest)) (again t) rest fewer omega)

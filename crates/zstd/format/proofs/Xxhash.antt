@@ -1,0 +1,113 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Xxhash {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+use Rattle.format.crate.needs {𝓁} as needs
+from Rattle.format.crate.proofs.Lists use at-get_or
+from Rattle.format.specs.Parser use if◌then◌else◌, ◌≤?◌
+from Rattle.format.specs.Xxhash use
+    avalanche, converge, eights, four, initial, merges, ones, prime5, stripe, stripes, wadd, xxh64
+from RattleLanguage.Target use address_space
+from native.List use drop, drop-drop, get_elem?, get_or, length, set
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The phases of the twin, each given by what it leaves
+xxh64-from : (input : List ℕ) (a1 : ℕ) (r1 : List ℕ) (a2 : ℕ) (r2 : List ℕ) (a3 : ℕ) (r3 : List ℕ) (a4 : ℕ)
+    → ◌≡◌ {A = ℕ × List ℕ}
+        (if 32 ≤? length input
+         then (converge (stripes (length input / 32) initial input).0, (stripes (length input / 32) initial input).1)
+         else (prime5, input))
+        (a1, r1)
+    → eights (length r1 / 8) (wadd a1 (length input)) r1 ≡ (a2, r2)
+    → four a2 r2 ≡ (a3, r3)
+    → ones (length r3) a3 r3 ≡ a4
+    → xxh64 input ≡ avalanche a4
+xxh64-from input a1 r1 a2 r2 a3 r3 a4 e1 e2 e3 e4 = rw (e1, e2, e3, e4) refl
+
+pub xxhash-xxh64-lanes-preserved : needs.xxhash-xxh64-lanes-preserved-goal
+xxhash-xxh64-lanes-preserved known =
+    let inv = known.lanes.invariant in
+    let i = known.lanes.i in
+    let r0 = known.stripes.rest.now in
+    let next : (i + 1) % address_space known.target ≡ suc i =
+      rw known.wide_words.address_space (omega known.lanes-test.is) in
+    let v_eq = at-get_or known.lanes.accs i 0 known.element-accs.is in
+    let acc_eq : set known.lanes.accs i known.round-accs.result ≡ stripe (suc i) known.stripes.accs r0 =
+      rw (known.round-accs.ensures.value, known.lane.ensures.value, inv.2, ← v_eq, inv.1) refl in
+    let more : 8 * i + 8 ≡ 8 * suc i = omega in
+    let rest_eq : known.borrow-lane.new.now ≡ drop (8 * suc i) r0 =
+      known.lane.ensures.rest ∙ ap (drop 8) inv.2 ∙ drop-drop 8 (8 * i) r0 ∙ ap (λ k. drop k r0) more in
+    rw next (inv.0, acc_eq, rest_eq)
+
+pub xxhash-xxh64-merges-preserved : needs.xxhash-xxh64-merges-preserved-goal
+xxhash-xxh64-merges-preserved known =
+    let i = known.merges.i in
+    let next : (i + 1) % address_space known.target ≡ suc i =
+      rw known.wide_words.address_space (omega known.merges-test.is) in
+    rw (next, known.merge-acc.ensures.value, known.merges.invariant,
+        ← at-get_or known.stripes.accs i 0 known.element-accs-5.is) refl
+
+pub xxhash-xxh64-returns : needs.xxhash-xxh64-returns-goal
+unfolding if◌then◌else◌
+xxhash-xxh64-returns known =
+    let input = known.args.input.now in
+    let e1 : ◌≡◌ {A = ℕ × List ℕ}
+          (if 32 ≤? length input
+           then (converge (stripes (length input / 32) initial input).0,
+                 (stripes (length input / 32) initial input).1)
+           else (prime5, input))
+          (known.if-len-ge32.acc, known.if-len-ge32.rest.now) =
+      elim known.if-len-ge32.branch [
+        | inl way ↦
+            let c : (32 ≤? length input) ≡ true = grind (way.if-len-ge32.is, known.len.ensures.value) in
+            let init_eq : way.wrapping_add.result ∷ 14029467366897019727 ∷ 0 ∷ way.wrapping_sub.result ∷ []
+                ≡ initial =
+              rw (way.wrapping_add.ensures.value, way.wrapping_sub.ensures.value) refl in
+            let len0 : length way.stripes.rest.now / 32 ≡ 0 =
+              omega (way.stripes-test.is, way.len-then-len-ge32.ensures.value) in
+            let sfin : stripes (length input / 32) initial input ≡ (way.stripes.accs, way.stripes.rest.now) =
+              rw init_eq at (sym way.stripes.invariant
+                ∙ ap (λ k. stripes k way.stripes.accs way.stripes.rest.now) len0) in
+            let four_i : way.merges.i ≡ 4 = omega (way.merges-test.is, way.merges.is-between) in
+            let mfin : way.merges.acc ≡ converge way.stripes.accs =
+              rw (four_i, way.wrapping_add-acc.ensures.value, way.wrapping_add-then-len-ge32-2.ensures.value,
+                  way.wrapping_add-then-len-ge32.ensures.value, way.rotate_left.ensures.value,
+                  way.rotate_left-then-len-ge32.ensures.value, way.rotate_left-then-len-ge32-2.ensures.value,
+                  way.rotate_left-then-len-ge32-3.ensures.value,
+                  ← at-get_or way.stripes.accs 0 0 way.element-accs.is,
+                  ← at-get_or way.stripes.accs 1 0 way.element-accs-2.is,
+                  ← at-get_or way.stripes.accs 2 0 way.element-accs-3.is,
+                  ← at-get_or way.stripes.accs 3 0 way.element-accs-4.is) at way.merges.invariant in
+            rw (c, sfin, way.acc-is, way.rest-is, mfin) refl
+        | inr way ↦
+            let c : (32 ≤? length input) ≡ false = grind (way.if-len-ge32.is, known.len.ensures.value) in
+            rw (c, way.acc-is, way.rest-is) refl
+      ] in
+    let len8 : length known.eights.rest.now / 8 ≡ 0 = omega (known.eights-test.is, known.len-3.ensures.value) in
+    let e2 : eights (length known.if-len-ge32.rest.now / 8) (wadd known.if-len-ge32.acc (length input))
+          known.if-len-ge32.rest.now
+        ≡ (known.eights.acc, known.eights.rest.now) =
+      rw (known.wrapping_add-acc-2.ensures.value, known.len-2.ensures.value) at
+        (sym known.eights.invariant ∙ ap (λ k. eights k known.eights.acc known.eights.rest.now) len8) in
+    let e3 : four known.eights.acc known.eights.rest.now ≡ (known.if-len-ge4.acc, known.if-len-ge4.rest.now) =
+      elim known.if-len-ge4.branch [
+        | inl way ↦
+            let c : (4 ≤? length known.eights.rest.now) ≡ true = grind (way.if-len-ge4.is, known.len-4.ensures.value) in
+            rw (c, way.acc-is, way.rest-is, way.wrapping_add-acc-then-len-ge4.ensures.value,
+                way.wrapping_mul-then-len-ge4-2.ensures.value, way.rotate_left-then-len-ge4.ensures.value,
+                way.wrapping_mul-then-len-ge4.ensures.value, way.lane-then-len-ge4.ensures.value,
+                way.lane-then-len-ge4.ensures.rest) refl
+        | inr way ↦
+            let c : (4 ≤? length known.eights.rest.now) ≡ false = grind (way.if-len-ge4.is, known.len-4.ensures.value) in
+            rw (c, way.acc-is, way.rest-is) refl
+      ] in
+    let len1 : length known.ones.rest.now ≡ 0 = omega (known.ones-test.is, known.len-5.ensures.value) in
+    let e4 : ones (length known.if-len-ge4.rest.now) known.if-len-ge4.acc known.if-len-ge4.rest.now ≡ known.ones.acc =
+      sym known.ones.invariant ∙ ap (λ k. ones k known.ones.acc known.ones.rest.now) len1 in
+    let e5 : bit_xor known.wrapping_mul-acc-3.result (known.wrapping_mul-acc-3.result / 2 ^ 32)
+        ≡ avalanche known.ones.acc =
+      rw (known.wrapping_mul-acc-3.ensures.value, known.wrapping_mul-acc-2.ensures.value) refl in
+    e5 ∙ sym (xxh64-from input _ _ _ _ _ _ _ e1 e2 e3 e4)

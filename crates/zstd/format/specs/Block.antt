@@ -1,0 +1,28 @@
+-- 3.1.1.3: the content of a Compressed_Block
+
+from Prim.Native.Nat use ℕ
+from Rattle.format.specs.Huffman use Code
+from Rattle.format.specs.Literals use literals
+from Rattle.format.specs.Parser use and_then, with
+from Rattle.format.specs.Sequences use Tables, execute, sequences
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+-- What a compressed block needs from those before it in its frame: "the previous Huffman tree",
+-- "previous FSE decoding tables" and the "recent offsets", the most recent first
+abbrev pub State : Type 0
+State = Option Code × Tables × List ℕ
+
+-- "For the first block, the starting offset history is populated with the following values:
+-- Repeated_Offset1 (1), Repeated_Offset2 (4), and Repeated_Offset3 (8)."
+abbrev pub first_state : State
+first_state = (none, (none, none, none), 1 ∷ 4 ∷ 8 ∷ [])
+
+-- The state after the block, and `out`, the frame's bytes before it, with the block's after them.
+-- The literals section comes first, and the sequences section is the rest.
+abbrev pub compressed : (content : List ℕ) (room : ℕ) → State → List ℕ → Option (State × List ℕ)
+compressed content room state out =
+    and_then (literals state.0 content) λ found rest.
+    with (sequences state.1 rest) λ decoded.
+    with (execute found.0 decoded.0 state.2 room out) λ done.
+    some ((found.1, decoded.1, done.1), done.0)

@@ -1,0 +1,83 @@
+//! RFC 8878, 3.1.1.3.1: the Literals_Section of a compressed block.
+
+use crate::back::back_bits;
+use crate::bytes::{next, number, take};
+use crate::huffman::{Huffman, tree};
+use crate::parser::require;
+
+ghost { use Rattle.format.specs.Literals as twin };
+ghost { from Rattle.format.specs.Parser use extend, pair, ◌gives◌, ◌leaving◌ };
+
+/// The literals. A Compressed_Literals_Block sets the tree that a later Treeless_Literals_Block uses.
+pub fn literals(input: &mut &[u8], previous: &mut Option<Huffman>) -> Option<Vec<u8>>
+    ensures { pair result previous.new leaving input.new.now ≡ twin.literals previous.old input.old.now }
+{
+    let first = *input.first()? as usize;
+    let kind = first & 3;
+    let format = first >> 2 & 3;
+    if kind < 2 {
+        let regenerated = match format {
+            1 => number(input, 2)? >> 4,
+            3 => number(input, 3)? >> 4,
+            _ => number(input, 1)? >> 3,
+        };
+        if kind == 0 {
+            Some(take(input, regenerated)?.to_vec())
+        } else {
+            let byte = next(input)?;
+            Some(vec![byte; regenerated])
+        }
+    } else {
+        // the number of streams, the header's bytes, and the bits of each size
+        let (streams, header_size, width) = match format {
+            0 => (1usize, 3usize, 10usize),
+            1 => (4, 3, 10),
+            2 => (4, 4, 14),
+            _ => (4, 5, 18),
+        };
+        let header = number(input, header_size)?;
+        let regenerated = header >> 4 & ((1usize << width) - 1);
+        let compressed = header >> (4 + width);
+        let mut content = take(input, compressed)?;
+        if kind == 2 {
+            *previous = Some(tree(&mut content)?);
+        }
+        let code = previous.as_ref()?;
+        let mut out = Vec::with_capacity(regenerated);
+        if streams == 1 {
+            stream(code, content, regenerated, &mut out)?;
+        } else {
+            four_streams(code, content, regenerated, &mut out)?;
+        }
+        Some(out)
+    }
+}
+
+/// 3.1.1.3.1.6: the Jump_Table gives the sizes of the first 3 streams, and each of those decodes
+/// (Regenerated_Size + 3) / 4 bytes.
+fn four_streams(code: &Huffman, mut content: &[u8], regenerated: usize, out: &mut Vec<u8>) -> Option<()>
+    requires { (length content.now < 2 ^ 32) × (regenerated < 2 ^ 32) }
+    ensures { result gives out.new ≡ extend out.old (twin.four_streams code.now content.now regenerated) }
+{
+    let size1 = number(&mut content, 2)?;
+    let size2 = number(&mut content, 2)?;
+    let size3 = number(&mut content, 2)?;
+    let segment = (regenerated + 3) / 4;
+    require(3 * segment <= regenerated)?;
+    stream(code, take(&mut content, size1)?, segment, out)?;
+    stream(code, take(&mut content, size2)?, segment, out)?;
+    stream(code, take(&mut content, size3)?, segment, out)?;
+    stream(code, content, regenerated - 3 * segment, out)
+}
+
+/// 4.2.2: `count` symbols, after which the stream must have been read to its start
+fn stream(code: &Huffman, bytes: &[u8], count: usize, out: &mut Vec<u8>) -> Option<()>
+    requires { length bytes.now < 2 ^ 32 }
+    ensures { result gives out.new ≡ extend out.old (twin.stream code.now bytes.now count) }
+{
+    let mut bits = back_bits(bytes)?;
+    'symbols: for _ in 0..count {
+        out.push(code.symbol(&mut bits)?);
+    }
+    require(bits.left() == 0)
+}

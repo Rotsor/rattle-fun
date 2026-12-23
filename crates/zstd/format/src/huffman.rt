@@ -1,0 +1,184 @@
+//! RFC 8878, 4.2: Huffman coding of literals.
+
+use crate::back::{BackBits, back_bits};
+use crate::bytes::{next, take};
+use crate::fse::{Table, description};
+use crate::parser::{highbit, require};
+use core::marker::Model;
+
+ghost { use Rattle.format.specs.Huffman as twin };
+ghost { use Rattle.format.specs.Fse as fse };
+ghost { from Rattle.format.specs.Parser use All, seen, ◌leaving◌ };
+ghost { from native.List use get_or };
+ghost { from std.List use map };
+
+/// A prefix code, given by each symbol's weight.
+#[derive(Drop)]
+pub struct Huffman {
+    /// Max_Number_of_Bits
+    max_bits: usize,
+    /// Each symbol's weight, the last one's included
+    weights: Vec<usize>,
+    /// The symbol whose code begins each number of max_bits bits
+    table: Vec<u8>,
+    /// and the bits of its code, Max_Number_of_Bits + 1 - its weight, so that a symbol takes one
+    /// lookup of each
+    widths: Vec<u8>,
+    ghost fits: {
+        (max_bits ≤ 11) × (length table ≡ 2 ^ max_bits) × All (λ s. s < length weights) table
+        × All (λ w. w ≤ max_bits + 1) weights
+        × (widths ≡ map (λ s. max_bits + 1 - get_or weights s 0) table)
+    },
+}
+
+impl Model for Huffman {
+    ghost Value = { twin.Code };
+    ghost Huffman = { λ max_bits weights table widths. (max_bits, weights, table) };
+}
+
+impl Huffman {
+    /// 4.2.2: "Reading the highest Max_Number_of_Bits bits, it's possible to compare the extracted
+    /// value to the decoding table, determining the symbol to decode and number of bits to discard."
+    pub fn symbol(&self, bits: &mut BackBits) -> Option<u8>
+        ensures { result leaving bits.new ≡ twin.symbol self.now bits.old }
+    {
+        let at = bits.peek(self.max_bits);
+        let symbol = self.table[at];
+        bits.skip(self.widths[at] as usize)?;
+        Some(symbol)
+    }
+
+    /// Max_Number_of_Bits, for an encoder
+    pub fn max_bits(&self) -> usize
+        ensures { (result ≡ self.now.0) × (result ≤ 11) }
+    {
+        self.max_bits
+    }
+
+    /// The symbol whose code begins the number `at` of Max_Number_of_Bits bits, for an encoder
+    pub fn symbol_at(&self, at: usize) -> usize
+        requires { at < 2 ^ self.now.0 }
+        ensures { result ≡ get_or self.now.2 at 0 }
+    {
+        self.table[at] as usize
+    }
+
+    /// A symbol's weight, or 0 past the last, for an encoder
+    pub fn weight(&self, symbol: usize) -> usize
+        ensures { result ≡ get_or self.now.1 symbol 0 }
+    {
+        if symbol < self.weights.len() { self.weights[symbol] } else { 0 }
+    }
+}
+
+/// 4.2.1: the Huffman_Tree_Description
+pub fn tree(input: &mut &[u8]) -> Option<Huffman>
+    ensures { result leaving input.new.now ≡ twin.tree input.old.now }
+{
+    let header = next(input)? as usize;
+    let weights = if header < 128 {
+        fse_weights(take(input, header)?)?
+    } else {
+        let count = header - 127;
+        direct_weights(take(input, (count + 1) / 2)?, count)
+    };
+    code(weights)
+}
+
+/// 4.2.1.1: 4 bits each, the first in the high half of a byte
+fn direct_weights(bytes: &[u8], count: usize) -> Vec<usize>
+    ensures { result ≡ twin.direct_weights bytes.now count }
+{
+    let mut weights = Vec::new();
+    for &byte in bytes {
+        weights.push(byte as usize >> 4);
+        weights.push(byte as usize & 15);
+    }
+    weights.truncate(count);
+    weights
+}
+
+/// 4.2.1.2: two states share a table and take turns, until a state would need more bits than are
+/// left. Then the other state's symbol ends the weights, of which there are at most 255.
+fn fse_weights(mut bytes: &[u8]) -> Option<Vec<usize>>
+    requires { length bytes.now < 2 ^ 32 }
+    ensures twin { result ≡ twin.fse_weights bytes.now }
+    ensures fits { (ws : List ℕ) → result ≡ Some ws → length ws ≤ 255 }
+{
+    let (values, log) = description(&mut bytes, 6, 255)?;
+    let table = Table::new(&values, log);
+    let mut bits = back_bits(bytes)?;
+    let mut state = table.first(&mut bits)?;
+    let mut other = table.first(&mut bits)?;
+    let mut weights = Vec::new();
+    'turns: loop {
+        require(weights.len() < 255)?;
+        weights.push(table.symbol(state));
+        if table.bits(state) > bits.left() {
+            require(weights.len() < 255)?;
+            weights.push(table.symbol(other));
+            return Some(weights);
+        }
+        let next = table.update(state, &mut bits)?;
+        state = other;
+        other = next;
+    }
+}
+
+/// 4.2.1 and 4.2.1.3: the last symbol's weight completes the sum of 2^(Weight - 1) to a power of
+/// 2, whose log is Max_Number_of_Bits - 1. The codes are given in order, from the lowest weight
+/// up, and within a weight from the lowest symbol up. A code of Max_Number_of_Bits + 1 - Weight
+/// bits begins 2^(Weight - 1) of the numbers of Max_Number_of_Bits bits.
+fn code(mut weights: Vec<usize>) -> Option<Huffman>
+    requires { length weights ≤ 255 }
+    ensures { result ≡ twin.code weights }
+{
+    let mut sum = 0;
+    for &weight in &weights {
+        // "This specification limits the maximum code length to 11 bits."
+        require(weight <= 11)?;
+        if weight > 0 {
+            sum += 1 << (weight - 1);
+        }
+    }
+    require(sum > 0)?;
+    let max_bits = highbit(sum) + 1;
+    require(max_bits <= 11)?;
+    let rest = (1 << max_bits) - sum;
+    require(rest == 1 << highbit(rest))?;
+    weights.push(highbit(rest) + 1);
+    let mut table = Vec::new();
+    for weight in 1..max_bits + 1 {
+        of_weight(&weights, weight, &mut table);
+    }
+    let widths = widths(&table, &weights, max_bits);
+    Some(Huffman { max_bits, weights, table, widths })
+}
+
+/// The bits of the code of each symbol in the table
+fn widths(table: &[u8], weights: &[usize], max_bits: usize) -> Vec<u8>
+    requires { max_bits ≤ 11 }
+    ensures { result ≡ map (λ s. max_bits + 1 - get_or weights.now s 0) table.now }
+{
+    let mut widths = Vec::new();
+    for &symbol in table {
+        let s = symbol as usize;
+        let weight = if s < weights.len() { weights[s] } else { 0 };
+        widths.push((max_bits + 1).saturating_sub(weight) as u8);
+    }
+    widths
+}
+
+/// Each symbol of the weight, as many times as its code begins numbers
+fn of_weight(weights: &[usize], weight: usize, table: &mut Vec<u8>)
+    requires { (length weights.now ≤ 256) × (1 ≤ weight) × (weight ≤ 11) }
+    ensures { table.new ≡ table.old ++ twin.of_weight weight 0 weights.now }
+{
+    for symbol in 0..weights.len() {
+        if weights[symbol] == weight {
+            'copies: for _ in 0..1usize << (weight - 1) {
+                table.push(symbol as u8);
+            }
+        }
+    }
+}

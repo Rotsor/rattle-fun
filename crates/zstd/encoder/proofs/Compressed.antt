@@ -1,0 +1,112 @@
+-- 3.1.1.3: a Compressed_Block with the literals and sequences of the matcher, as the decoder's twin
+-- reads it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from Rattle.encoder.crate.proofs.Bytes use bytes-front, length-little_endian, number-little_endian
+from Rattle.encoder.specs use Executes, Rep, Step, little_endian, predefined, recent, room, turn
+from Rattle.format.specs.Block use State, compressed
+from Rattle.format.specs.Bytes use bytes, number
+from Rattle.format.specs.Frame use block, content
+from Rattle.format.specs.Huffman use Code
+from Rattle.format.specs.Literals use literals
+from Rattle.format.specs.Parser use and_then, with, if◌then◌else◌, ◌<?◌, ◌==◌, ◌>>=◌, ◌>>◌, ◌≤?◌
+from Rattle.format.specs.Sequences use Sequence, Tables, sequences
+from native.List use get_elem?, length, length-append, take
+from std.Bool use Bool, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub first-byte : (k v : ℕ) (rest : List ℕ) → get_elem? (little_endian (suc k) v ++ rest) 0 ≡ some (v % 256)
+unfolding little_endian
+first-byte k v rest = refl
+
+-- Raw_Literals_Block, with Size_Format 3: a header of 3 bytes, then the literals
+pub literals-raw : (code : Option Code) (lits rest : List ℕ) → length lits ≤ 131072
+    → literals code (little_endian 3 (12 + 16 * length lits) ++ (lits ++ rest)) ≡ some ((lits, code), rest)
+unfolding and_then with if◌then◌else◌
+literals-raw code lits rest small =
+    let v = 12 + 16 * length lits in
+    let kind : v % 256 % 4 ≡ 0 = omega in
+    let format : v % 256 / 4 % 4 ≡ 3 = omega in
+    let size : v / 16 ≡ length lits = omega in
+    rw (first-byte 2 v (lits ++ rest), kind, format, number-little_endian 3 v (lits ++ rest) (omega small), size,
+        bytes-front lits rest) refl
+
+-- A Compressed_Literals_Block (Literals_Block_Type 2) has its own Huffman_Tree_Description, so it
+-- reads no tree of the blocks before.
+pub literals-free : (input : List ℕ) (b : ℕ) (c1 c2 : Option Code) → get_elem? input 0 ≡ some b → b % 4 ≡ 2
+    → literals c1 input ≡ literals c2 input
+unfolding with if◌then◌else◌
+literals-free input b c1 c2 first kind =
+    let coded : (b % 4 <? 2) ≡ false = grind kind in
+    let two : (b % 4 == 2) ≡ true = grind kind in
+    rw (first, coded, two) refl
+
+-- The literals section `head`, from which the decoder reads the literals and leaves the sequences
+-- section `tail`, whatever the tree of the blocks before
+abbrev pub ReadsLiterals : (head tail lits : List ℕ) → Type 0
+ReadsLiterals head tail lits =
+    (previous : Option Code) → (code : Option Code) × (literals previous (head ++ tail) ≡ some ((lits, code), tail))
+
+-- The content: the literals section, then the sequences section, and the sequences' execution
+pub compressed-content : (code : Option Code) (tables : Tables) (source : List ℕ) (start end : ℕ) (before after : Rep)
+    (head tail lits : List ℕ) (seqs : List Sequence)
+    → ReadsLiterals head tail lits
+    → ((tables : Tables) → (new : Tables) × (sequences tables tail ≡ some (seqs, new)))
+    → Executes source start end before after lits seqs
+    → (code' : Option Code) × (tables' : Tables)
+        × (compressed (head ++ tail) room (code, tables, recent before) (take start source)
+            ≡ some ((code', tables', recent after), take end source))
+unfolding and_then with
+compressed-content code tables source start end before after head tail lits seqs lit reads runs =
+    let (code', read_lits) = lit code in
+    let (new, read) = reads tables in
+    (code', new, rw (read_lits, read, runs) refl)
+
+-- 3.1.1.2: a Compressed_Block's header has Last_Block, Block_Type 2 and Block_Size.
+pub compressed-block : (s : State) (out content rest : List ℕ) (last : Bool) (v n : ℕ) (t : State) (out' : List ℕ)
+    → ((last ≡ true) × (v ≡ 1)) ⊎ ((last ≡ false) × (v ≡ 0))
+    → length content ≡ n → n ≤ room
+    → compressed content room s out ≡ some (t, out')
+    → block room (s, out) (little_endian 3 (v + 4 + 8 * n) ++ content ++ rest) ≡ some (turn last (t, out'), rest)
+unfolding and_then if◌then◌else◌ number bytes little_endian with
+compressed-block s out content rest last v n t out' which len few inner =
+    let small : v ≤ 1 = elim which [ inl w ↦ omega w.1 | inr w ↦ omega w.1 ] in
+    let header = v + 4 + 8 * n in
+    let read = number-little_endian 3 header (content ++ rest) (omega (small, few)) in
+    let size : header / 2 ^ 3 ≡ n = omega small in
+    let kind : header / 2 % 4 ≡ 2 = omega small in
+    let fits : (n ≤? room) ≡ true = grind few in
+    let body : bytes n (content ++ rest) ≡ some (content, rest) = rw len at (bytes-front content rest) in
+    elim which [
+      | inl w ↦
+          let odd : (header % 2 == 1) ≡ true = rw w.1 (grind) in
+          rw (read, size, kind, fits, body, inner, odd, w.0) refl
+      | inr w ↦
+          let even : (header % 2 == 1) ≡ false = rw w.1 (grind) in
+          rw (read, size, kind, fits, body, inner, even, w.0) refl
+    ]
+
+-- The block that `compressed` writes
+pub compressed-step : (source : List ℕ) (start end : ℕ) (last : Bool) (v : ℕ) (before after : Rep)
+    (head tail lits : List ℕ) (seqs : List Sequence)
+    → ((last ≡ true) × (v ≡ 1)) ⊎ ((last ≡ false) × (v ≡ 0))
+    → length head + length tail ≤ 131072
+    → ReadsLiterals head tail lits
+    → ((tables : Tables) → (new : Tables) × (sequences tables tail ≡ some (seqs, new)))
+    → Executes source start end before after lits seqs
+    → Step source start end last before after ((little_endian 3 (v + 4 + 8 * (length head + length tail)) ++ head) ++ tail)
+compressed-step source start end last v before after head tail lits seqs which fits lit reads runs code tables =
+    let content = head ++ tail in
+    let (code', tables', inner) =
+        compressed-content code tables source start end before after head tail lits seqs lit reads runs in
+    let len : length content ≡ length head + length tail = length-append head tail in
+    let block_header = little_endian 3 (v + 4 + 8 * (length head + length tail)) in
+    (code', tables', λ rest.
+        let shape : ((block_header ++ head) ++ tail) ++ rest ≡ (block_header ++ content) ++ rest =
+            rw (append_assoc block_header head tail) refl in
+        rw shape
+          (compressed-block (code, tables, recent before) (take start source) content rest last v
+             (length head + length tail) (code', tables', recent after) (take end source) which len fits inner))

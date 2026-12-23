@@ -1,0 +1,73 @@
+-- The frame that `compress` writes, as the decoder's twin reads it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, min, ◌⊎◌
+from Rattle.encoder.crate.proofs.Bytes use number-little_endian, number-zero
+from Rattle.encoder.crate.proofs.Loops use loop-done
+from Rattle.encoder.specs use Blocks, little_endian, room
+from Rattle.format.specs.Block use State, first_state
+from Rattle.format.specs.Bytes use number
+from Rattle.format.specs.Frame use block, content_size, decode, ended, field_size, frame, frame_end, frames, window
+from Rattle.format.specs.Parser use
+    and_then, done, loop, next, pure, require, with, if◌then◌else◌, ◌<?◌, ◌==◌, ◌>>=◌, ◌>>◌, ◌≤?◌
+from Rattle.format.types use frame-MAGIC_NUMBER
+from native.List use get_or, length
+from std.Bool use Bool, false, true
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- the frame's header and its blocks
+abbrev pub written : (source blocks : List ℕ) (descriptor k : ℕ) → List ℕ
+written source blocks descriptor k =
+    little_endian 4 4247762216 ++ descriptor ∷ 104 ∷ (little_endian k (length source) ++ blocks)
+
+mod _ where
+  unfolding and_then if◌then◌else◌ with next
+
+  -- What the frame needs of its descriptor: no reserved bit, a Window_Descriptor, no
+  -- Dictionary_ID, a Frame_Content_Size of k bytes, which isn't 2, and no Content_Checksum.
+  frame-body : (source blocks : List ℕ) (d k : ℕ)
+      → (d / 2 ^ 3 % 2 == 0) ≡ true
+      → (d / 2 ^ 5 % 2 == 0) ≡ true
+      → (d / 2 ^ 5 % 2 == 1) ≡ false
+      → get_or {A = ℕ} (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) (d % 4) 0 ≡ 0
+      → field_size d ≡ k
+      → (0 <? k) ≡ true
+      → (k == 2) ≡ false
+      → (d / 2 ^ 2 % 2 == 1) ≡ false
+      → length source < 256 ^ k
+      → Blocks source blocks
+      → frame (d ∷ 104 ∷ (little_endian k (length source) ++ blocks)) ≡ some (source, [])
+  frame-body source blocks d k reserved windowed windowed' no_id sized some_size not_two unchecked fits all =
+      let (t, looped) = all [] in
+      let ends : blocks ++ [] ≡ blocks = append-nil blocks in
+      let none_id = number-zero (little_endian k (length source) ++ blocks) in
+      let size = number-little_endian k (length source) blocks fits in
+      let same : (length source == length source + 0) ≡ true = grind in
+      let no_dictionary : (0 == 0) ≡ true = refl in
+      let window_room : min (window 104) (128 * 2 ^ 10) ≡ 131072 = refl in
+      rw (reserved, windowed, no_id, none_id, sized, size, windowed', window_room, rw ends at looped,
+          some_size, not_two, same, unchecked) refl
+
+  pub frame-decodes : (source blocks : List ℕ) (d k : ℕ)
+      → ((d ≡ 128) × (k ≡ 4)) ⊎ ((d ≡ 192) × (k ≡ 8))
+      → length source < 256 ^ k
+      → Blocks source blocks
+      → decode (written source blocks d k) ≡ some source
+  frame-decodes source blocks d k which fits all =
+      elim which [
+        | inl w ↦ one source _ (rw (w.0, w.1)
+            (frame-body source blocks 128 4 refl refl refl refl refl refl refl refl (rw w.1 at fits) all))
+        | inr w ↦ one source _ (rw (w.0, w.1)
+            (frame-body source blocks 192 8 refl refl refl refl refl refl refl refl (rw w.1 at fits) all))
+      ]
+    where
+      -- one frame, after its magic number
+      one : (source rest : List ℕ) → frame rest ≡ some (source, [])
+          → decode (little_endian 4 4247762216 ++ rest) ≡ some source
+      one source rest body =
+          let magic = number-little_endian 4 4247762216 rest omega in
+          let only : frames [] (little_endian 4 4247762216 ++ rest) ≡ some (done source, []) =
+              rw (magic, body) refl in
+          rw (loop-done frames only) refl

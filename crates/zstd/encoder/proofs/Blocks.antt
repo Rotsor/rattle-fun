@@ -1,0 +1,38 @@
+-- The blocks that the encoder writes, as the decoder's twin reads them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from Rattle.encoder.crate.proofs.Bytes use bytes-front, number-little_endian
+from Rattle.encoder.specs use little_endian, room, turn
+from Rattle.format.specs.Block use State
+from Rattle.format.specs.Bytes use bytes, number
+from Rattle.format.specs.Frame use block, content
+from Rattle.format.specs.Parser use and_then, pure, require, if◌then◌else◌, ◌==◌, ◌>>=◌, ◌>>◌, ◌≤?◌
+from native.List use length
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- 3.1.1.2: a Raw_Block. Its header has Last_Block, Block_Type 0 and Block_Size.
+pub raw-block : (s : State) (out stored rest : List ℕ) (last : Bool) (v n : ℕ)
+    → ((last ≡ true) × (v ≡ 1)) ⊎ ((last ≡ false) × (v ≡ 0))
+    → length stored ≡ n → n ≤ room
+    → block room (s, out) (little_endian 3 (v + 8 * n) ++ stored ++ rest) ≡ some (turn last (s, out ++ stored), rest)
+unfolding and_then if◌then◌else◌ number bytes little_endian
+raw-block s out stored rest last v n which len few =
+    let small : v ≤ 1 = elim which [ inl w ↦ omega w.1 | inr w ↦ omega w.1 ] in
+    let header = v + 8 * n in
+    let read = number-little_endian 3 header (stored ++ rest) (omega small) in
+    let size : header / 2 ^ 3 ≡ n = omega small in
+    let kind : header / 2 % 4 ≡ 0 = omega small in
+    let fits : (n ≤? room) ≡ true = grind few in
+    let body : bytes n (stored ++ rest) ≡ some (stored, rest) = rw len at (bytes-front stored rest) in
+    elim which [
+      | inl w ↦
+          let odd : (header % 2 == 1) ≡ true = rw w.1 (grind) in
+          rw (read, size, kind, fits, body, odd, w.0) refl
+      | inr w ↦
+          let even : (header % 2 == 1) ≡ false = rw w.1 (grind) in
+          rw (read, size, kind, fits, body, even, w.0) refl
+    ]

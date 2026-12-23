@@ -1,0 +1,1015 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Huffman {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.format.crate.needs {𝓁} as needs
+from Rattle.format.specs.Parsing use err, failed, gave, held, no, ok, refused, then_gave, yes
+from Rattle.format.crate.proofs.Bytes {𝓁} use bytes-gave
+from Rattle.format.crate.proofs.Lists use
+    all-append, all-at, at-get_or, all-replicate, all-weaken, drop-suc, if-cases, points-nonempty, replicate-snoc
+from native.Bits use log2_self-le, lt-log2_self, two-pow-le-two-pow
+from Rattle.format.specs.Back use peek as back_peek, skip as back_skip, stream
+from Rattle.format.specs.Bytes use bytes
+from Rattle.format.specs.Bits use bits
+from Rattle.format.specs.Fse use Table, description, distribution, entry, first, table, update
+from Rattle.format.specs.Bits use on_bits
+from Rattle.format.specs.Huffman use
+    Code, Turns, code, codes, fse_weights, nibbles, of_weight, small, symbol, total, tree, weights,
+    weights_turn, worth
+from Rattle.format.specs.Parser use
+    All, Parser, Turn, again, and_then, at_most, done, lift, next, pure, require, seen, with, if◌then◌else◌, ◌<?◌, ◌==◌,
+    ◌≤?◌, ◌>>=◌,
+    ◌>>◌, ◌leaving◌
+from native.List use
+    drop, drop_of_length-le, get_elem?, get_or, get_or-eq_default, get_or-map_of_lt, length, length-append, length-drop,
+    length-map, length-replicate, length-take_of_le, replicate, take
+from native.Bits use bit_and-two-pow-sub-one
+from RattleLanguage.Target use address_space
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from std.Bool use Bool, false, true
+from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- fse_weights
+
+-- the bytes after a table description
+description-rest : (ml ms : ℕ) (input rest : List ℕ) (r : Option (List ℕ × ℕ)) (found : List ℕ × ℕ)
+    → r leaving rest ≡ description ml ms input → r ≡ some found → length rest ≤ length input
+description-rest ml ms input rest r found call is =
+    let split = then_gave _ _ _ (gave call is) in
+    let same : drop (length input - length split.1 / 8) input ≡ rest = cc in
+    rw (← same, length-drop) omega
+
+-- the twin, once both states are read
+weights-whole : (input rest b0 b1 b2 : List ℕ) (found : List ℕ × ℕ) (t : Table) (s0 s1 : ℕ)
+    (r : Option (List ℕ × ℕ)) (sb : Option (List ℕ)) (f0 f1 : Option ℕ)
+    → r leaving rest ≡ description 6 255 input → r ≡ some found
+    → t ≡ table found.0 found.1
+    → sb ≡ stream rest → sb ≡ some b0
+    → f0 leaving b1 ≡ first t b0 → f0 ≡ some s0
+    → f1 leaving b2 ≡ first t b1 → f1 ≡ some s1
+    → fse_weights input
+      ≡ and_then (at_most (weights_turn t) 256 (again (s0, s1, [])) b2) (λ turns _. some turns.2)
+unfolding fse_weights with and_then
+weights-whole input rest b0 b1 b2 found t s0 s1 r sb f0 f1 d dis te s sis g0 g0is g1 g1is =
+    let firsts : (first t >>= λ a. first t >>= λ b. at_most (weights_turn t) 256 (again (a, b, []))) b0
+        ≡ at_most (weights_turn t) 256 (again (s0, s1, [])) b2 =
+      ok g0 g0is ∙ ok g1 g1is in
+    rw (gave d dis, ← te, ← s, sis) (ap (λ a. and_then a (λ turns _. some turns.2)) firsts)
+
+-- a turn of the loop, as far as the test of the bits left
+turn-at : (t : Table) (now : Turns) (bits : List ℕ) (r : Option Unit) (it : Unit)
+    → ((input : List ℕ) → r leaving input ≡ require (length now.2 <? 255) input)
+    → r ≡ some it
+    → weights_turn t now bits
+      ≡ (if length bits <? (entry t now.0).1
+         then require (length (now.2 ++ [ (entry t now.0).0 ]) <? 255)
+           >> pure (done (now.0, now.1, (now.2 ++ [ (entry t now.0).0 ]) ++ [ (entry t now.1).0 ]))
+         else update t now.0 >>= λ next. pure (again (now.1, next, now.2 ++ [ (entry t now.0).0 ])))
+        bits
+unfolding weights_turn
+turn-at t now bits r it call is = ok (call bits) is
+
+-- the twin, at the top of the loop
+weights-loop : (input : List ℕ) (t : Table) (now : Turns) (bits b2 : List ℕ) (s0 s1 : ℕ)
+    → fse_weights input
+      ≡ and_then (at_most (weights_turn t) 256 (again (s0, s1, [])) b2) (λ turns _. some turns.2)
+    → at_most (weights_turn t) (256 - length now.2) (again now) bits
+      ≡ at_most (weights_turn t) 256 (again (s0, s1, [])) b2
+    → length now.2 < 256
+    → fse_weights input
+      ≡ and_then (and_then (weights_turn t now bits) (at_most (weights_turn t) (255 - length now.2)))
+          (λ turns _. some turns.2)
+unfolding at_most
+weights-loop input t now bits b2 s0 s1 whole inv small =
+    let k : 256 - length now.2 ≡ suc (255 - length now.2) = omega in
+    whole ∙ ap (λ a. and_then a (λ turns _. some turns.2))
+      (sym inv ∙ ap (λ n. at_most (weights_turn t) n (again now) bits) k)
+
+mod _ where
+  unfolding fse_weights with and_then ◌leaving◌
+
+  pub huffman-fse_weights-returns-in_err-values-clause-twin :
+      needs.huffman-fse_weights-returns-in_err-values-clause-twin-goal
+  huffman-fse_weights-returns-in_err-values-clause-twin known =
+      rw (failed known.description-values.ensures.twin known.in_err-values.is) refl
+
+  pub huffman-fse_weights-returns-in_err-bits-clause-twin :
+      needs.huffman-fse_weights-returns-in_err-bits-clause-twin-goal
+  huffman-fse_weights-returns-in_err-bits-clause-twin known =
+      rw (gave known.description-values.ensures.twin known.in_ok-values.is,
+          ← known.back_bits-bits.ensures.value, known.in_err-bits.is)
+        refl
+
+  pub huffman-fse_weights-returns-in_err-state-clause-twin :
+      needs.huffman-fse_weights-returns-in_err-state-clause-twin-goal
+  huffman-fse_weights-returns-in_err-state-clause-twin known =
+      let te = rw known.deref.ensures.value at known.new-table.ensures.value in
+      let fails = failed known.first-state.ensures.twin known.in_err-state.is in
+      rw (gave known.description-values.ensures.twin known.in_ok-values.is, ← te,
+          ← known.back_bits-bits.ensures.value, known.in_ok-bits.is, fails)
+        refl
+
+  pub huffman-fse_weights-returns-in_err-other-clause-twin :
+      needs.huffman-fse_weights-returns-in_err-other-clause-twin-goal
+  huffman-fse_weights-returns-in_err-other-clause-twin known =
+      let te = rw known.deref.ensures.value at known.new-table.ensures.value in
+      rw (gave known.description-values.ensures.twin known.in_ok-values.is, ← te,
+          ← known.back_bits-bits.ensures.value, known.in_ok-bits.is,
+          gave known.first-state.ensures.twin known.in_ok-state.is,
+          failed known.first-other.ensures.twin known.in_err-other.is)
+        refl
+
+pub huffman-fse_weights-new-table-requires : needs.huffman-fse_weights-new-table-requires-goal
+huffman-fse_weights-new-table-requires known =
+    let valid = known.description-values.ensures.valid _ known.in_ok-values.is in
+    let one = two-pow-le-two-pow 0 known.in_ok-values.field-0.1 omega in
+    rw known.deref.ensures.value
+      (points-nonempty _ (omega (valid.0, one)), omega valid.0, omega valid.1)
+
+pub huffman-fse_weights-back_bits-bits-requires :
+    needs.huffman-fse_weights-back_bits-bits-requires-goal
+huffman-fse_weights-back_bits-bits-requires known =
+    omega (known.requires, description-rest 6 255 _ _ _ _
+      known.description-values.ensures.twin known.in_ok-values.is)
+
+pub huffman-fse_weights-turns-init : needs.huffman-fse_weights-turns-init-goal
+huffman-fse_weights-turns-init known =
+    rw known.new-weights.ensures.value
+      (omega, known.first-state.ensures.fits _ known.in_ok-state.is,
+        known.first-other.ensures.fits _ known.in_ok-other.is, refl)
+
+mod _ where
+  unfolding and_then at_most weights_turn ◌leaving◌
+
+  pub huffman-fse_weights-returns-in_err-require-clause-twin :
+      needs.huffman-fse_weights-returns-in_err-require-clause-twin-goal
+  huffman-fse_weights-returns-in_err-require-clause-twin known =
+      let te = rw known.deref.ensures.value at known.new-table.ensures.value in
+      let whole = weights-whole known.args.bytes.now known.borrow-description.new.now
+        known.in_ok-bits.field-0 known.borrow-first.new known.borrow-first-2.new
+        known.in_ok-values.field-0 known.new-table.result known.in_ok-state.field-0
+        known.in_ok-other.field-0 known.description-values.result known.back_bits-bits.result
+        known.first-state.result known.first-other.result
+        known.description-values.ensures.twin known.in_ok-values.is te
+        known.back_bits-bits.ensures.value known.in_ok-bits.is
+        known.first-state.ensures.twin known.in_ok-state.is
+        known.first-other.ensures.twin known.in_ok-other.is in
+      let inv = known.turns.invariant in
+      let at = weights-loop known.args.bytes.now known.new-table.result
+        (known.turns.state, known.turns.other, known.turns.weights) known.turns.bits
+        known.borrow-first-2.new known.in_ok-state.field-0 known.in_ok-other.field-0 whole inv.3 inv.0 in
+      let checked = rw known.len.ensures.value at known.require.ensures.value in
+      let fails = rw (err (checked known.turns.bits) known.in_err-require.is) at at in
+      sym fails
+
+  pub huffman-fse_weights-returns-in_err-require-2-clause-twin :
+      needs.huffman-fse_weights-returns-in_err-require-2-clause-twin-goal
+  huffman-fse_weights-returns-in_err-require-2-clause-twin known =
+      let te = rw known.deref.ensures.value at known.new-table.ensures.value in
+      let whole = weights-whole known.args.bytes.now known.borrow-description.new.now
+        known.in_ok-bits.field-0 known.borrow-first.new known.borrow-first-2.new
+        known.in_ok-values.field-0 known.new-table.result known.in_ok-state.field-0
+        known.in_ok-other.field-0 known.description-values.result known.back_bits-bits.result
+        known.first-state.result known.first-other.result
+        known.description-values.ensures.twin known.in_ok-values.is te
+        known.back_bits-bits.ensures.value known.in_ok-bits.is
+        known.first-state.ensures.twin known.in_ok-state.is
+        known.first-other.ensures.twin known.in_ok-other.is in
+      let inv = known.turns.invariant in
+      let at = weights-loop known.args.bytes.now known.new-table.result
+        (known.turns.state, known.turns.other, known.turns.weights) known.turns.bits
+        known.borrow-first-2.new known.in_ok-state.field-0 known.in_ok-other.field-0 whole inv.3 inv.0 in
+      let checked = rw known.len.ensures.value at known.require.ensures.value in
+      let turn = turn-at known.new-table.result
+        (known.turns.state, known.turns.other, known.turns.weights) known.turns.bits
+        known.require.result known.in_ok-require.field-0 checked known.in_ok-require.is in
+      let c : (length known.turns.bits <? (entry known.new-table.result known.turns.state).1) ≡ true =
+        grind (known.if-bits-left.is, known.left.ensures.value, known.bits.ensures.value) in
+      let again_checked = rw (known.len-then-bits-left.ensures.value, known.push.ensures.value,
+          known.symbol.ensures.value)
+        at (known.require-then-bits-left.ensures.value known.turns.bits) in
+      let none_turn = turn ∙ ap (λ (p : Parser (Turn Turns)). p known.turns.bits) (yes c)
+        ∙ err again_checked known.in_err-require-2.is in
+      sym (rw none_turn at at)
+
+  pub huffman-fse_weights-returns-then-bits-left-clause-twin :
+      needs.huffman-fse_weights-returns-then-bits-left-clause-twin-goal
+  huffman-fse_weights-returns-then-bits-left-clause-twin known =
+      let te = rw known.deref.ensures.value at known.new-table.ensures.value in
+      let whole = weights-whole known.args.bytes.now known.borrow-description.new.now
+        known.in_ok-bits.field-0 known.borrow-first.new known.borrow-first-2.new
+        known.in_ok-values.field-0 known.new-table.result known.in_ok-state.field-0
+        known.in_ok-other.field-0 known.description-values.result known.back_bits-bits.result
+        known.first-state.result known.first-other.result
+        known.description-values.ensures.twin known.in_ok-values.is te
+        known.back_bits-bits.ensures.value known.in_ok-bits.is
+        known.first-state.ensures.twin known.in_ok-state.is
+        known.first-other.ensures.twin known.in_ok-other.is in
+      let inv = known.turns.invariant in
+      let at = weights-loop known.args.bytes.now known.new-table.result
+        (known.turns.state, known.turns.other, known.turns.weights) known.turns.bits
+        known.borrow-first-2.new known.in_ok-state.field-0 known.in_ok-other.field-0 whole inv.3 inv.0 in
+      let checked = rw known.len.ensures.value at known.require.ensures.value in
+      let turn = turn-at known.new-table.result
+        (known.turns.state, known.turns.other, known.turns.weights) known.turns.bits
+        known.require.result known.in_ok-require.field-0 checked known.in_ok-require.is in
+      let c : (length known.turns.bits <? (entry known.new-table.result known.turns.state).1) ≡ true =
+        grind (known.if-bits-left.is, known.left.ensures.value, known.bits.ensures.value) in
+      let again_checked = rw (known.len-then-bits-left.ensures.value, known.push.ensures.value,
+          known.symbol.ensures.value)
+        at (known.require-then-bits-left.ensures.value known.turns.bits) in
+      let last = turn ∙ ap (λ (p : Parser (Turn Turns)). p known.turns.bits) (yes c)
+        ∙ ok again_checked known.in_ok-require-2.is in
+      rw (known.push-then-bits-left.ensures.value, known.push.ensures.value,
+          known.symbol-then-bits-left.ensures.value, known.symbol.ensures.value)
+        (sym (rw last at at))
+
+  pub huffman-fse_weights-returns-in_err-next-clause-twin :
+      needs.huffman-fse_weights-returns-in_err-next-clause-twin-goal
+  huffman-fse_weights-returns-in_err-next-clause-twin known =
+      let te = rw known.deref.ensures.value at known.new-table.ensures.value in
+      let whole = weights-whole known.args.bytes.now known.borrow-description.new.now
+        known.in_ok-bits.field-0 known.borrow-first.new known.borrow-first-2.new
+        known.in_ok-values.field-0 known.new-table.result known.in_ok-state.field-0
+        known.in_ok-other.field-0 known.description-values.result known.back_bits-bits.result
+        known.first-state.result known.first-other.result
+        known.description-values.ensures.twin known.in_ok-values.is te
+        known.back_bits-bits.ensures.value known.in_ok-bits.is
+        known.first-state.ensures.twin known.in_ok-state.is
+        known.first-other.ensures.twin known.in_ok-other.is in
+      let inv = known.turns.invariant in
+      let at = weights-loop known.args.bytes.now known.new-table.result
+        (known.turns.state, known.turns.other, known.turns.weights) known.turns.bits
+        known.borrow-first-2.new known.in_ok-state.field-0 known.in_ok-other.field-0 whole inv.3 inv.0 in
+      let checked = rw known.len.ensures.value at known.require.ensures.value in
+      let turn = turn-at known.new-table.result
+        (known.turns.state, known.turns.other, known.turns.weights) known.turns.bits
+        known.require.result known.in_ok-require.field-0 checked known.in_ok-require.is in
+      let c : (length known.turns.bits <? (entry known.new-table.result known.turns.state).1) ≡ false =
+        grind (known.if-bits-left.is, known.left.ensures.value, known.bits.ensures.value) in
+      let none_turn = turn ∙ ap (λ (p : Parser (Turn Turns)). p known.turns.bits) (no c)
+        ∙ err known.update-next.ensures.twin known.in_err-next.is in
+      sym (rw none_turn at at)
+
+pub huffman-fse_weights-returns-then-bits-left-clause-fits :
+    needs.huffman-fse_weights-returns-then-bits-left-clause-fits-goal
+huffman-fse_weights-returns-then-bits-left-clause-fits known ws is =
+    let same : ws ≡ known.borrow-push-then-bits-left.new = cc in
+    let c = rw known.len-then-bits-left.ensures.value at
+      (held known.require-then-bits-left.ensures.value known.in_ok-require-2.is) in
+    let small : length known.borrow-push.new < 255 = grind c in
+    rw (same, known.push-then-bits-left.ensures.value, length-append) (omega small)
+
+pub huffman-fse_weights-turns-preserved : needs.huffman-fse_weights-turns-preserved-goal
+unfolding and_then at_most weights_turn ◌leaving◌
+huffman-fse_weights-turns-preserved known =
+    let inv = known.turns.invariant in
+    let ws = known.turns.weights in
+    let checked = rw known.len.ensures.value at known.require.ensures.value in
+    let small : length ws < 255 =
+      grind (rw known.len.ensures.value at (held known.require.ensures.value known.in_ok-require.is)) in
+    let turn = turn-at known.new-table.result (known.turns.state, known.turns.other, ws)
+      known.turns.bits known.require.result known.in_ok-require.field-0 checked
+      known.in_ok-require.is in
+    let c : (length known.turns.bits <? (entry known.new-table.result known.turns.state).1) ≡ false =
+      grind (known.if-bits-left.is, known.left.ensures.value, known.bits.ensures.value) in
+    let next_turn = turn ∙ ap (λ (p : Parser (Turn Turns)). p known.turns.bits) (no c)
+      ∙ ok known.update-next.ensures.twin known.in_ok-next.is in
+    let k : 256 - length ws ≡ suc (255 - length ws) = omega small in
+    let step = ap (λ n. at_most (weights_turn known.new-table.result) n
+        (again (known.turns.state, known.turns.other, ws)) known.turns.bits) k
+      ∙ rw next_turn refl in
+    let longer : 256 - length (ws ++ [ (entry known.new-table.result known.turns.state).0 ])
+        ≡ 255 - length ws =
+      rw length-append omega in
+    rw (known.push.ensures.value, known.symbol.ensures.value, longer)
+      (rw length-append (omega small), inv.2,
+        known.update-next.ensures.fits _ known.in_ok-next.is,
+        sym step ∙ inv.3)
+
+-- ---- direct weights and the table of a weight
+
+pub huffman-direct_weights-loop-byte-preserved :
+    needs.huffman-direct_weights-loop-byte-preserved-goal
+unfolding nibbles
+huffman-direct_weights-loop-byte-preserved known =
+    let rest = rw known.in-Some.is at known.next.ensures.value.lower in
+    let low = bit_and-two-pow-sub-one 4 known.in-Some.field-0.now in
+    rw (known.push-2.ensures.value, known.push.ensures.value, low, append_assoc, append_assoc)
+      (rw rest at known.loop-byte.invariant)
+
+pub huffman-direct_weights-returns : needs.huffman-direct_weights-returns-goal
+unfolding nibbles
+huffman-direct_weights-returns known =
+    let empty = (rw known.in-None.is at known.next.ensures.value.lower).0 in
+    let all = rw (empty, append-nil) at known.loop-byte.invariant in
+    rw (known.truncate.ensures.keeps, all) refl
+
+of_weight-step : (weight s : ℕ) (ws : List ℕ) {w : ℕ}
+    → get_elem? ws s ≡ some w
+    → of_weight weight s (drop s ws)
+      ≡ (if w == weight then replicate (2 ^ (weight - 1)) s else [])
+        ++ of_weight weight (suc s) (drop (suc s) ws)
+unfolding of_weight
+of_weight-step weight s ws is = rw (drop-suc ws s is) refl
+
+pub huffman-of_weight-copies-init : needs.huffman-of_weight-copies-init-goal
+unfolding replicate
+huffman-of_weight-copies-init known = (omega, sym (append-nil _))
+
+pub huffman-of_weight-copies-preserved : needs.huffman-of_weight-copies-preserved-goal
+huffman-of_weight-copies-preserved known =
+    let inv = known.copies.invariant in
+    let c = known.copies.copies-counter in
+    let small = rw known.wide_words.address_space at known.ranges-copies.copies-end in
+    let next : (c + 1) % address_space known.target ≡ suc c =
+      rw known.wide_words.address_space (omega (known.copies-test.is, small)) in
+    rw (next, known.push.ensures.value, inv.1, append_assoc, replicate-snoc)
+      (omega known.copies-test.is, refl)
+
+pub huffman-of_weight-loop-symbol-preserved : needs.huffman-of_weight-loop-symbol-preserved-goal
+huffman-of_weight-loop-symbol-preserved known =
+    let inv = known.loop-symbol.invariant in
+    let s = known.loop-symbol.symbol in
+    let small = rw known.wide_words.address_space at known.len.range in
+    let next : (s + 1) % address_space known.target ≡ suc s =
+      rw known.wide_words.address_space (omega (small, known.loop-symbol-test.is)) in
+    let step = of_weight-step known.args.weight s known.args.weights.now known.element-weights.is in
+    rw next (elim known.if-weights-weight.branch [
+      | inl way ↦
+          let c : (known.element-weights.value == known.args.weight) ≡ true =
+            grind way.if-weights-weight.is in
+          let copies = way.copies.invariant in
+          let most = two-pow-le-two-pow (known.args.weight - 1) 10 (omega known.requires.2) in
+          let all : way.copies.copies-counter ≡ 2 ^ (known.args.weight - 1) =
+            omega (most, rw known.wide_words.address_space at way.copies.is-between,
+              rw known.wide_words.address_space at way.copies-test.is) in
+          rw (way.table-is, copies.1, all, append_assoc)
+            (rw (step, yes c) at inv)
+      | inr way ↦
+          let c : (known.element-weights.value == known.args.weight) ≡ false =
+            grind way.if-weights-weight.is in
+          rw way.table-is (rw (step, no c) at inv)
+    ])
+
+pub huffman-of_weight-returns : needs.huffman-of_weight-returns-goal
+unfolding of_weight
+huffman-of_weight-returns known =
+    let gone = drop_of_length-le known.args.weights.now {i = known.loop-symbol.symbol}
+      (omega (known.len.ensures.value, known.loop-symbol-test.is)) in
+    rw (known.end-table, ← rw (gone, append-nil) at known.loop-symbol.invariant) refl
+
+-- ---- the code's table has 2^max_bits numbers
+
+-- the numbers of the codes of weights from a, c of them, whose weight is w
+abbrev in_range : (a c w : ℕ) → ℕ
+in_range a c w = if a ≤? w then (if w <? a + c then 2 ^ (w - 1) else 0) else 0
+
+sum_in : (a c : ℕ) → List ℕ → ℕ
+sum_in a c [] = 0
+sum_in a c (w ∷ ws) = in_range a c w + sum_in a c ws
+
+weighed : (a : ℕ) → List ℕ → ℕ
+weighed a [] = 0
+weighed a (w ∷ ws) = (if w == a then 2 ^ (a - 1) else 0) + weighed a ws
+
+length-if-replicate : (c : Bool) (n s : ℕ)
+    → length (if c then replicate n s else []) ≡ (if c then n else 0)
+unfolding if◌then◌else◌
+length-if-replicate true n s = length-replicate n s
+length-if-replicate false n s = refl
+
+length-of_weight : (a s : ℕ) (ws : List ℕ) → length (of_weight a s ws) ≡ weighed a ws
+unfolding of_weight weighed
+length-of_weight a s [] = refl
+length-of_weight a s (w ∷ ws) =
+    rw (length-append, length-if-replicate (w == a) (2 ^ (a - 1)) s, length-of_weight a (suc s) ws)
+      refl
+
+sum_in-zero : (a : ℕ) (ws : List ℕ) → sum_in a 0 ws ≡ 0
+unfolding sum_in if◌then◌else◌
+sum_in-zero a [] = refl
+sum_in-zero a (w ∷ ws) = rw (sum_in-zero a ws) grind
+
+in_range-step : (a c w : ℕ)
+    → (if w == a then 2 ^ (a - 1) else 0) + in_range (suc a) c w ≡ in_range a (suc c) w
+unfolding if◌then◌else◌
+in_range-step a c w = grind
+
+sum_in-step : (a c : ℕ) (ws : List ℕ) → weighed a ws + sum_in (suc a) c ws ≡ sum_in a (suc c) ws
+unfolding sum_in weighed
+sum_in-step a c [] = refl
+sum_in-step a c (w ∷ ws) = omega (in_range-step a c w, sum_in-step a c ws)
+
+length-codes : (a c : ℕ) (ws : List ℕ) → length (codes a c ws) ≡ sum_in a c ws
+unfolding codes
+length-codes a zero ws = sym (sum_in-zero a ws)
+length-codes a (suc c) ws =
+    rw (length-append, length-of_weight a 0 ws, length-codes (suc a) c ws) (sum_in-step a c ws)
+
+sum_in-total : (m : ℕ) (ws : List ℕ) → All (λ w. w ≤ m) ws → sum_in 1 m ws ≡ total ws
+unfolding sum_in total if◌then◌else◌
+sum_in-total m [] all = refl
+sum_in-total m (w ∷ ws) all =
+    let rest = sum_in-total m ws all.1 in
+    let one : in_range 1 m w ≡ worth w = grind all.0 in
+    omega (rest, one)
+
+total-snoc : (ws : List ℕ) (x : ℕ) → total (ws ++ [ x ]) ≡ total ws + worth x
+unfolding total
+total-snoc [] x = omega
+total-snoc (w ∷ ws) x = omega (total-snoc ws x)
+
+worth-head : (w : ℕ) (ws : List ℕ) → (worth w ≤ total (w ∷ ws)) × (total ws ≤ total (w ∷ ws))
+unfolding total
+worth-head w ws = (omega, omega)
+
+worths : (ws : List ℕ) → All (λ w. worth w ≤ total ws) ws
+worths [] = tt
+worths (w ∷ ws) =
+    let head = worth-head w ws in
+    (head.0, all-weaken _ _ ws (λ x h. omega (h, head.1)) (worths ws))
+
+-- a weight worth less than 2^m is at most m
+worth-small : (w m : ℕ) → worth w < 2 ^ m → w ≤ m
+unfolding if◌then◌else◌
+worth-small w m below =
+    let cases : (w ≤ m) ⊎ (m + 1 ≤ w) = omega in
+    elim cases [
+      | inl it ↦ it
+      | inr it ↦
+          let up = two-pow-le-two-pow m (w - 1) (omega it) in
+          let worth_is : worth w ≡ 2 ^ (w - 1) =
+            let c : (w == 0) ≡ false = grind it in rw c refl in
+          absurd (omega (up, worth_is, below))
+    ]
+
+-- the codes' symbols
+of_weight-below : (L a s : ℕ) (ws : List ℕ) → s + length ws ≤ L → All (λ x. x < L) (of_weight a s ws)
+unfolding of_weight
+of_weight-below L a s [] fits = tt
+of_weight-below L a s (w ∷ ws) fits =
+    all-append _ _ _
+      (if-cases (λ l. All (λ x. x < L) l) (w == a) _ _
+        (λ _. all-replicate _ (2 ^ (a - 1)) s (omega fits)) (λ _. tt))
+      (of_weight-below L a (suc s) ws (omega fits))
+
+codes-below : (a c : ℕ) (ws : List ℕ) → All (λ x. x < length ws) (codes a c ws)
+unfolding codes
+codes-below a zero ws = tt
+codes-below a (suc c) ws =
+    all-append _ _ _ (of_weight-below (length ws) a 0 ws omega) (codes-below (suc a) c ws)
+
+worth-suc : (x : ℕ) → worth (x + 1) ≡ 2 ^ x
+unfolding if◌then◌else◌
+worth-suc x =
+    let c : (x + 1 == 0) ≡ false = grind in
+    rw c (ap (λ k. 2 ^ k) omega)
+
+log2-small : (n k : ℕ) → 0 < n → n < 2 ^ k → log2 n < k
+log2-small n k positive below =
+    let cases : (log2 n < k) ⊎ (k ≤ log2 n) = omega in
+    elim cases [
+      | inl it ↦ it
+      | inr it ↦ absurd (omega (two-pow-le-two-pow k (log2 n) it, log2_self-le n positive, below))
+    ]
+
+mod _ where
+  unfolding code small total if◌then◌else◌
+
+  pub huffman-code-returns-in_err-require : needs.huffman-code-returns-in_err-require-goal
+  huffman-code-returns-in_err-require known =
+      let rest = rw known.in-Some.is at known.next.ensures.value.lower in
+      let inv = rw rest at known.loop-weight.invariant in
+      let c = refused known.require.ensures.value known.in_err-require.is in
+      let not_small : small known.args.weights ≡ false = sym inv.1 ∙ rw c refl in
+      rw not_small refl
+
+  pub huffman-code-loop-weight-preserved : needs.huffman-code-loop-weight-preserved-goal
+  huffman-code-loop-weight-preserved known =
+      let rest = rw known.in-Some.is at known.next.ensures.value.lower in
+      let inv = rw rest at known.loop-weight.invariant in
+      let w = known.in-Some.field-0.now in
+      let w11 : w ≤ 11 = grind (held known.require.ensures.value known.in_ok-require.is) in
+      let c : (w ≤? 11) ≡ true = grind w11 in
+      let most = two-pow-le-two-pow (w - 1) 10 (omega w11) in
+      let added : (known.if-weight-gt0.sum ≡ known.loop-weight.sum + worth w) × (worth w ≤ 1024) =
+        elim known.if-weight-gt0.branch [
+          | inl way ↦
+              let nz : (w == 0) ≡ false = grind way.if-weight-gt0.is in
+              (way.sum-is ∙ way.sum.is ∙ rw (known.wide_words.address_space, nz) (omega most),
+                rw nz (omega most))
+          | inr way ↦
+              let z : (w == 0) ≡ true = grind way.if-weight-gt0.is in
+              (way.sum-is ∙ rw z omega, rw z omega)
+        ] in
+      let kept : small known.borrow-next.new ≡ small known.args.weights = sym (rw c refl) ∙ inv.1 in
+      (omega (inv.0, added.0), kept, omega inv.2, omega (inv.3, added.0, added.1))
+
+  pub huffman-code-returns-in_err-require-2 : needs.huffman-code-returns-in_err-require-2-goal
+  huffman-code-returns-in_err-require-2 known =
+    let empty = (rw known.in-None.is at known.next.ensures.value.lower).0 in
+    let inv1 = rw empty at known.loop-weight.invariant in
+    let ws = known.args.weights in
+    let sum_is : known.loop-weight.sum ≡ total ws = omega inv1.0 in
+    let small_is : small ws ≡ true = sym inv1.1 in
+    let c = refused known.require-2.ensures.value known.in_err-require-2.is in
+    let z : (total ws == 0) ≡ true = grind (c, sum_is) in
+    rw (small_is, z) refl
+
+  pub huffman-code-returns-in_err-require-3 : needs.huffman-code-returns-in_err-require-3-goal
+  huffman-code-returns-in_err-require-3 known =
+    let empty = (rw known.in-None.is at known.next.ensures.value.lower).0 in
+    let inv1 = rw empty at known.loop-weight.invariant in
+    let ws = known.args.weights in
+    let sum_is : known.loop-weight.sum ≡ total ws = omega inv1.0 in
+    let small_is : small ws ≡ true = sym inv1.1 in
+    let positive : 0 < known.loop-weight.sum =
+      grind (held known.require-2.ensures.value known.in_ok-require-2.is) in
+    let m_eq : known.max_bits.result ≡ log2 (total ws) + 1 =
+      known.max_bits.is ∙ rw (known.highbit.ensures.value, sum_is) refl in
+    let c = refused known.require-3.ensures.value known.in_err-require-3.is in
+    let nz : (total ws == 0) ≡ false = grind (positive, sum_is) in
+    let big : (11 <? log2 (total ws) + 1) ≡ true = grind (c, m_eq) in
+    rw (small_is, nz, big) refl
+
+  pub huffman-code-returns-in_err-require-4 : needs.huffman-code-returns-in_err-require-4-goal
+  huffman-code-returns-in_err-require-4 known =
+    let empty = (rw known.in-None.is at known.next.ensures.value.lower).0 in
+    let inv1 = rw empty at known.loop-weight.invariant in
+    let ws = known.args.weights in
+    let sum_is : known.loop-weight.sum ≡ total ws = omega inv1.0 in
+    let small_is : small ws ≡ true = sym inv1.1 in
+    let positive : 0 < known.loop-weight.sum =
+      grind (held known.require-2.ensures.value known.in_ok-require-2.is) in
+    let m_eq : known.max_bits.result ≡ log2 (total ws) + 1 =
+      known.max_bits.is ∙ rw (known.highbit.ensures.value, sum_is) refl in
+    let m11 : known.max_bits.result ≤ 11 =
+      grind (held known.require-3.ensures.value known.in_ok-require-3.is) in
+    let most = two-pow-le-two-pow known.max_bits.result 11 m11 in
+    let above = lt-log2_self known.loop-weight.sum in
+    let up : 2 ^ known.max_bits.result ≡ 2 ^ suc (log2 known.loop-weight.sum) =
+      ap (λ k. 2 ^ k) (rw (known.max_bits.is, known.highbit.ensures.value) omega) in
+    let rest_eq : known.rest.result ≡ 2 ^ known.max_bits.result - known.loop-weight.sum =
+      known.rest.is ∙ rw known.wide_words.address_space (omega most) in
+    let rest_pos : 1 ≤ known.rest.result = omega (rest_eq, up, above) in
+    let low_rest = log2-small known.rest.result 12 (omega rest_pos) (omega (rest_eq, most)) in
+    let c = refused known.require-4.ensures.value known.in_err-require-4.is in
+    let nz : (total ws == 0) ≡ false = grind (positive, sum_is) in
+    let fits : (11 <? log2 (total ws) + 1) ≡ false = grind (m11, m_eq) in
+    let pow_rest = two-pow-le-two-pow (log2 known.rest.result) 11 (omega low_rest) in
+    let hb : known.highbit-2.result ≡ log2 known.rest.result = known.highbit-2.ensures.value in
+    let differ : (known.rest.result == 2 ^ log2 known.rest.result) ≡ false =
+      let mod_drop : 1 * 2 ^ log2 known.rest.result % 2 ^ 64 ≡ 2 ^ log2 known.rest.result =
+        omega pow_rest in
+      ap (λ x. known.rest.result == x) (sym mod_drop)
+      ∙ rw (hb, known.wide_words.address_space) at c in
+    let rest_is : known.rest.result ≡ 2 ^ (log2 (total ws) + 1) - total ws =
+      rw (← m_eq, ← sum_is) rest_eq in
+    rw (small_is, nz, fits, rw rest_is at differ) refl
+
+pub huffman-code-overflow_shl-sum : needs.huffman-code-overflow_shl-sum-goal
+huffman-code-overflow_shl-sum known =
+    let w11 : known.in-Some.field-0.now ≤ 11 =
+      grind (held known.require.ensures.value known.in_ok-require.is) in
+    rw known.wide_words.pointer_size (omega w11)
+
+pub huffman-code-overflow_add-sum : needs.huffman-code-overflow_add-sum-goal
+huffman-code-overflow_add-sum known =
+    let rest = rw known.in-Some.is at known.next.ensures.value.lower in
+    let inv = rw rest at known.loop-weight.invariant in
+    let w11 : known.in-Some.field-0.now ≤ 11 =
+      grind (held known.require.ensures.value known.in_ok-require.is) in
+    let most = two-pow-le-two-pow (known.in-Some.field-0.now - 1) 10 (omega w11) in
+    rw known.wide_words.address_space (omega (inv.3, most, known.requires))
+
+pub huffman-code-overflow_add-max_bits : needs.huffman-code-overflow_add-max_bits-goal
+unfolding total small
+huffman-code-overflow_add-max_bits known =
+    let empty = (rw known.in-None.is at known.next.ensures.value.lower).0 in
+    let inv1 = rw empty at known.loop-weight.invariant in
+    let ws = known.args.weights in
+    let sum_is : known.loop-weight.sum ≡ total ws = omega inv1.0 in
+    let small_is : small ws ≡ true = sym inv1.1 in
+    let positive : 0 < known.loop-weight.sum =
+      grind (held known.require-2.ensures.value known.in_ok-require-2.is) in
+    let small = log2-small known.loop-weight.sum 64 positive
+      (rw known.wide_words.address_space at known.ranges-loop-weight.sum) in
+    rw (known.wide_words.address_space, known.highbit.ensures.value) (omega small)
+
+pub huffman-code-overflow_shl-rest : needs.huffman-code-overflow_shl-rest-goal
+unfolding total small
+huffman-code-overflow_shl-rest known =
+    let empty = (rw known.in-None.is at known.next.ensures.value.lower).0 in
+    let inv1 = rw empty at known.loop-weight.invariant in
+    let ws = known.args.weights in
+    let sum_is : known.loop-weight.sum ≡ total ws = omega inv1.0 in
+    let small_is : small ws ≡ true = sym inv1.1 in
+    let positive : 0 < known.loop-weight.sum =
+      grind (held known.require-2.ensures.value known.in_ok-require-2.is) in
+    let m_eq : known.max_bits.result ≡ log2 (total ws) + 1 =
+      known.max_bits.is ∙ rw (known.highbit.ensures.value, sum_is) refl in
+    let m11 : known.max_bits.result ≤ 11 =
+      grind (held known.require-3.ensures.value known.in_ok-require-3.is) in
+    let most = two-pow-le-two-pow known.max_bits.result 11 m11 in
+    let above = lt-log2_self known.loop-weight.sum in
+    let up : 2 ^ known.max_bits.result ≡ 2 ^ suc (log2 known.loop-weight.sum) =
+      ap (λ k. 2 ^ k) (rw (known.max_bits.is, known.highbit.ensures.value) omega) in
+    rw known.wide_words.pointer_size (omega m11)
+
+pub huffman-code-overflow_sub-rest : needs.huffman-code-overflow_sub-rest-goal
+unfolding total small
+huffman-code-overflow_sub-rest known =
+    let empty = (rw known.in-None.is at known.next.ensures.value.lower).0 in
+    let inv1 = rw empty at known.loop-weight.invariant in
+    let ws = known.args.weights in
+    let sum_is : known.loop-weight.sum ≡ total ws = omega inv1.0 in
+    let small_is : small ws ≡ true = sym inv1.1 in
+    let positive : 0 < known.loop-weight.sum =
+      grind (held known.require-2.ensures.value known.in_ok-require-2.is) in
+    let m_eq : known.max_bits.result ≡ log2 (total ws) + 1 =
+      known.max_bits.is ∙ rw (known.highbit.ensures.value, sum_is) refl in
+    let m11 : known.max_bits.result ≤ 11 =
+      grind (held known.require-3.ensures.value known.in_ok-require-3.is) in
+    let most = two-pow-le-two-pow known.max_bits.result 11 m11 in
+    let above = lt-log2_self known.loop-weight.sum in
+    let up : 2 ^ known.max_bits.result ≡ 2 ^ suc (log2 known.loop-weight.sum) =
+      ap (λ k. 2 ^ k) (rw (known.max_bits.is, known.highbit.ensures.value) omega) in
+    rw known.wide_words.address_space (omega (above, up, most))
+
+pub huffman-code-overflow_shl-highbit : needs.huffman-code-overflow_shl-highbit-goal
+unfolding total small
+huffman-code-overflow_shl-highbit known =
+    let empty = (rw known.in-None.is at known.next.ensures.value.lower).0 in
+    let inv1 = rw empty at known.loop-weight.invariant in
+    let ws = known.args.weights in
+    let sum_is : known.loop-weight.sum ≡ total ws = omega inv1.0 in
+    let small_is : small ws ≡ true = sym inv1.1 in
+    let positive : 0 < known.loop-weight.sum =
+      grind (held known.require-2.ensures.value known.in_ok-require-2.is) in
+    let m_eq : known.max_bits.result ≡ log2 (total ws) + 1 =
+      known.max_bits.is ∙ rw (known.highbit.ensures.value, sum_is) refl in
+    let m11 : known.max_bits.result ≤ 11 =
+      grind (held known.require-3.ensures.value known.in_ok-require-3.is) in
+    let most = two-pow-le-two-pow known.max_bits.result 11 m11 in
+    let above = lt-log2_self known.loop-weight.sum in
+    let up : 2 ^ known.max_bits.result ≡ 2 ^ suc (log2 known.loop-weight.sum) =
+      ap (λ k. 2 ^ k) (rw (known.max_bits.is, known.highbit.ensures.value) omega) in
+    let rest_eq : known.rest.result ≡ 2 ^ known.max_bits.result - known.loop-weight.sum =
+      known.rest.is ∙ rw known.wide_words.address_space (omega most) in
+    let rest_pos : 1 ≤ known.rest.result = omega (rest_eq, up, above) in
+    let low_rest = log2-small known.rest.result 12 (omega rest_pos) (omega (rest_eq, most)) in
+    rw (known.wide_words.pointer_size, known.highbit-2.ensures.value) (omega low_rest)
+
+pub huffman-code-overflow_add-highbit : needs.huffman-code-overflow_add-highbit-goal
+unfolding total small
+huffman-code-overflow_add-highbit known =
+    let empty = (rw known.in-None.is at known.next.ensures.value.lower).0 in
+    let inv1 = rw empty at known.loop-weight.invariant in
+    let ws = known.args.weights in
+    let sum_is : known.loop-weight.sum ≡ total ws = omega inv1.0 in
+    let small_is : small ws ≡ true = sym inv1.1 in
+    let positive : 0 < known.loop-weight.sum =
+      grind (held known.require-2.ensures.value known.in_ok-require-2.is) in
+    let m_eq : known.max_bits.result ≡ log2 (total ws) + 1 =
+      known.max_bits.is ∙ rw (known.highbit.ensures.value, sum_is) refl in
+    let m11 : known.max_bits.result ≤ 11 =
+      grind (held known.require-3.ensures.value known.in_ok-require-3.is) in
+    let most = two-pow-le-two-pow known.max_bits.result 11 m11 in
+    let above = lt-log2_self known.loop-weight.sum in
+    let up : 2 ^ known.max_bits.result ≡ 2 ^ suc (log2 known.loop-weight.sum) =
+      ap (λ k. 2 ^ k) (rw (known.max_bits.is, known.highbit.ensures.value) omega) in
+    let rest_eq : known.rest.result ≡ 2 ^ known.max_bits.result - known.loop-weight.sum =
+      known.rest.is ∙ rw known.wide_words.address_space (omega most) in
+    let rest_pos : 1 ≤ known.rest.result = omega (rest_eq, up, above) in
+    let low_rest = log2-small known.rest.result 12 (omega rest_pos) (omega (rest_eq, most)) in
+    rw (known.wide_words.address_space, known.highbit-3.ensures.value) (omega low_rest)
+
+pub huffman-code-overflow_add-max_bits-2 : needs.huffman-code-overflow_add-max_bits-2-goal
+unfolding total small
+huffman-code-overflow_add-max_bits-2 known =
+    let empty = (rw known.in-None.is at known.next.ensures.value.lower).0 in
+    let inv1 = rw empty at known.loop-weight.invariant in
+    let ws = known.args.weights in
+    let sum_is : known.loop-weight.sum ≡ total ws = omega inv1.0 in
+    let small_is : small ws ≡ true = sym inv1.1 in
+    let positive : 0 < known.loop-weight.sum =
+      grind (held known.require-2.ensures.value known.in_ok-require-2.is) in
+    let m_eq : known.max_bits.result ≡ log2 (total ws) + 1 =
+      known.max_bits.is ∙ rw (known.highbit.ensures.value, sum_is) refl in
+    let m11 : known.max_bits.result ≤ 11 =
+      grind (held known.require-3.ensures.value known.in_ok-require-3.is) in
+    let most = two-pow-le-two-pow known.max_bits.result 11 m11 in
+    let above = lt-log2_self known.loop-weight.sum in
+    let up : 2 ^ known.max_bits.result ≡ 2 ^ suc (log2 known.loop-weight.sum) =
+      ap (λ k. 2 ^ k) (rw (known.max_bits.is, known.highbit.ensures.value) omega) in
+    let rest_eq : known.rest.result ≡ 2 ^ known.max_bits.result - known.loop-weight.sum =
+      known.rest.is ∙ rw known.wide_words.address_space (omega most) in
+    let rest_pos : 1 ≤ known.rest.result = omega (rest_eq, up, above) in
+    let low_rest = log2-small known.rest.result 12 (omega rest_pos) (omega (rest_eq, most)) in
+    rw known.wide_words.address_space (omega m11)
+
+pub huffman-code-of_weight-requires : needs.huffman-code-of_weight-requires-goal
+unfolding total small
+huffman-code-of_weight-requires known =
+    let empty = (rw known.in-None.is at known.next.ensures.value.lower).0 in
+    let inv1 = rw empty at known.loop-weight.invariant in
+    let ws = known.args.weights in
+    let sum_is : known.loop-weight.sum ≡ total ws = omega inv1.0 in
+    let small_is : small ws ≡ true = sym inv1.1 in
+    let positive : 0 < known.loop-weight.sum =
+      grind (held known.require-2.ensures.value known.in_ok-require-2.is) in
+    let m_eq : known.max_bits.result ≡ log2 (total ws) + 1 =
+      known.max_bits.is ∙ rw (known.highbit.ensures.value, sum_is) refl in
+    let m11 : known.max_bits.result ≤ 11 =
+      grind (held known.require-3.ensures.value known.in_ok-require-3.is) in
+    let most = two-pow-le-two-pow known.max_bits.result 11 m11 in
+    let above = lt-log2_self known.loop-weight.sum in
+    let up : 2 ^ known.max_bits.result ≡ 2 ^ suc (log2 known.loop-weight.sum) =
+      ap (λ k. 2 ^ k) (rw (known.max_bits.is, known.highbit.ensures.value) omega) in
+    let rest_eq : known.rest.result ≡ 2 ^ known.max_bits.result - known.loop-weight.sum =
+      known.rest.is ∙ rw known.wide_words.address_space (omega most) in
+    let rest_pos : 1 ≤ known.rest.result = omega (rest_eq, up, above) in
+    let low_rest = log2-small known.rest.result 12 (omega rest_pos) (omega (rest_eq, most)) in
+    rw (known.deref.ensures.value, known.push.ensures.value, length-append)
+      (omega known.requires, known.loop-weight-2.invariant.0,
+        omega (known.loop-weight-2-test.is, m11))
+
+pub huffman-code-widths-widths-requires : needs.huffman-code-widths-widths-requires-goal
+huffman-code-widths-widths-requires known =
+    grind (held known.require-3.ensures.value known.in_ok-require-3.is)
+
+pub huffman-widths-loop-symbol-preserved : needs.huffman-widths-loop-symbol-preserved-goal
+huffman-widths-loop-symbol-preserved known =
+    let ws = known.args.weights.now in
+    let m = known.args.max_bits in
+    let rest = rw known.in-Some.is at known.next.ensures.value.lower in
+    let w_is : known.if-s-len.weight ≡ get_or ws known.s.result 0 =
+      elim known.if-s-len.branch [
+        | inl way ↦ way.weight-is ∙ sym (at-get_or ws known.s.result 0 way.element-weights.is)
+        | inr way ↦ way.weight-is ∙ sym (get_or-eq_default ws 0 (rw known.len.ensures.value at way.if-s-len.is))
+      ] in
+    let v_is : known.saturating_sub.result ≡ m + 1 - get_or ws known.in-Some.field-0.now 0 =
+      rw (known.saturating_sub.ensures.value, w_is, known.s.is) refl in
+    rw (known.push.ensures.value, append_assoc, v_is) (rw rest at known.loop-symbol.invariant)
+
+pub huffman-widths-returns : needs.huffman-widths-returns-goal
+huffman-widths-returns known =
+    let empty = (rw known.in-None.is at known.next.ensures.value.lower).0 in
+    rw (empty, append-nil) at known.loop-symbol.invariant
+
+pub huffman-code-invariant_of-result : needs.huffman-code-invariant_of-result-goal
+unfolding total small codes
+huffman-code-invariant_of-result known =
+    let empty = (rw known.in-None.is at known.next.ensures.value.lower).0 in
+    let inv1 = rw empty at known.loop-weight.invariant in
+    let ws = known.args.weights in
+    let sum_is : known.loop-weight.sum ≡ total ws = omega inv1.0 in
+    let small_is : small ws ≡ true = sym inv1.1 in
+    let positive : 0 < known.loop-weight.sum =
+      grind (held known.require-2.ensures.value known.in_ok-require-2.is) in
+    let m_eq : known.max_bits.result ≡ log2 (total ws) + 1 =
+      known.max_bits.is ∙ rw (known.highbit.ensures.value, sum_is) refl in
+    let m11 : known.max_bits.result ≤ 11 =
+      grind (held known.require-3.ensures.value known.in_ok-require-3.is) in
+    let most = two-pow-le-two-pow known.max_bits.result 11 m11 in
+    let above = lt-log2_self known.loop-weight.sum in
+    let up : 2 ^ known.max_bits.result ≡ 2 ^ suc (log2 known.loop-weight.sum) =
+      ap (λ k. 2 ^ k) (rw (known.max_bits.is, known.highbit.ensures.value) omega) in
+    let rest_eq : known.rest.result ≡ 2 ^ known.max_bits.result - known.loop-weight.sum =
+      known.rest.is ∙ rw known.wide_words.address_space (omega most) in
+    let rest_pos : 1 ≤ known.rest.result = omega (rest_eq, up, above) in
+    let low_rest = log2-small known.rest.result 12 (omega rest_pos) (omega (rest_eq, most)) in
+    let pow_rest = two-pow-le-two-pow (log2 known.rest.result) 11 (omega low_rest) in
+    let same_rest : 2 ^ log2 known.rest.result ≡ known.rest.result =
+      let c = held known.require-4.ensures.value known.in_ok-require-4.is in
+      let mod_drop : 1 * 2 ^ log2 known.rest.result % 2 ^ 64 ≡ 2 ^ log2 known.rest.result =
+        omega pow_rest in
+      sym (grind (rw (known.highbit-2.ensures.value, known.wide_words.address_space, mod_drop) at c)) in
+    let hb3 : known.highbit-3.result ≡ log2 known.rest.result = known.highbit-3.ensures.value in
+    let inv2 = known.loop-weight-2.invariant in
+    let gone : known.max_bits.result + 1 - known.loop-weight-2.weight ≡ 0 =
+      omega known.loop-weight-2-test.is in
+    let table_eq : known.loop-weight-2.table ≡ codes 1 known.max_bits.result known.borrow-push.new =
+      rw (gone, append-nil) at inv2.1 in
+    let sum_lt : known.loop-weight.sum < 2 ^ known.max_bits.result = omega (above, up) in
+    let olds : All (λ w. w ≤ known.max_bits.result) ws =
+      all-weaken _ _ ws (λ w h. worth-small w known.max_bits.result (omega (h, sum_is, sum_lt)))
+        (worths ws) in
+    let last : known.highbit-3.result + 1 ≤ known.max_bits.result =
+      omega (hb3, log2-small known.rest.result known.max_bits.result (omega rest_pos)
+        (omega (rest_eq, positive))) in
+    let all_small : All (λ w. w ≤ known.max_bits.result) known.borrow-push.new =
+      rw known.push.ensures.value (all-append _ ws _ olds (last, tt)) in
+    let total_all : total known.borrow-push.new ≡ 2 ^ known.max_bits.result =
+      rw (known.push.ensures.value, total-snoc, worth-suc, hb3, same_rest)
+        (omega (sum_is, rest_eq, sum_lt)) in
+    record {
+      fits =
+        (m11,
+          rw table_eq (length-codes 1 known.max_bits.result known.borrow-push.new
+            ∙ sum_in-total known.max_bits.result known.borrow-push.new all_small ∙ total_all),
+          rw table_eq (codes-below 1 known.max_bits.result known.borrow-push.new),
+          all-weaken _ _ known.borrow-push.new (λ w h. omega h) all_small,
+          rw (known.deref-2.ensures.value, known.deref-3.ensures.value) at known.widths-widths.ensures.value);
+    }
+
+pub huffman-code-returns : needs.huffman-code-returns-goal
+unfolding code total small codes if◌then◌else◌
+huffman-code-returns known =
+    let empty = (rw known.in-None.is at known.next.ensures.value.lower).0 in
+    let inv1 = rw empty at known.loop-weight.invariant in
+    let ws = known.args.weights in
+    let sum_is : known.loop-weight.sum ≡ total ws = omega inv1.0 in
+    let small_is : small ws ≡ true = sym inv1.1 in
+    let positive : 0 < known.loop-weight.sum =
+      grind (held known.require-2.ensures.value known.in_ok-require-2.is) in
+    let m_eq : known.max_bits.result ≡ log2 (total ws) + 1 =
+      known.max_bits.is ∙ rw (known.highbit.ensures.value, sum_is) refl in
+    let m11 : known.max_bits.result ≤ 11 =
+      grind (held known.require-3.ensures.value known.in_ok-require-3.is) in
+    let most = two-pow-le-two-pow known.max_bits.result 11 m11 in
+    let above = lt-log2_self known.loop-weight.sum in
+    let up : 2 ^ known.max_bits.result ≡ 2 ^ suc (log2 known.loop-weight.sum) =
+      ap (λ k. 2 ^ k) (rw (known.max_bits.is, known.highbit.ensures.value) omega) in
+    let rest_eq : known.rest.result ≡ 2 ^ known.max_bits.result - known.loop-weight.sum =
+      known.rest.is ∙ rw known.wide_words.address_space (omega most) in
+    let rest_pos : 1 ≤ known.rest.result = omega (rest_eq, up, above) in
+    let low_rest = log2-small known.rest.result 12 (omega rest_pos) (omega (rest_eq, most)) in
+    let pow_rest = two-pow-le-two-pow (log2 known.rest.result) 11 (omega low_rest) in
+    let same_rest : 2 ^ log2 known.rest.result ≡ known.rest.result =
+      let c = held known.require-4.ensures.value known.in_ok-require-4.is in
+      let mod_drop : 1 * 2 ^ log2 known.rest.result % 2 ^ 64 ≡ 2 ^ log2 known.rest.result =
+        omega pow_rest in
+      sym (grind (rw (known.highbit-2.ensures.value, known.wide_words.address_space, mod_drop) at c)) in
+    let hb3 : known.highbit-3.result ≡ log2 known.rest.result = known.highbit-3.ensures.value in
+    let inv2 = known.loop-weight-2.invariant in
+    let gone : known.max_bits.result + 1 - known.loop-weight-2.weight ≡ 0 =
+      omega known.loop-weight-2-test.is in
+    let table_eq : known.loop-weight-2.table ≡ codes 1 known.max_bits.result known.borrow-push.new =
+      rw (gone, append-nil) at inv2.1 in
+    let rest_is : known.rest.result ≡ 2 ^ (log2 (total ws) + 1) - total ws =
+      rw (← m_eq, ← sum_is) rest_eq in
+    let all_eq : known.borrow-push.new
+        ≡ ws ++ [ log2 (2 ^ (log2 (total ws) + 1) - total ws) + 1 ] =
+      known.push.ensures.value ∙ rw (hb3, rest_is) refl in
+    let c0 : (total ws == 0) ≡ false = grind (positive, sum_is) in
+    let c11 : (11 <? log2 (total ws) + 1) ≡ false = grind (m11, m_eq) in
+    let crest : (2 ^ (log2 (total ws) + 1) - total ws == 2 ^ log2 (2 ^ (log2 (total ws) + 1) - total ws))
+        ≡ true =
+      grind (rw rest_is at same_rest) in
+    rw (table_eq, all_eq, m_eq, small_is, c0, c11, crest) refl
+
+codes-step : (w c : ℕ) (ws : List ℕ) → codes w (suc c) ws ≡ of_weight w 0 ws ++ codes (suc w) c ws
+unfolding codes
+codes-step w c ws = refl
+
+pub huffman-code-loop-weight-2-preserved : needs.huffman-code-loop-weight-2-preserved-goal
+huffman-code-loop-weight-2-preserved known =
+    let inv = known.loop-weight-2.invariant in
+    let w = known.loop-weight-2.weight in
+    let m = known.max_bits.result in
+    let next : (w + 1) % address_space known.target ≡ suc w =
+      rw known.wide_words.address_space
+        (omega (known.loop-weight-2-test.is,
+          rw known.wide_words.address_space at known.ranges-loop-weight-2.weight-end)) in
+    let count : m + 1 - w ≡ suc (m + 1 - suc w) = omega known.loop-weight-2-test.is in
+    let step = codes-step w (m + 1 - suc w) known.borrow-push.new in
+    rw (next, known.of_weight.ensures.value, known.deref.ensures.value, append_assoc)
+      (omega, rw (count, step) at inv.1)
+
+-- ---- a symbol
+
+symbol-at : (m : ℕ) (ws t input : List ℕ) {s w : ℕ}
+    → get_elem? t (back_peek m input) ≡ some s
+    → get_elem? ws s ≡ some w
+    → symbol (m, ws, t) input ≡ (back_skip (m + 1 - w) >> pure s) input
+symbol-at m ws t input {s} {w} at_s at_w =
+    rw (at-get_or t (back_peek m input) 0 at_s, at-get_or ws s 0 at_w) refl
+
+-- the bits of a code, from the table of widths
+symbol-width : (m : ℕ) (ws t input : List ℕ) {s : ℕ}
+    → get_elem? t (back_peek m input) ≡ some s
+    → symbol (m, ws, t) input ≡ (back_skip (m + 1 - get_or ws s 0) >> pure s) input
+symbol-width m ws t input {s} at_s = rw (at-get_or t (back_peek m input) 0 at_s) refl
+
+-- the width read at a number of the table is its symbol's
+width-at : (m : ℕ) (ws t : List ℕ) (i : ℕ) {s v : ℕ}
+    → i < length t
+    → get_elem? t i ≡ some s
+    → get_elem? (map (λ x. m + 1 - get_or ws x 0) t) i ≡ some v
+    → v ≡ m + 1 - get_or ws s 0
+width-at m ws t i {s} {v} below at_s at_v =
+    sym (at-get_or _ i 0 at_v) ∙ get_or-map_of_lt t 0 0 i (λ x. m + 1 - get_or ws x 0) below
+      ∙ ap (λ x. m + 1 - get_or ws x 0) (at-get_or t i 0 at_s)
+
+mod _ where
+  unfolding ◌leaving◌
+
+  pub huffman-impl-Huffman-symbol-returns-in_err-skip :
+      needs.huffman-impl-Huffman-symbol-returns-in_err-skip-goal
+  huffman-impl-Huffman-symbol-returns-in_err-skip known =
+      let c = known.fields_of-self in
+      let at_s = rw (known.deref-symbol.ensures.value, known.peek-at.ensures.twin) at known.element-value.is in
+      let at_v = rw (known.deref.ensures.value, known.invariant_of-self.fits.4, known.peek-at.ensures.twin)
+        at known.element-value-2.is in
+      let below = rw (known.peek-at.ensures.twin, ← known.invariant_of-self.fits.1)
+        at known.peek-at.ensures.fits in
+      let v_is = width-at c.max_bits c.weights c.table _ below at_s at_v in
+      rw known.fields_of-self.is
+        (sym (symbol-width _ _ _ _ at_s ∙ rw v_is at (err {K = λ _ rest. pure known.element-value.value rest} known.skip.ensures.value known.in_err-skip.is)))
+
+  pub huffman-impl-Huffman-symbol-returns : needs.huffman-impl-Huffman-symbol-returns-goal
+  huffman-impl-Huffman-symbol-returns known =
+      let c = known.fields_of-self in
+      let at_s = rw (known.deref-symbol.ensures.value, known.peek-at.ensures.twin) at known.element-value.is in
+      let at_v = rw (known.deref.ensures.value, known.invariant_of-self.fits.4, known.peek-at.ensures.twin)
+        at known.element-value-2.is in
+      let below = rw (known.peek-at.ensures.twin, ← known.invariant_of-self.fits.1)
+        at known.peek-at.ensures.fits in
+      let v_is = width-at c.max_bits c.weights c.table _ below at_s at_v in
+      rw known.fields_of-self.is
+        (sym (symbol-width _ _ _ _ at_s ∙ rw v_is at (ok {K = λ _ rest. pure known.element-value.value rest} known.skip.ensures.value known.in_ok-skip.is)))
+
+-- ---- the tree
+
+lift-leaving : {A : Type 0} (o : Option A) (rest : List ℕ) → lift o rest ≡ o leaving rest
+unfolding with ◌leaving◌
+lift-leaving none rest = refl
+lift-leaving (some x) rest = refl
+
+mod _ where
+  unfolding ◌leaving◌ and_then if◌then◌else◌ weights with
+
+  pub huffman-tree-returns-in_err-next : needs.huffman-tree-returns-in_err-next-goal
+  huffman-tree-returns-in_err-next known =
+      rw (failed known.next.ensures.value known.in_err-next.is) refl
+
+  pub huffman-tree-returns-in_err-take : needs.huffman-tree-returns-in_err-take-goal
+  huffman-tree-returns-in_err-take known =
+      let got = gave known.next.ensures.value known.in_ok-next.is in
+      let c : (known.in_ok-next.field-0 <? 128) ≡ true =
+        grind (rw known.header.is at known.if-header-lt128.is) in
+      let fail = rw known.header.is at (failed known.take.ensures.value (ap seen known.in_err-take.is)) in
+      rw (got, c, fail) refl
+
+  pub huffman-tree-fse_weights-weights-requires :
+      needs.huffman-tree-fse_weights-weights-requires-goal
+  huffman-tree-fse_weights-weights-requires known =
+      let it = bytes-gave (gave known.take.ensures.value (ap seen known.in_ok-take.is)) in
+      rw (it.1, length-take_of_le _ _ it.0) (omega known.if-header-lt128.is)
+
+  pub huffman-tree-returns-in_err-weights : needs.huffman-tree-returns-in_err-weights-goal
+  huffman-tree-returns-in_err-weights known =
+      let got = gave known.next.ensures.value known.in_ok-next.is in
+      let c : (known.in_ok-next.field-0 <? 128) ≡ true =
+        grind (rw known.header.is at known.if-header-lt128.is) in
+      let took = rw known.header.is at (gave known.take.ensures.value (ap seen known.in_ok-take.is)) in
+      let none_w = sym known.fse_weights-weights.ensures.twin ∙ known.in_err-weights.is in
+      rw (got, c, took, none_w) refl
+
+  pub huffman-tree-returns-in_err-take-2 : needs.huffman-tree-returns-in_err-take-2-goal
+  huffman-tree-returns-in_err-take-2 known =
+      let got = gave known.next.ensures.value known.in_ok-next.is in
+      let c : (known.in_ok-next.field-0 <? 128) ≡ false =
+        grind (rw known.header.is at known.if-header-lt128.is) in
+      let fail = rw (known.count.is, known.header.is) at
+        (failed known.take-else-header-lt128.ensures.value (ap seen known.in_err-take-2.is)) in
+      rw (got, c, fail) refl
+
+  pub huffman-tree-returns : needs.huffman-tree-returns-goal
+  huffman-tree-returns known =
+      let got = gave known.next.ensures.value known.in_ok-next.is in
+      rw (got, known.code.ensures.value) (elim known.if-header-lt128.branch [
+        | inl way ↦
+            let c : (known.in_ok-next.field-0 <? 128) ≡ true =
+              grind (rw known.header.is at way.if-header-lt128.is) in
+            let took = rw known.header.is at (gave way.take.ensures.value (ap seen way.in_ok-take.is)) in
+            let found = sym way.fse_weights-weights.ensures.twin ∙ way.in_ok-weights.is in
+            rw (c, took, found, way.weights-is, lift-leaving) refl
+        | inr way ↦
+            let c : (known.in_ok-next.field-0 <? 128) ≡ false =
+              grind (rw known.header.is at way.if-header-lt128.is) in
+            let took = rw (way.count.is, known.header.is) at
+              (gave way.take-else-header-lt128.ensures.value (ap seen way.in_ok-take-2.is)) in
+            rw (c, took, way.weights-is, way.direct_weights-weights.ensures.value, way.count.is, known.header.is,
+              lift-leaving) refl
+      ])
+
+-- ---- for an encoder
+
+pub huffman-impl-Huffman-symbol_at-returns : needs.huffman-impl-Huffman-symbol_at-returns-goal
+huffman-impl-Huffman-symbol_at-returns known =
+    rw (known.fields_of-self.is, ← known.deref.ensures.value, at-get_or _ _ _ known.element-value.is) refl
+
+pub huffman-impl-Huffman-weight-returns : needs.huffman-impl-Huffman-weight-returns-goal
+huffman-impl-Huffman-weight-returns known =
+    elim known.if-symbol-len.branch [
+      | inl way ↦
+          rw (known.fields_of-self.is, way.value-is, ← way.deref.ensures.value, at-get_or _ _ _ way.element-value.is) refl
+      | inr way ↦
+          rw (known.fields_of-self.is, way.value-is,
+              get_or-eq_default known.fields_of-self.weights 0 (omega (way.if-symbol-len.is, known.len.ensures.value))) refl
+    ]

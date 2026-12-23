@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# `decompress`, from standard input to standard output, by the reference decoder `format::decode`.
+# It reads and writes through the zlib example's proved `cli` crate.
+rattle_binary(
+    name = "decompress",
+    o3 = True,
+    deps = [
+        "//zstd/format",
+        "@rattle//examples/zlib/cli",
+        "@rattle//library/std",
+    ],
+)

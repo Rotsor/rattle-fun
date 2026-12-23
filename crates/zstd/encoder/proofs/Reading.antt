@@ -1,0 +1,170 @@
+-- What the decoder's twin reads from what the encoder writes: the numbers of `lsb`, and the bits
+-- of `pack`, from the end.
+
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.encoder.crate.proofs.Bits use pack-short
+from Rattle.encoder.specs.Bitstream use Bits, lsb, pack, value
+from Rattle.format.specs.Back use below, bit, from_msb, number, stream
+from Rattle.format.specs.Parser use and_then, next, pure, times, if◌then◌else◌, ◌==◌, ◌>>=◌
+from native.Bits use log2_self-le, lt-log2_self, two-pow-pos
+from native.List use get_or, length, length-append
+from native.Nat use pow-suc
+from std.Bool use false, true
+from std.List use List, [], append_assoc, reverse, reverse-append, reverse-cons, reverse_aux, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- numbers
+
+times-front : (xs rest : List ℕ) → times (length xs) next (xs ++ rest) ≡ some (xs, rest)
+unfolding times next and_then
+times-front [] rest = refl
+times-front (x ∷ xs) rest = rw (times-front xs rest) refl
+
+from_msb-snoc : (h : ℕ) (xs : List ℕ) (b : ℕ) → from_msb h (xs ++ [ b ]) ≡ 2 * from_msb h xs + b
+unfolding from_msb
+from_msb-snoc h [] b = omega
+from_msb-snoc h (x ∷ xs) b = from_msb-snoc (h * 2 + x) xs b
+
+pub length-reverse-lsb : (k v : ℕ) → length (reverse (lsb k v)) ≡ k
+unfolding lsb
+length-reverse-lsb zero v = refl
+length-reverse-lsb (suc k) v =
+    rw (reverse-cons (v % 2) (lsb k (v / 2)), length-append (reverse (lsb k (v / 2))) [ v % 2 ],
+        length-reverse-lsb k (v / 2)) omega
+
+pub from_msb-lsb : (k v : ℕ) → v < 2 ^ k → from_msb 0 (reverse (lsb k v)) ≡ v
+unfolding lsb from_msb
+from_msb-lsb zero v small = omega
+from_msb-lsb (suc k) v small =
+    let fewer : v / 2 < 2 ^ k = omega (small, pow-suc 2 k) in
+    rw (reverse-cons (v % 2) (lsb k (v / 2)), from_msb-snoc 0 (reverse (lsb k (v / 2))) (v % 2),
+        from_msb-lsb k (v / 2) fewer) omega
+
+-- The decoder reads a number that `put_bits` wrote.
+pub number-lsb : (k v : ℕ) (rest : List ℕ) → v < 2 ^ k → number k (reverse (lsb k v) ++ rest) ≡ some (v, rest)
+unfolding number and_then
+number-lsb k v rest small =
+    let front : times k next (reverse (lsb k v) ++ rest) ≡ some (reverse (lsb k v), rest) =
+        rw (length-reverse-lsb k v) at (times-front (reverse (lsb k v)) rest) in
+    rw (front, from_msb-lsb k v small) refl
+
+-- ---- bytes
+
+cons-eq : {a b : ℕ} {xs ys : List ℕ} → a ≡ b → xs ≡ ys → a ∷ xs ≡ b ∷ ys
+cons-eq {a} {b} {xs} {ys} p q = ap (λ l. a ∷ l) q ∙ ap (λ x. x ∷ ys) p
+
+pow-lt-pow : (i j : ℕ) → 2 ^ i < 2 ^ j → i < j
+pow-lt-pow i zero less = absurd (omega (less, two-pow-pos i))
+pow-lt-pow zero (suc j) less = omega
+pow-lt-pow (suc i) (suc j) less = omega (pow-lt-pow i j (omega (less, pow-suc 2 i, pow-suc 2 j)))
+
+log2-between : (x t : ℕ) → 2 ^ t ≤ x → x < 2 ^ suc t → log2 x ≡ t
+log2-between x t low high =
+    let above = log2_self-le x (omega (low, two-pow-pos t)) in
+    let under = lt-log2_self x in
+    let le1 = pow-lt-pow (log2 x) (suc t) (omega (above, high)) in
+    let le2 = pow-lt-pow t (suc (log2 x)) (omega (low, under)) in
+    omega (le1, le2)
+
+-- A bit after the first byte is one of the bytes after it.
+bit-shift : (f : ℕ) (rest : List ℕ) (j : ℕ) → bit (f ∷ rest) (8 + j) ≡ bit rest j
+bit-shift f rest j =
+    let q : (8 + j) / 8 ≡ suc (j / 8) = omega in
+    let r : (8 + j) % 8 ≡ j % 8 = omega in
+    rw (q, r) refl
+
+below-shift : (f : ℕ) (rest : List ℕ) (j : ℕ) → below (f ∷ rest) (8 + j) ≡ below rest j ++ below [ f ] 8
+unfolding below
+below-shift f rest zero = refl
+below-shift f rest (suc j) =
+    let e : 8 + suc j ≡ suc (8 + j) = omega in
+    rw (e, bit-shift f rest j, below-shift f rest j) refl
+
+below-byte : (b0 b1 b2 b3 b4 b5 b6 b7 : ℕ) → Bits (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ [])
+    → below [ value (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ []) ] 8 ≡ b7 ∷ b6 ∷ b5 ∷ b4 ∷ b3 ∷ b2 ∷ b1 ∷ b0 ∷ []
+unfolding below value
+below-byte b0 b1 b2 b3 b4 b5 b6 b7 (h0, (h1, (h2, (h3, (h4, (h5, (h6, (h7, _)))))))) =
+    cons-eq (omega (h0, h1, h2, h3, h4, h5, h6, h7)) (cons-eq (omega (h0, h1, h2, h3, h4, h5, h6, h7)) (cons-eq (omega (h0, h1, h2, h3, h4, h5, h6, h7)) (cons-eq (omega (h0, h1, h2, h3, h4, h5, h6, h7)) (cons-eq (omega (h0, h1, h2, h3, h4, h5, h6, h7)) (cons-eq (omega (h0, h1, h2, h3, h4, h5, h6, h7)) (cons-eq (omega (h0, h1, h2, h3, h4, h5, h6, h7)) (cons-eq (omega (h0, h1, h2, h3, h4, h5, h6, h7)) (refl))))))))
+
+reverse8 : (b0 b1 b2 b3 b4 b5 b6 b7 : ℕ) → reverse (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ []) ≡ b7 ∷ b6 ∷ b5 ∷ b4 ∷ b3 ∷ b2 ∷ b1 ∷ b0 ∷ []
+unfolding reverse reverse_aux
+reverse8 b0 b1 b2 b3 b4 b5 b6 b7 = refl
+
+pack-cons8 : (b0 b1 b2 b3 b4 b5 b6 b7 : ℕ) (rest : List ℕ) → pack (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ rest) ≡ value (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ []) ∷ pack rest
+unfolding pack
+pack-cons8 b0 b1 b2 b3 b4 b5 b6 b7 rest = refl
+
+below-short : (w : List ℕ) → Bits w → length w < 8 → below [ value (w ++ [ 1 ]) ] (length w) ≡ reverse w
+unfolding below value reverse reverse_aux
+below-short ([]) _ _ = refl
+below-short (b0 ∷ []) (h0, _) _ = cons-eq (omega (h0)) (refl)
+below-short (b0 ∷ b1 ∷ []) (h0, (h1, _)) _ = cons-eq (omega (h0, h1)) (cons-eq (omega (h0, h1)) (refl))
+below-short (b0 ∷ b1 ∷ b2 ∷ []) (h0, (h1, (h2, _))) _ = cons-eq (omega (h0, h1, h2)) (cons-eq (omega (h0, h1, h2)) (cons-eq (omega (h0, h1, h2)) (refl)))
+below-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ []) (h0, (h1, (h2, (h3, _)))) _ = cons-eq (omega (h0, h1, h2, h3)) (cons-eq (omega (h0, h1, h2, h3)) (cons-eq (omega (h0, h1, h2, h3)) (cons-eq (omega (h0, h1, h2, h3)) (refl))))
+below-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ []) (h0, (h1, (h2, (h3, (h4, _))))) _ = cons-eq (omega (h0, h1, h2, h3, h4)) (cons-eq (omega (h0, h1, h2, h3, h4)) (cons-eq (omega (h0, h1, h2, h3, h4)) (cons-eq (omega (h0, h1, h2, h3, h4)) (cons-eq (omega (h0, h1, h2, h3, h4)) (refl)))))
+below-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ []) (h0, (h1, (h2, (h3, (h4, (h5, _)))))) _ = cons-eq (omega (h0, h1, h2, h3, h4, h5)) (cons-eq (omega (h0, h1, h2, h3, h4, h5)) (cons-eq (omega (h0, h1, h2, h3, h4, h5)) (cons-eq (omega (h0, h1, h2, h3, h4, h5)) (cons-eq (omega (h0, h1, h2, h3, h4, h5)) (cons-eq (omega (h0, h1, h2, h3, h4, h5)) (refl))))))
+below-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ []) (h0, (h1, (h2, (h3, (h4, (h5, (h6, _))))))) _ = cons-eq (omega (h0, h1, h2, h3, h4, h5, h6)) (cons-eq (omega (h0, h1, h2, h3, h4, h5, h6)) (cons-eq (omega (h0, h1, h2, h3, h4, h5, h6)) (cons-eq (omega (h0, h1, h2, h3, h4, h5, h6)) (cons-eq (omega (h0, h1, h2, h3, h4, h5, h6)) (cons-eq (omega (h0, h1, h2, h3, h4, h5, h6)) (cons-eq (omega (h0, h1, h2, h3, h4, h5, h6)) (refl)))))))
+below-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ rest) _ few = absurd omega
+
+rev8 : (b0 b1 b2 b3 b4 b5 b6 b7 : ℕ) (rest : List ℕ) → reverse (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ rest) ≡ reverse rest ++ (b7 ∷ b6 ∷ b5 ∷ b4 ∷ b3 ∷ b2 ∷ b1 ∷ b0 ∷ [])
+rev8 b0 b1 b2 b3 b4 b5 b6 b7 rest = reverse-append (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ []) rest ∙ ap (λ r. reverse rest ++ r) (reverse8 b0 b1 b2 b3 b4 b5 b6 b7)
+
+-- The bits that the decoder reads, from the highest, are those written, from the last.
+pack-below-at : (w : List ℕ) (n : ℕ) → length w ≡ n → Bits w → below (pack w) n ≡ reverse w
+pack-below-at (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ rest) n len (h0, (h1, (h2, (h3, (h4, (h5, (h6, (h7, h)))))))) =
+    let e : n ≡ 8 + length rest = grind len in
+    rw (e, pack-cons8 b0 b1 b2 b3 b4 b5 b6 b7 rest, below-shift (value (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ [])) (pack rest) (length rest),
+        pack-below-at rest (length rest) refl h, below-byte b0 b1 b2 b3 b4 b5 b6 b7 (h0, (h1, (h2, (h3, (h4, (h5, (h6, (h7, _)))))))), rev8 b0 b1 b2 b3 b4 b5 b6 b7 rest) refl
+pack-below-at ([]) n len h = rw (pack-short ([]) omega, ← len) (below-short ([]) h omega)
+pack-below-at (b0 ∷ []) n len h = rw (pack-short (b0 ∷ []) omega, ← len) (below-short (b0 ∷ []) h omega)
+pack-below-at (b0 ∷ b1 ∷ []) n len h = rw (pack-short (b0 ∷ b1 ∷ []) omega, ← len) (below-short (b0 ∷ b1 ∷ []) h omega)
+pack-below-at (b0 ∷ b1 ∷ b2 ∷ []) n len h = rw (pack-short (b0 ∷ b1 ∷ b2 ∷ []) omega, ← len) (below-short (b0 ∷ b1 ∷ b2 ∷ []) h omega)
+pack-below-at (b0 ∷ b1 ∷ b2 ∷ b3 ∷ []) n len h = rw (pack-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ []) omega, ← len) (below-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ []) h omega)
+pack-below-at (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ []) n len h = rw (pack-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ []) omega, ← len) (below-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ []) h omega)
+pack-below-at (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ []) n len h = rw (pack-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ []) omega, ← len) (below-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ []) h omega)
+pack-below-at (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ []) n len h = rw (pack-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ []) omega, ← len) (below-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ []) h omega)
+
+pack-length : (w : List ℕ) → length (pack w) ≡ suc (length w / 8)
+pack-length (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ rest) = rw (pack-cons8 b0 b1 b2 b3 b4 b5 b6 b7 rest) (grind (pack-length rest))
+pack-length ([]) = rw (pack-short ([]) omega) refl
+pack-length (b0 ∷ []) = rw (pack-short (b0 ∷ []) omega) refl
+pack-length (b0 ∷ b1 ∷ []) = rw (pack-short (b0 ∷ b1 ∷ []) omega) refl
+pack-length (b0 ∷ b1 ∷ b2 ∷ []) = rw (pack-short (b0 ∷ b1 ∷ b2 ∷ []) omega) refl
+pack-length (b0 ∷ b1 ∷ b2 ∷ b3 ∷ []) = rw (pack-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ []) omega) refl
+pack-length (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ []) = rw (pack-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ []) omega) refl
+pack-length (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ []) = rw (pack-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ []) omega) refl
+pack-length (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ []) = rw (pack-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ []) omega) refl
+
+-- the last byte: the 1 above the bits left
+pack-last-at : (w : List ℕ) (n : ℕ) → length w ≡ n → Bits w
+    → (2 ^ (n % 8) ≤ get_or (pack w) (n / 8) 0) × (get_or (pack w) (n / 8) 0 < 2 ^ suc (n % 8))
+unfolding value
+pack-last-at (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ rest) n len (h0, (h1, (h2, (h3, (h4, (h5, (h6, (h7, h)))))))) =
+    let e : n ≡ 8 + length rest = grind len in
+    let q : (8 + length rest) / 8 ≡ suc (length rest / 8) = omega in
+    let r : (8 + length rest) % 8 ≡ length rest % 8 = omega in
+    rw (e, q, r, pack-cons8 b0 b1 b2 b3 b4 b5 b6 b7 rest) (pack-last-at rest (length rest) refl h)
+pack-last-at ([]) n len _ = rw (pack-short ([]) omega, ← len) (omega, omega)
+pack-last-at (b0 ∷ []) n len (h0, _) = rw (pack-short (b0 ∷ []) omega, ← len) (omega (h0), omega (h0))
+pack-last-at (b0 ∷ b1 ∷ []) n len (h0, (h1, _)) = rw (pack-short (b0 ∷ b1 ∷ []) omega, ← len) (omega (h0, h1), omega (h0, h1))
+pack-last-at (b0 ∷ b1 ∷ b2 ∷ []) n len (h0, (h1, (h2, _))) = rw (pack-short (b0 ∷ b1 ∷ b2 ∷ []) omega, ← len) (omega (h0, h1, h2), omega (h0, h1, h2))
+pack-last-at (b0 ∷ b1 ∷ b2 ∷ b3 ∷ []) n len (h0, (h1, (h2, (h3, _)))) = rw (pack-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ []) omega, ← len) (omega (h0, h1, h2, h3), omega (h0, h1, h2, h3))
+pack-last-at (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ []) n len (h0, (h1, (h2, (h3, (h4, _))))) = rw (pack-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ []) omega, ← len) (omega (h0, h1, h2, h3, h4), omega (h0, h1, h2, h3, h4))
+pack-last-at (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ []) n len (h0, (h1, (h2, (h3, (h4, (h5, _)))))) = rw (pack-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ []) omega, ← len) (omega (h0, h1, h2, h3, h4, h5), omega (h0, h1, h2, h3, h4, h5))
+pack-last-at (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ []) n len (h0, (h1, (h2, (h3, (h4, (h5, (h6, _))))))) = rw (pack-short (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ []) omega, ← len) (omega (h0, h1, h2, h3, h4, h5, h6), omega (h0, h1, h2, h3, h4, h5, h6))
+
+-- The decoder's twin reads the bits back, from the last written to the first.
+pub stream-pack : (w : List ℕ) → Bits w → stream (pack w) ≡ some (reverse w)
+unfolding stream if◌then◌else◌
+stream-pack w h =
+    let n = length w in
+    let len = pack-length w in
+    let (low, high) = pack-last-at w n refl h in
+    let x = get_or (pack w) (n / 8) 0 in
+    let last_is : length (pack w) - 1 ≡ n / 8 = omega len in
+    let nonempty : (length (pack w) == 0) ≡ false = grind len in
+    let nonzero : (x == 0) ≡ false = grind (low, two-pow-pos (n % 8)) in
+    let lg : log2 x ≡ n % 8 = log2-between x (n % 8) low high in
+    let total : 8 * (n / 8) + log2 x ≡ n = rw lg omega in
+    rw (last_is, nonempty, nonzero, total, pack-below-at w n refl h) refl

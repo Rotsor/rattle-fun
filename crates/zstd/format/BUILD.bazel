@@ -1,0 +1,4 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The zstd format (RFC 8878), defined by a slow decoder, `decode`.
+rattle_library(name = "format", deps = ["@rattle//library/std"])

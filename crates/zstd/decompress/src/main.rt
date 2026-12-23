@@ -1,0 +1,30 @@
+//! `decompress`, from standard input to standard output: a stream of zstd frames (RFC 8878).
+//! It exits with 0, with 1 if a read or a write fails, or with 2 if the stream is invalid.
+//! It may abort when memory runs out.
+
+#![never_panics]
+
+ghost { from Rattle.cli.specs.Filter use Exits, OnCourse };
+ghost { use Rattle.format.specs.Frame as twin };
+ghost { from Rattle.std.specs.System.Io use Own, all_calls };
+
+fn main() -> u8
+    always io { Own (OnCourse λ stream output. twin.decode stream ≡ Some output) io.log }
+    ensures io {
+        Exits
+          (λ stream output. elim (twin.decode stream) [
+            | Some decoded ↦ (result ≡ 0) × (output ≡ decoded)
+            | None ↦ (result ≡ 2) × (output ≡ [])
+          ])
+          (all_calls io.log)
+          result
+    }
+{
+    let Some(stream) = cli::read_input() else {
+        return cli::CALL_FAILED
+    };
+    let Some(output) = format::decode(&stream) else {
+        return cli::INVALID
+    };
+    cli::write_output(&output)
+}

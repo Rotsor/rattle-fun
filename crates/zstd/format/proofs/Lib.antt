@@ -1,0 +1,19 @@
+mod Takes
+mod Lists
+mod Appends
+mod Distributions
+mod OnBits
+mod Words
+-- The goals of each source file
+pub mod Parser
+pub mod Bytes
+pub mod Bits
+pub mod Back
+pub mod Fse
+pub mod Huffman
+pub mod Literals
+pub mod Sequences
+pub mod Xxhash
+pub mod Block
+pub mod Frame
+pub from Rattle.core.specs.Lemmas.Auto use with_powers as default_tactic

@@ -1,0 +1,1029 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Literals {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.format.crate.needs {𝓁} as needs
+from Rattle.format.crate.proofs.Appends use appended, appended-none, require-gives
+from Rattle.format.crate.proofs.Bytes {𝓁} use bytes-gave
+from Rattle.format.specs.Parsing use
+    After, Takes, err, failed, gather, gather-done, shorter, takes-bind, takes-if, takes-less, takes-next,
+    takes-pure, then_gave, gather-fails, gather-step, gave, held, no, ok, refused,
+    stream-gather, yes
+from Rattle.format.specs.Back use stream as bits_of
+from Rattle.format.specs.Huffman use Code, code, direct_weights, fse_weights, symbol, tree, weights
+from Rattle.format.specs.Bytes use bytes, from_le, number
+from Rattle.format.specs.Literals use four_streams, huffman, literals, part, raw_size, sizes, stream, tree_of
+from Rattle.format.specs.Parser use
+    Parser, and_then, extend, lift, next, pair, pure, seen, with, if◌then◌else◌, ◌<?◌, ◌==◌, ◌>>=◌, ◌gives◌, ◌leaving◌
+from RattleLanguage.Target use address_space
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from std.Bool use Bool, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from native.List use get_elem?, get_elem?-eq-none, length, length-drop, length-take_of_le, replicate
+from native.Bits use bit_and-two-pow-sub-one, two-pow-le-two-pow
+from native.Nat use mod-lt
+from Rattle.core.specs.Traits.Clone use all_equal, same
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_copies
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- one stream
+
+mod _ where
+  unfolding ◌gives◌ extend with and_then
+
+  pub literals-stream-returns-in_err-bits : needs.literals-stream-returns-in_err-bits-goal
+  literals-stream-returns-in_err-bits known =
+      let none_b = sym (rw known.in_err-bits.is at known.back_bits-bits.ensures.value) in
+      rw none_b refl
+
+  pub literals-stream-returns-in_err-symbol : needs.literals-stream-returns-in_err-symbol-goal
+  literals-stream-returns-in_err-symbol known =
+      let p = symbol known.args.code.now in
+      let c = known.symbols.symbols-counter in
+      let some_b = sym (rw known.in_ok-bits.is at known.back_bits-bits.ensures.value) in
+      let fail = failed known.symbol.ensures.value known.in_err-symbol.is in
+      let k : known.args.count - c ≡ suc (known.args.count - suc c) = omega known.symbols-test.is in
+      let whole = sym known.symbols.invariant ∙ ap (λ n. gather p n known.symbols.out known.symbols.bits) k
+        ∙ gather-fails p (known.args.count - suc c) known.symbols.out known.symbols.bits fail in
+      rw (some_b, stream-gather p known.args.count known.args.out.old _, whole) refl
+
+  pub literals-stream-symbols-preserved : needs.literals-stream-symbols-preserved-goal
+  literals-stream-symbols-preserved known =
+      let p = symbol known.args.code.now in
+      let c = known.symbols.symbols-counter in
+      let got = gave known.symbol.ensures.value known.in_ok-symbol.is in
+      let next : (c + 1) % address_space known.target ≡ suc c =
+        rw known.wide_words.address_space (omega (known.symbols-test.is,
+          rw known.wide_words.address_space at known.ranges.count)) in
+      let k : known.args.count - c ≡ suc (known.args.count - suc c) = omega known.symbols-test.is in
+      rw (next, known.push.ensures.value)
+        (sym (gather-step p (known.args.count - suc c) known.symbols.out known.symbols.bits _ got)
+          ∙ ap (λ n. gather p n known.symbols.out known.symbols.bits) (sym k)
+          ∙ known.symbols.invariant)
+
+  pub literals-stream-returns : needs.literals-stream-returns-goal
+  literals-stream-returns known =
+      let p = symbol known.args.code.now in
+      let some_b = sym (rw known.in_ok-bits.is at known.back_bits-bits.ensures.value) in
+      let k : known.args.count - known.symbols.symbols-counter ≡ 0 =
+        omega (known.symbols-test.is, known.symbols.is-between) in
+      let whole = sym known.symbols.invariant ∙ ap (λ n. gather p n known.symbols.out known.symbols.bits) k
+        ∙ gather-done p known.symbols.out known.symbols.bits in
+      rw (require-gives _ known.require.ensures.value, known.end-out, known.left.ensures.value,
+          some_b, stream-gather p known.args.count known.args.out.old _, whole) refl
+
+-- ---- four streams
+
+bytes-lengths : {n : ℕ} {input front rest : List ℕ} → bytes n input ≡ some (front, rest)
+    → (length front ≤ length input) × (length rest ≤ length input)
+bytes-lengths {n} {input} is =
+    let it = bytes-gave is in
+    let f = ap length it.1 ∙ length-take_of_le n input it.0 in
+    let r = ap length it.2 ∙ length-drop n input in
+    (omega (f, it.0), omega r)
+
+number-shorter : (k : ℕ) {input rest : List ℕ} {v : ℕ}
+    → number k input ≡ some (v, rest) → length rest ≤ length input
+unfolding number
+number-shorter k {input} {rest} {v} is =
+    let split = then_gave (bytes k input) (λ bs. pure (from_le bs)) (v, rest) is in
+    let same : split.1 ≡ rest = cc split.3 in
+    rw (← same) (bytes-lengths split.2).1
+
+extend-with : (old f : List ℕ) (x : Option (List ℕ))
+    → extend old (with x (λ s. some (f ++ s))) ≡ extend (old ++ f) x
+unfolding extend with
+extend-with old f none = refl
+extend-with old f (some s) = ap some (sym (append_assoc old f s))
+
+mod _ where
+  unfolding ◌gives◌ extend with and_then if◌then◌else◌
+
+  pub literals-four_streams-returns-in_err-size1 :
+      needs.literals-four_streams-returns-in_err-size1-goal
+  literals-four_streams-returns-in_err-size1 known =
+      let fail = failed known.number-size1.ensures.twin known.in_err-size1.is in
+      rw (fail) refl
+
+  pub literals-four_streams-returns-in_err-size2 :
+      needs.literals-four_streams-returns-in_err-size2-goal
+  literals-four_streams-returns-in_err-size2 known =
+      let n1 = gave known.number-size1.ensures.twin known.in_ok-size1.is in
+      let fail = failed known.number-size2.ensures.twin known.in_err-size2.is in
+      rw (n1, fail) refl
+
+  pub literals-four_streams-returns-in_err-size3 :
+      needs.literals-four_streams-returns-in_err-size3-goal
+  literals-four_streams-returns-in_err-size3 known =
+      let n1 = gave known.number-size1.ensures.twin known.in_ok-size1.is in
+      let n2 = gave known.number-size2.ensures.twin known.in_ok-size2.is in
+      let fail = failed known.number-size3.ensures.twin known.in_err-size3.is in
+      rw (n1, n2, fail) refl
+
+  pub literals-four_streams-returns-in_err-require :
+      needs.literals-four_streams-returns-in_err-require-goal
+  literals-four_streams-returns-in_err-require known =
+      let n1 = gave known.number-size1.ensures.twin known.in_ok-size1.is in
+      let n2 = gave known.number-size2.ensures.twin known.in_ok-size2.is in
+      let n3 = gave known.number-size3.ensures.twin known.in_ok-size3.is in
+      let fail = rw known.segment.is at (refused known.require.ensures.value known.in_err-require.is) in
+      rw (n1, n2, n3, fail) refl
+
+  pub literals-four_streams-returns-in_err-take :
+      needs.literals-four_streams-returns-in_err-take-goal
+  literals-four_streams-returns-in_err-take known =
+      let n1 = gave known.number-size1.ensures.twin known.in_ok-size1.is in
+      let n2 = gave known.number-size2.ensures.twin known.in_ok-size2.is in
+      let n3 = gave known.number-size3.ensures.twin known.in_ok-size3.is in
+      let c = rw known.segment.is at (held known.require.ensures.value known.in_ok-require.is) in
+      let fail = failed known.take.ensures.value (ap seen known.in_err-take.is) in
+      rw (n1, n2, n3, c, fail) refl
+
+  pub literals-four_streams-returns-in_err-stream :
+      needs.literals-four_streams-returns-in_err-stream-goal
+  literals-four_streams-returns-in_err-stream known =
+      let n1 = gave known.number-size1.ensures.twin known.in_ok-size1.is in
+      let n2 = gave known.number-size2.ensures.twin known.in_ok-size2.is in
+      let n3 = gave known.number-size3.ensures.twin known.in_ok-size3.is in
+      let c = rw known.segment.is at (held known.require.ensures.value known.in_ok-require.is) in
+      let t1 = gave known.take.ensures.value (ap seen known.in_ok-take.is) in
+      let fail = rw known.segment.is at (appended-none known.stream.ensures.value known.in_err-stream.is) in
+      rw (n1, n2, n3, c, t1, fail) refl
+
+  pub literals-four_streams-returns-in_err-take-2 :
+      needs.literals-four_streams-returns-in_err-take-2-goal
+  literals-four_streams-returns-in_err-take-2 known =
+      let n1 = gave known.number-size1.ensures.twin known.in_ok-size1.is in
+      let n2 = gave known.number-size2.ensures.twin known.in_ok-size2.is in
+      let n3 = gave known.number-size3.ensures.twin known.in_ok-size3.is in
+      let c = rw known.segment.is at (held known.require.ensures.value known.in_ok-require.is) in
+      let t1 = gave known.take.ensures.value (ap seen known.in_ok-take.is) in
+      let s1 = appended known.stream.ensures.value known.in_ok-stream.is in
+      let st1 = rw known.segment.is at s1.1 in
+      let fail = failed known.take-2.ensures.value (ap seen known.in_err-take-2.is) in
+      rw (n1, n2, n3, c, t1, st1, fail) refl
+
+  pub literals-four_streams-returns-in_err-stream-2 :
+      needs.literals-four_streams-returns-in_err-stream-2-goal
+  literals-four_streams-returns-in_err-stream-2 known =
+      let n1 = gave known.number-size1.ensures.twin known.in_ok-size1.is in
+      let n2 = gave known.number-size2.ensures.twin known.in_ok-size2.is in
+      let n3 = gave known.number-size3.ensures.twin known.in_ok-size3.is in
+      let c = rw known.segment.is at (held known.require.ensures.value known.in_ok-require.is) in
+      let t1 = gave known.take.ensures.value (ap seen known.in_ok-take.is) in
+      let s1 = appended known.stream.ensures.value known.in_ok-stream.is in
+      let st1 = rw known.segment.is at s1.1 in
+      let t2 = gave known.take-2.ensures.value (ap seen known.in_ok-take-2.is) in
+      let fail = rw known.segment.is at (appended-none known.stream-2.ensures.value known.in_err-stream-2.is) in
+      rw (n1, n2, n3, c, t1, st1, t2, fail) refl
+
+  pub literals-four_streams-returns-in_err-take-3 :
+      needs.literals-four_streams-returns-in_err-take-3-goal
+  literals-four_streams-returns-in_err-take-3 known =
+      let n1 = gave known.number-size1.ensures.twin known.in_ok-size1.is in
+      let n2 = gave known.number-size2.ensures.twin known.in_ok-size2.is in
+      let n3 = gave known.number-size3.ensures.twin known.in_ok-size3.is in
+      let c = rw known.segment.is at (held known.require.ensures.value known.in_ok-require.is) in
+      let t1 = gave known.take.ensures.value (ap seen known.in_ok-take.is) in
+      let s1 = appended known.stream.ensures.value known.in_ok-stream.is in
+      let st1 = rw known.segment.is at s1.1 in
+      let t2 = gave known.take-2.ensures.value (ap seen known.in_ok-take-2.is) in
+      let s2 = appended known.stream-2.ensures.value known.in_ok-stream-2.is in
+      let st2 = rw known.segment.is at s2.1 in
+      let fail = failed known.take-3.ensures.value (ap seen known.in_err-take-3.is) in
+      rw (n1, n2, n3, c, t1, st1, t2, st2, fail) refl
+
+  pub literals-four_streams-returns-in_err-stream-3 :
+      needs.literals-four_streams-returns-in_err-stream-3-goal
+  literals-four_streams-returns-in_err-stream-3 known =
+      let n1 = gave known.number-size1.ensures.twin known.in_ok-size1.is in
+      let n2 = gave known.number-size2.ensures.twin known.in_ok-size2.is in
+      let n3 = gave known.number-size3.ensures.twin known.in_ok-size3.is in
+      let c = rw known.segment.is at (held known.require.ensures.value known.in_ok-require.is) in
+      let t1 = gave known.take.ensures.value (ap seen known.in_ok-take.is) in
+      let s1 = appended known.stream.ensures.value known.in_ok-stream.is in
+      let st1 = rw known.segment.is at s1.1 in
+      let t2 = gave known.take-2.ensures.value (ap seen known.in_ok-take-2.is) in
+      let s2 = appended known.stream-2.ensures.value known.in_ok-stream-2.is in
+      let st2 = rw known.segment.is at s2.1 in
+      let t3 = gave known.take-3.ensures.value (ap seen known.in_ok-take-3.is) in
+      let fail = rw known.segment.is at (appended-none known.stream-3.ensures.value known.in_err-stream-3.is) in
+      rw (n1, n2, n3, c, t1, st1, t2, st2, t3, fail) refl
+
+  pub literals-four_streams-returns : needs.literals-four_streams-returns-goal
+  literals-four_streams-returns known =
+      let n1 = gave known.number-size1.ensures.twin known.in_ok-size1.is in
+      let n2 = gave known.number-size2.ensures.twin known.in_ok-size2.is in
+      let n3 = gave known.number-size3.ensures.twin known.in_ok-size3.is in
+      let c = rw known.segment.is at (held known.require.ensures.value known.in_ok-require.is) in
+      let t1 = gave known.take.ensures.value (ap seen known.in_ok-take.is) in
+      let s1 = appended known.stream.ensures.value known.in_ok-stream.is in
+      let st1 = rw known.segment.is at s1.1 in
+      let t2 = gave known.take-2.ensures.value (ap seen known.in_ok-take-2.is) in
+      let s2 = appended known.stream-2.ensures.value known.in_ok-stream-2.is in
+      let st2 = rw known.segment.is at s2.1 in
+      let t3 = gave known.take-3.ensures.value (ap seen known.in_ok-take-3.is) in
+      let s3 = appended known.stream-3.ensures.value known.in_ok-stream-3.is in
+      let st3 = rw known.segment.is at s3.1 in
+      let out3 : known.borrow-stream-3.new ≡ known.args.out.old ++ (s1.0 ++ s2.0 ++ s3.0) =
+        rw (s3.2, s2.2, s1.2)
+          (ap (λ l. l ++ s3.0) (append_assoc known.args.out.old s1.0 s2.0)
+            ∙ append_assoc known.args.out.old (s1.0 ++ s2.0) s3.0) in
+      let R = known.args.regenerated in
+    let last = stream known.args.code.now known.borrow-take-3.new.now (R - 3 * ((R + 3) / 4)) in
+    let spec_eq : four_streams known.args.code.now known.args.content.now R
+        ≡ with last (λ s4. some ((s1.0 ++ s2.0 ++ s3.0) ++ s4)) =
+      rw (n1, n2, n3, c, t1, st1, t2, st2, t3, st3) refl in
+    rw known.segment.is at known.stream-4.ensures.value
+      ∙ ap (λ l. extend l last) out3
+      ∙ sym (extend-with known.args.out.old (s1.0 ++ s2.0 ++ s3.0) last)
+      ∙ ap (extend known.args.out.old) (sym spec_eq)
+
+pub literals-four_streams-overflow_sub-result : needs.literals-four_streams-overflow_sub-result-goal
+literals-four_streams-overflow_sub-result known =
+    grind (held known.require.ensures.value known.in_ok-require.is)
+
+mod _ where
+  unfolding seen
+  pub literals-four_streams-stream-requires : needs.literals-four_streams-stream-requires-goal
+  literals-four_streams-stream-requires known =
+      let n1 = number-shorter 2 (gave known.number-size1.ensures.twin known.in_ok-size1.is) in
+      let n2 = number-shorter 2 (gave known.number-size2.ensures.twin known.in_ok-size2.is) in
+      let n3 = number-shorter 2 (gave known.number-size3.ensures.twin known.in_ok-size3.is) in
+      let t1 = bytes-lengths (gave known.take.ensures.value (ap seen known.in_ok-take.is)) in
+      omega (n1, n2, n3, t1.0, known.requires.0)
+
+  pub literals-four_streams-stream-2-requires : needs.literals-four_streams-stream-2-requires-goal
+  literals-four_streams-stream-2-requires known =
+      let n1 = number-shorter 2 (gave known.number-size1.ensures.twin known.in_ok-size1.is) in
+      let n2 = number-shorter 2 (gave known.number-size2.ensures.twin known.in_ok-size2.is) in
+      let n3 = number-shorter 2 (gave known.number-size3.ensures.twin known.in_ok-size3.is) in
+      let t1 = bytes-lengths (gave known.take.ensures.value (ap seen known.in_ok-take.is)) in
+      let t2 = bytes-lengths (gave known.take-2.ensures.value (ap seen known.in_ok-take-2.is)) in
+      omega (n1, n2, n3, t1.1, t2.0, known.requires.0)
+
+  pub literals-four_streams-stream-3-requires : needs.literals-four_streams-stream-3-requires-goal
+  literals-four_streams-stream-3-requires known =
+      let n1 = number-shorter 2 (gave known.number-size1.ensures.twin known.in_ok-size1.is) in
+      let n2 = number-shorter 2 (gave known.number-size2.ensures.twin known.in_ok-size2.is) in
+      let n3 = number-shorter 2 (gave known.number-size3.ensures.twin known.in_ok-size3.is) in
+      let t1 = bytes-lengths (gave known.take.ensures.value (ap seen known.in_ok-take.is)) in
+      let t2 = bytes-lengths (gave known.take-2.ensures.value (ap seen known.in_ok-take-2.is)) in
+      let t3 = bytes-lengths (gave known.take-3.ensures.value (ap seen known.in_ok-take-3.is)) in
+      omega (n1, n2, n3, t1.1, t2.1, t3.0, known.requires.0)
+
+  pub literals-four_streams-stream-4-requires : needs.literals-four_streams-stream-4-requires-goal
+  literals-four_streams-stream-4-requires known =
+      let n1 = number-shorter 2 (gave known.number-size1.ensures.twin known.in_ok-size1.is) in
+      let n2 = number-shorter 2 (gave known.number-size2.ensures.twin known.in_ok-size2.is) in
+      let n3 = number-shorter 2 (gave known.number-size3.ensures.twin known.in_ok-size3.is) in
+      let t1 = bytes-lengths (gave known.take.ensures.value (ap seen known.in_ok-take.is)) in
+      let t2 = bytes-lengths (gave known.take-2.ensures.value (ap seen known.in_ok-take-2.is)) in
+      let t3 = bytes-lengths (gave known.take-3.ensures.value (ap seen known.in_ok-take-3.is)) in
+      omega (n1, n2, n3, t1.1, t2.1, t3.1, known.requires.0)
+
+-- ---- a tree takes from the front
+
+pub takes-bytes : (n : ℕ) → Takes n (bytes n)
+takes-bytes n = record {
+  after = λ input found is.
+      let it = bytes-gave {front = found.0} {rest = found.1} is in (n, omega, it.0, it.2);
+}
+
+pub takes-lift : {A : Type 0} (o : Option A) → Takes 0 (lift o)
+unfolding with
+takes-lift none = record { after = λ input found is. absurd cc }
+takes-lift (some x) = record { after = λ input found is. (0, omega, omega, cc) }
+
+takes-weights : Takes 1 weights
+unfolding weights
+takes-weights = takes-bind takes-next λ header.
+    takes-if (header <? 128)
+      (takes-less (takes-bind (takes-bytes header) λ bs. takes-lift (fse_weights bs)))
+      (takes-less (takes-bind (takes-bytes ((header - 127 + 1) / 2)) λ bs. takes-pure))
+
+tree-shorter : {input rest : List ℕ} {c : Code} → tree input ≡ some (c, rest) → length rest < length input
+tree-shorter {input} {rest} {c} is =
+    shorter ((takes-bind takes-weights (λ ws. takes-lift (code ws))).after input (c, rest) is)
+
+pub takes-byte_number : (k : ℕ) → Takes 0 (number k)
+unfolding number
+takes-byte_number k = takes-less (takes-bind (takes-bytes k) λ _. takes-pure)
+
+takes-raw_size : (format : ℕ) → Takes 0 (raw_size format)
+takes-raw_size format =
+    takes-if _ (takes-bind (takes-byte_number 2) λ _. takes-pure)
+      (takes-if _ (takes-bind (takes-byte_number 3) λ _. takes-pure)
+        (takes-bind (takes-byte_number 1) λ _. takes-pure))
+
+takes-huffman : (kind format : ℕ) (previous : Option Code) → Takes 0 (huffman kind format previous)
+takes-huffman kind format previous =
+    takes-bind (takes-byte_number _) λ header. takes-less (takes-bind (takes-bytes _) λ content. takes-lift _)
+
+takes-literals-body : (previous : Option Code) (first : ℕ)
+    → Takes 0
+      (if first % 4 <? 2
+       then (raw_size (first / 4 % 4) >>= λ regenerated.
+             (if first % 4 == 0 then bytes regenerated
+              else (next >>= λ byte. pure (replicate regenerated byte))) >>= λ out.
+             pure (out, previous))
+       else huffman (first % 4) (first / 4 % 4) previous)
+takes-literals-body previous first =
+    takes-if _
+      (takes-bind (takes-raw_size _) λ regenerated.
+        takes-bind (takes-if _ (takes-less (takes-bytes regenerated))
+          (takes-less (takes-bind takes-next λ _. takes-pure))) λ _. takes-pure)
+      (takes-huffman _ _ _)
+
+-- The literals section takes from the front of its input.
+pub takes-literals : (previous : Option Code) → Takes 0 (literals previous)
+takes-literals previous = record {
+  after = λ input found is. by input found (get_elem? input 0) refl is;
+}
+  where
+    by : (input : List ℕ) (found : (List ℕ × Option Code) × List ℕ) (o : Option ℕ)
+        → get_elem? input 0 ≡ o → literals previous input ≡ some found → After 0 input found.1
+    by input found none e is = absurd (unfold with in grind_qf (rw e at is))
+    by input found (some first) e is =
+        (takes-literals-body previous first).after input found (unfold with in rw e at is)
+
+pub bytes-front : {n : ℕ} {input front rest : List ℕ} → bytes n input ≡ some (front, rest) → length front ≡ n
+bytes-front {n} {input} is = let it = bytes-gave is in ap length it.1 ∙ length-take_of_le n input it.0
+
+-- ---- the section
+
+mod _ where
+  unfolding pair ◌leaving◌ with and_then if◌then◌else◌
+
+  pub literals-literals-returns-in_err-first : needs.literals-literals-returns-in_err-first-goal
+  literals-literals-returns-in_err-first known =
+      let gone = rw known.in_err-first.is at known.first.ensures.value in
+      let none_h : get_elem? known.args.input.old.now 0 ≡ none =
+        let cases : (0 < length known.args.input.old.now) ⊎ (length known.args.input.old.now ≤ 0) = omega in
+        elim cases [
+          | inl it ↦ absurd (gone it)
+          | inr it ↦ get_elem?-eq-none known.args.input.old.now it
+        ] in
+      rw none_h refl
+
+  pub literals-literals-returns-in_err-number : needs.literals-literals-returns-in_err-number-goal
+  literals-literals-returns-in_err-number known =
+      let f = known.in_ok-first.field-0.now in
+      let head : get_elem? known.args.input.old.now 0 ≡ some f =
+        (rw known.in_ok-first.is at known.first.ensures.value).1 in
+      let k_eq : known.kind.result ≡ f % 4 =
+        rw (known.kind.is, known.first-2.is) (bit_and-two-pow-sub-one 2 f) in
+      let fmt_eq : known.format.result ≡ f / 4 % 4 =
+        rw (known.format.is, known.first-2.is) (bit_and-two-pow-sub-one 2 (f / 4)) in
+      let c_lt : (f % 4 <? 2) ≡ true = grind (k_eq, known.if-kind-lt2.is) in
+      let c1 : (f / 4 % 4 == 1) ≡ true = grind (fmt_eq, known.in_1.is) in
+      rw (head, c_lt, c1, failed known.number.ensures.twin known.in_err-number.is) refl
+
+  pub literals-literals-returns-in_err-number-2 : needs.literals-literals-returns-in_err-number-2-goal
+  literals-literals-returns-in_err-number-2 known =
+      let f = known.in_ok-first.field-0.now in
+      let head : get_elem? known.args.input.old.now 0 ≡ some f =
+        (rw known.in_ok-first.is at known.first.ensures.value).1 in
+      let k_eq : known.kind.result ≡ f % 4 =
+        rw (known.kind.is, known.first-2.is) (bit_and-two-pow-sub-one 2 f) in
+      let fmt_eq : known.format.result ≡ f / 4 % 4 =
+        rw (known.format.is, known.first-2.is) (bit_and-two-pow-sub-one 2 (f / 4)) in
+      let c_lt : (f % 4 <? 2) ≡ true = grind (k_eq, known.if-kind-lt2.is) in
+      let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, known.in_3.is) in
+      let c3 : (f / 4 % 4 == 3) ≡ true = grind (fmt_eq, known.in_3.is) in
+      rw (head, c_lt, c1, c3, failed known.number-in_3.ensures.twin known.in_err-number-2.is) refl
+
+  pub literals-literals-returns-in_err-number-3 : needs.literals-literals-returns-in_err-number-3-goal
+  literals-literals-returns-in_err-number-3 known =
+      let f = known.in_ok-first.field-0.now in
+      let head : get_elem? known.args.input.old.now 0 ≡ some f =
+        (rw known.in_ok-first.is at known.first.ensures.value).1 in
+      let k_eq : known.kind.result ≡ f % 4 =
+        rw (known.kind.is, known.first-2.is) (bit_and-two-pow-sub-one 2 f) in
+      let fmt_eq : known.format.result ≡ f / 4 % 4 =
+        rw (known.format.is, known.first-2.is) (bit_and-two-pow-sub-one 2 (f / 4)) in
+      let c_lt : (f % 4 <? 2) ≡ true = grind (k_eq, known.if-kind-lt2.is) in
+      let nd = known.in_default.is in
+      let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, nd.0) in
+      let c3 : (f / 4 % 4 == 3) ≡ false = grind (fmt_eq, nd.1) in
+      rw (head, c_lt, c1, c3, failed known.number-in_default.ensures.twin known.in_err-number-3.is) refl
+
+  pub literals-literals-returns-in_err-take : needs.literals-literals-returns-in_err-take-goal
+  literals-literals-returns-in_err-take known =
+      let f = known.in_ok-first.field-0.now in
+      let head : get_elem? known.args.input.old.now 0 ≡ some f =
+        (rw known.in_ok-first.is at known.first.ensures.value).1 in
+      let k_eq : known.kind.result ≡ f % 4 =
+        rw (known.kind.is, known.first-2.is) (bit_and-two-pow-sub-one 2 f) in
+      let fmt_eq : known.format.result ≡ f / 4 % 4 =
+        rw (known.format.is, known.first-2.is) (bit_and-two-pow-sub-one 2 (f / 4)) in
+      let c_lt : (f % 4 <? 2) ≡ true = grind (k_eq, known.if-kind-lt2.is) in
+      let raw_ok : raw_size (f / 4 % 4) known.args.input.old.now
+          ≡ some (known.match-format.regenerated, known.match-format.input.now) =
+        elim known.match-format.branch [
+          | inl way ↦
+              let c1 : (f / 4 % 4 == 1) ≡ true = grind (fmt_eq, way.in_1.is) in
+              rw (c1, gave way.number.ensures.twin way.in_ok-number.is, way.regenerated-is,
+                  way.regenerated.is, way.input-is) refl
+          | inr (inl way) ↦
+              let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, way.in_3.is) in
+              let c3 : (f / 4 % 4 == 3) ≡ true = grind (fmt_eq, way.in_3.is) in
+              rw (c1, c3, gave way.number-in_3.ensures.twin way.in_ok-number-2.is, way.regenerated-is,
+                  way.regenerated.is, way.input-is) refl
+          | inr (inr way) ↦
+              let nd = way.in_default.is in
+              let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, nd.0) in
+              let c3 : (f / 4 % 4 == 3) ≡ false = grind (fmt_eq, nd.1) in
+              rw (c1, c3, gave way.number-in_default.ensures.twin way.in_ok-number-3.is,
+                  way.regenerated-is, way.regenerated.is, way.input-is) refl
+        ] in
+      let c0 : (f % 4 == 0) ≡ true = grind (k_eq, known.if-kind-eq0.is) in
+      let fail = failed known.take.ensures.value (ap seen known.in_err-take.is) in
+      rw (head, c_lt, raw_ok, c0, fail) refl
+
+  pub literals-literals-returns-in_err-byte : needs.literals-literals-returns-in_err-byte-goal
+  literals-literals-returns-in_err-byte known =
+      let f = known.in_ok-first.field-0.now in
+      let head : get_elem? known.args.input.old.now 0 ≡ some f =
+        (rw known.in_ok-first.is at known.first.ensures.value).1 in
+      let k_eq : known.kind.result ≡ f % 4 =
+        rw (known.kind.is, known.first-2.is) (bit_and-two-pow-sub-one 2 f) in
+      let fmt_eq : known.format.result ≡ f / 4 % 4 =
+        rw (known.format.is, known.first-2.is) (bit_and-two-pow-sub-one 2 (f / 4)) in
+      let c_lt : (f % 4 <? 2) ≡ true = grind (k_eq, known.if-kind-lt2.is) in
+      let raw_ok : raw_size (f / 4 % 4) known.args.input.old.now
+          ≡ some (known.match-format.regenerated, known.match-format.input.now) =
+        elim known.match-format.branch [
+          | inl way ↦
+              let c1 : (f / 4 % 4 == 1) ≡ true = grind (fmt_eq, way.in_1.is) in
+              rw (c1, gave way.number.ensures.twin way.in_ok-number.is, way.regenerated-is,
+                  way.regenerated.is, way.input-is) refl
+          | inr (inl way) ↦
+              let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, way.in_3.is) in
+              let c3 : (f / 4 % 4 == 3) ≡ true = grind (fmt_eq, way.in_3.is) in
+              rw (c1, c3, gave way.number-in_3.ensures.twin way.in_ok-number-2.is, way.regenerated-is,
+                  way.regenerated.is, way.input-is) refl
+          | inr (inr way) ↦
+              let nd = way.in_default.is in
+              let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, nd.0) in
+              let c3 : (f / 4 % 4 == 3) ≡ false = grind (fmt_eq, nd.1) in
+              rw (c1, c3, gave way.number-in_default.ensures.twin way.in_ok-number-3.is,
+                  way.regenerated-is, way.regenerated.is, way.input-is) refl
+        ] in
+      let c0 : (f % 4 == 0) ≡ false = grind (k_eq, known.if-kind-eq0.is) in
+      let fail = failed known.next-byte.ensures.value known.in_err-byte.is in
+      rw (head, c_lt, raw_ok, c0, fail) refl
+
+  pub literals-literals-returns-in_err-header : needs.literals-literals-returns-in_err-header-goal
+  literals-literals-returns-in_err-header known =
+      let f = known.in_ok-first.field-0.now in
+      let head : get_elem? known.args.input.old.now 0 ≡ some f =
+        (rw known.in_ok-first.is at known.first.ensures.value).1 in
+      let k_eq : known.kind.result ≡ f % 4 =
+        rw (known.kind.is, known.first-2.is) (bit_and-two-pow-sub-one 2 f) in
+      let fmt_eq : known.format.result ≡ f / 4 % 4 =
+        rw (known.format.is, known.first-2.is) (bit_and-two-pow-sub-one 2 (f / 4)) in
+      let c_ge : (f % 4 <? 2) ≡ false = grind (k_eq, known.if-kind-lt2.is) in
+      let m = known.match-format-else-kind-lt2 in
+      let sizes_eq : sizes (f / 4 % 4) ≡ (m.value-field-0, m.value-field-1, m.value-field-2) =
+        elim m.branch [
+          | inl way ↦
+              let c0 : (f / 4 % 4 == 0) ≡ true = grind (fmt_eq, way.in_0.is) in
+              rw (c0, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+          | inr (inl way) ↦
+              let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, way.in_1-format.is) in
+              let c1 : (f / 4 % 4 == 1) ≡ true = grind (fmt_eq, way.in_1-format.is) in
+              rw (c0, c1, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+          | inr (inr (inl way)) ↦
+              let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, way.in_2.is) in
+              let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, way.in_2.is) in
+              let c2 : (f / 4 % 4 == 2) ≡ true = grind (fmt_eq, way.in_2.is) in
+              rw (c0, c1, c2, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+          | inr (inr (inr way)) ↦
+              let nd = way.in_default-format.is in
+              let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, nd.0) in
+              let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, nd.1.0) in
+              let c2 : (f / 4 % 4 == 2) ≡ false = grind (fmt_eq, nd.1.1.0) in
+              rw (c0, c1, c2, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+        ] in
+      rw (head, c_ge, sizes_eq, failed known.number-header.ensures.twin known.in_err-header.is) refl
+
+  pub literals-literals-returns-in_err-content : needs.literals-literals-returns-in_err-content-goal
+  literals-literals-returns-in_err-content known =
+      let f = known.in_ok-first.field-0.now in
+      let head : get_elem? known.args.input.old.now 0 ≡ some f =
+        (rw known.in_ok-first.is at known.first.ensures.value).1 in
+      let k_eq : known.kind.result ≡ f % 4 =
+        rw (known.kind.is, known.first-2.is) (bit_and-two-pow-sub-one 2 f) in
+      let fmt_eq : known.format.result ≡ f / 4 % 4 =
+        rw (known.format.is, known.first-2.is) (bit_and-two-pow-sub-one 2 (f / 4)) in
+      let c_ge : (f % 4 <? 2) ≡ false = grind (k_eq, known.if-kind-lt2.is) in
+      let m = known.match-format-else-kind-lt2 in
+      let sizes_eq : sizes (f / 4 % 4) ≡ (m.value-field-0, m.value-field-1, m.value-field-2) =
+        elim m.branch [
+          | inl way ↦
+              let c0 : (f / 4 % 4 == 0) ≡ true = grind (fmt_eq, way.in_0.is) in
+              rw (c0, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+          | inr (inl way) ↦
+              let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, way.in_1-format.is) in
+              let c1 : (f / 4 % 4 == 1) ≡ true = grind (fmt_eq, way.in_1-format.is) in
+              rw (c0, c1, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+          | inr (inr (inl way)) ↦
+              let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, way.in_2.is) in
+              let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, way.in_2.is) in
+              let c2 : (f / 4 % 4 == 2) ≡ true = grind (fmt_eq, way.in_2.is) in
+              rw (c0, c1, c2, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+          | inr (inr (inr way)) ↦
+              let nd = way.in_default-format.is in
+              let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, nd.0) in
+              let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, nd.1.0) in
+              let c2 : (f / 4 % 4 == 2) ≡ false = grind (fmt_eq, nd.1.1.0) in
+              rw (c0, c1, c2, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+        ] in
+      let hd = gave known.number-header.ensures.twin known.in_ok-header.is in
+      let fail = rw known.compressed.is at
+        (failed known.take-content.ensures.value (ap seen known.in_err-content.is)) in
+      rw (head, c_ge, sizes_eq, hd, fail) refl
+
+  pub literals-literals-returns-in_err-tree : needs.literals-literals-returns-in_err-tree-goal
+  literals-literals-returns-in_err-tree known =
+      let f = known.in_ok-first.field-0.now in
+      let head : get_elem? known.args.input.old.now 0 ≡ some f =
+        (rw known.in_ok-first.is at known.first.ensures.value).1 in
+      let k_eq : known.kind.result ≡ f % 4 =
+        rw (known.kind.is, known.first-2.is) (bit_and-two-pow-sub-one 2 f) in
+      let fmt_eq : known.format.result ≡ f / 4 % 4 =
+        rw (known.format.is, known.first-2.is) (bit_and-two-pow-sub-one 2 (f / 4)) in
+      let c_ge : (f % 4 <? 2) ≡ false = grind (k_eq, known.if-kind-lt2.is) in
+      let m = known.match-format-else-kind-lt2 in
+      let sizes_eq : sizes (f / 4 % 4) ≡ (m.value-field-0, m.value-field-1, m.value-field-2) =
+        elim m.branch [
+          | inl way ↦
+              let c0 : (f / 4 % 4 == 0) ≡ true = grind (fmt_eq, way.in_0.is) in
+              rw (c0, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+          | inr (inl way) ↦
+              let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, way.in_1-format.is) in
+              let c1 : (f / 4 % 4 == 1) ≡ true = grind (fmt_eq, way.in_1-format.is) in
+              rw (c0, c1, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+          | inr (inr (inl way)) ↦
+              let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, way.in_2.is) in
+              let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, way.in_2.is) in
+              let c2 : (f / 4 % 4 == 2) ≡ true = grind (fmt_eq, way.in_2.is) in
+              rw (c0, c1, c2, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+          | inr (inr (inr way)) ↦
+              let nd = way.in_default-format.is in
+              let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, nd.0) in
+              let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, nd.1.0) in
+              let c2 : (f / 4 % 4 == 2) ≡ false = grind (fmt_eq, nd.1.1.0) in
+              rw (c0, c1, c2, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+        ] in
+      let hd = gave known.number-header.ensures.twin known.in_ok-header.is in
+      let ct = rw known.compressed.is at (gave known.take-content.ensures.value (ap seen known.in_ok-content.is)) in
+      let c2 : (f % 4 == 2) ≡ true = grind (k_eq, known.if-kind-eq2.is) in
+      rw (head, c_ge, sizes_eq, hd, ct, c2, failed known.tree.ensures.value known.in_err-tree.is) refl
+
+
+  pub literals-literals-returns-in_err-code : needs.literals-literals-returns-in_err-code-goal
+  literals-literals-returns-in_err-code known =
+      let f = known.in_ok-first.field-0.now in
+      let head : get_elem? known.args.input.old.now 0 ≡ some f =
+        (rw known.in_ok-first.is at known.first.ensures.value).1 in
+      let k_eq : known.kind.result ≡ f % 4 =
+        rw (known.kind.is, known.first-2.is) (bit_and-two-pow-sub-one 2 f) in
+      let fmt_eq : known.format.result ≡ f / 4 % 4 =
+        rw (known.format.is, known.first-2.is) (bit_and-two-pow-sub-one 2 (f / 4)) in
+      let c_ge : (f % 4 <? 2) ≡ false = grind (k_eq, known.if-kind-lt2.is) in
+      let m = known.match-format-else-kind-lt2 in
+      let sizes_eq : sizes (f / 4 % 4) ≡ (m.value-field-0, m.value-field-1, m.value-field-2) =
+        elim m.branch [
+          | inl way ↦
+              let c0 : (f / 4 % 4 == 0) ≡ true = grind (fmt_eq, way.in_0.is) in
+              rw (c0, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+          | inr (inl way) ↦
+              let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, way.in_1-format.is) in
+              let c1 : (f / 4 % 4 == 1) ≡ true = grind (fmt_eq, way.in_1-format.is) in
+              rw (c0, c1, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+          | inr (inr (inl way)) ↦
+              let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, way.in_2.is) in
+              let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, way.in_2.is) in
+              let c2 : (f / 4 % 4 == 2) ≡ true = grind (fmt_eq, way.in_2.is) in
+              rw (c0, c1, c2, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+          | inr (inr (inr way)) ↦
+              let nd = way.in_default-format.is in
+              let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, nd.0) in
+              let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, nd.1.0) in
+              let c2 : (f / 4 % 4 == 2) ≡ false = grind (fmt_eq, nd.1.1.0) in
+              rw (c0, c1, c2, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+        ] in
+      let hd = gave known.number-header.ensures.twin known.in_ok-header.is in
+      let ct = rw known.compressed.is at (gave known.take-content.ensures.value (ap seen known.in_ok-content.is)) in
+      let prev_none : known.if-kind-eq2.previous ≡ none =
+        rw known.in_err-code.is at known.as_ref-code.ensures.value in
+      elim known.if-kind-eq2.branch [
+        | inl way ↦ absurd (cc (sym way.previous-is ∙ prev_none))
+        | inr way ↦
+            let c2 : (f % 4 == 2) ≡ false = grind (k_eq, way.if-kind-eq2.is) in
+            let old_none : known.args.previous.old ≡ none = sym way.previous-is ∙ prev_none in
+            rw (head, c_ge, sizes_eq, hd, ct, c2, old_none) refl
+      ]
+
+  pub literals-literals-stream-requires : needs.literals-literals-stream-requires-goal
+  literals-literals-stream-requires known =
+      let f = known.in_ok-first.field-0.now in
+      let head : get_elem? known.args.input.old.now 0 ≡ some f =
+        (rw known.in_ok-first.is at known.first.ensures.value).1 in
+      let k_eq : known.kind.result ≡ f % 4 =
+        rw (known.kind.is, known.first-2.is) (bit_and-two-pow-sub-one 2 f) in
+      let fmt_eq : known.format.result ≡ f / 4 % 4 =
+        rw (known.format.is, known.first-2.is) (bit_and-two-pow-sub-one 2 (f / 4)) in
+      let c_ge : (f % 4 <? 2) ≡ false = grind (k_eq, known.if-kind-lt2.is) in
+      let m = known.match-format-else-kind-lt2 in
+      let sizes_eq : sizes (f / 4 % 4) ≡ (m.value-field-0, m.value-field-1, m.value-field-2) =
+        elim m.branch [
+          | inl way ↦
+              let c0 : (f / 4 % 4 == 0) ≡ true = grind (fmt_eq, way.in_0.is) in
+              rw (c0, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+          | inr (inl way) ↦
+              let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, way.in_1-format.is) in
+              let c1 : (f / 4 % 4 == 1) ≡ true = grind (fmt_eq, way.in_1-format.is) in
+              rw (c0, c1, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+          | inr (inr (inl way)) ↦
+              let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, way.in_2.is) in
+              let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, way.in_2.is) in
+              let c2 : (f / 4 % 4 == 2) ≡ true = grind (fmt_eq, way.in_2.is) in
+              rw (c0, c1, c2, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+          | inr (inr (inr way)) ↦
+              let nd = way.in_default-format.is in
+              let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, nd.0) in
+              let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, nd.1.0) in
+              let c2 : (f / 4 % 4 == 2) ≡ false = grind (fmt_eq, nd.1.1.0) in
+              rw (c0, c1, c2, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+        ] in
+      let hd = gave known.number-header.ensures.twin known.in_ok-header.is in
+      let ct = rw known.compressed.is at (gave known.take-content.ensures.value (ap seen known.in_ok-content.is)) in
+      let tree_ok : tree_of (f % 4) known.args.previous.old known.in_ok-content.field-0.now
+          ≡ some (known.if-kind-eq2.previous, known.if-kind-eq2.content.now) =
+        elim known.if-kind-eq2.branch [
+          | inl way ↦
+              let c2 : (f % 4 == 2) ≡ true = grind (k_eq, way.if-kind-eq2.is) in
+              rw (c2, gave way.tree.ensures.value way.in_ok-tree.is, way.previous-is, way.content-is) refl
+          | inr way ↦
+              let c2 : (f % 4 == 2) ≡ false = grind (k_eq, way.if-kind-eq2.is) in
+              rw (c2, way.previous-is, way.content-is) refl
+        ] in
+      let code_is : known.if-kind-eq2.previous ≡ some known.in_ok-code.field-0.now =
+        rw known.in_ok-code.is at known.as_ref-code.ensures.value in
+      let w18 : m.value-field-2 ≤ 18 =
+        elim m.branch [
+          | inl way ↦ omega way.value-field-2-is
+          | inr (inl way) ↦ omega way.value-field-2-is
+          | inr (inr (inl way)) ↦ omega way.value-field-2-is
+          | inr (inr (inr way)) ↦ omega way.value-field-2-is
+        ] in
+      let h = known.in_ok-header.field-0 in
+      let pow_small : 1 * 2 ^ m.value-field-2 % address_space known.target ≡ 2 ^ m.value-field-2 =
+        rw known.wide_words.address_space (omega (two-pow-le-two-pow m.value-field-2 18 w18)) in
+      let regen_eq : known.regenerated.result ≡ h / 2 ^ 4 % 2 ^ m.value-field-2 =
+        known.regenerated.is ∙ rw pow_small (bit_and-two-pow-sub-one m.value-field-2 (h / 2 ^ 4)) in
+      let fits = known.number-header.ensures.fits _ known.in_ok-header.is in
+      let small_c : known.compressed.result < 2 ^ 20 =
+        elim m.branch [
+          | inl way ↦ rw (known.compressed.is, way.value-field-2-is) (omega (rw way.value-field-1-is at fits))
+          | inr (inl way) ↦ rw (known.compressed.is, way.value-field-2-is) (omega (rw way.value-field-1-is at fits))
+          | inr (inr (inl way)) ↦
+              rw (known.compressed.is, way.value-field-2-is) (omega (rw way.value-field-1-is at fits))
+          | inr (inr (inr way)) ↦
+              rw (known.compressed.is, way.value-field-2-is) (omega (rw way.value-field-1-is at fits))
+        ] in
+      let content_len : length known.in_ok-content.field-0.now ≡ known.compressed.result =
+        bytes-front (gave known.take-content.ensures.value (ap seen known.in_ok-content.is)) in
+      let content_small : length known.if-kind-eq2.content.now < 2 ^ 32 =
+        elim known.if-kind-eq2.branch [
+          | inl way ↦
+              rw way.content-is (omega (tree-shorter (gave way.tree.ensures.value way.in_ok-tree.is),
+                content_len, small_c))
+          | inr way ↦ rw way.content-is (omega (content_len, small_c))
+        ] in
+      content_small
+
+  pub literals-literals-four_streams-requires : needs.literals-literals-four_streams-requires-goal
+  literals-literals-four_streams-requires known =
+      let f = known.in_ok-first.field-0.now in
+      let head : get_elem? known.args.input.old.now 0 ≡ some f =
+        (rw known.in_ok-first.is at known.first.ensures.value).1 in
+      let k_eq : known.kind.result ≡ f % 4 =
+        rw (known.kind.is, known.first-2.is) (bit_and-two-pow-sub-one 2 f) in
+      let fmt_eq : known.format.result ≡ f / 4 % 4 =
+        rw (known.format.is, known.first-2.is) (bit_and-two-pow-sub-one 2 (f / 4)) in
+      let c_ge : (f % 4 <? 2) ≡ false = grind (k_eq, known.if-kind-lt2.is) in
+      let m = known.match-format-else-kind-lt2 in
+      let sizes_eq : sizes (f / 4 % 4) ≡ (m.value-field-0, m.value-field-1, m.value-field-2) =
+        elim m.branch [
+          | inl way ↦
+              let c0 : (f / 4 % 4 == 0) ≡ true = grind (fmt_eq, way.in_0.is) in
+              rw (c0, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+          | inr (inl way) ↦
+              let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, way.in_1-format.is) in
+              let c1 : (f / 4 % 4 == 1) ≡ true = grind (fmt_eq, way.in_1-format.is) in
+              rw (c0, c1, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+          | inr (inr (inl way)) ↦
+              let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, way.in_2.is) in
+              let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, way.in_2.is) in
+              let c2 : (f / 4 % 4 == 2) ≡ true = grind (fmt_eq, way.in_2.is) in
+              rw (c0, c1, c2, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+          | inr (inr (inr way)) ↦
+              let nd = way.in_default-format.is in
+              let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, nd.0) in
+              let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, nd.1.0) in
+              let c2 : (f / 4 % 4 == 2) ≡ false = grind (fmt_eq, nd.1.1.0) in
+              rw (c0, c1, c2, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+        ] in
+      let hd = gave known.number-header.ensures.twin known.in_ok-header.is in
+      let ct = rw known.compressed.is at (gave known.take-content.ensures.value (ap seen known.in_ok-content.is)) in
+      let tree_ok : tree_of (f % 4) known.args.previous.old known.in_ok-content.field-0.now
+          ≡ some (known.if-kind-eq2.previous, known.if-kind-eq2.content.now) =
+        elim known.if-kind-eq2.branch [
+          | inl way ↦
+              let c2 : (f % 4 == 2) ≡ true = grind (k_eq, way.if-kind-eq2.is) in
+              rw (c2, gave way.tree.ensures.value way.in_ok-tree.is, way.previous-is, way.content-is) refl
+          | inr way ↦
+              let c2 : (f % 4 == 2) ≡ false = grind (k_eq, way.if-kind-eq2.is) in
+              rw (c2, way.previous-is, way.content-is) refl
+        ] in
+      let code_is : known.if-kind-eq2.previous ≡ some known.in_ok-code.field-0.now =
+        rw known.in_ok-code.is at known.as_ref-code.ensures.value in
+      let w18 : m.value-field-2 ≤ 18 =
+        elim m.branch [
+          | inl way ↦ omega way.value-field-2-is
+          | inr (inl way) ↦ omega way.value-field-2-is
+          | inr (inr (inl way)) ↦ omega way.value-field-2-is
+          | inr (inr (inr way)) ↦ omega way.value-field-2-is
+        ] in
+      let h = known.in_ok-header.field-0 in
+      let pow_small : 1 * 2 ^ m.value-field-2 % address_space known.target ≡ 2 ^ m.value-field-2 =
+        rw known.wide_words.address_space (omega (two-pow-le-two-pow m.value-field-2 18 w18)) in
+      let regen_eq : known.regenerated.result ≡ h / 2 ^ 4 % 2 ^ m.value-field-2 =
+        known.regenerated.is ∙ rw pow_small (bit_and-two-pow-sub-one m.value-field-2 (h / 2 ^ 4)) in
+      let fits = known.number-header.ensures.fits _ known.in_ok-header.is in
+      let small_c : known.compressed.result < 2 ^ 20 =
+        elim m.branch [
+          | inl way ↦ rw (known.compressed.is, way.value-field-2-is) (omega (rw way.value-field-1-is at fits))
+          | inr (inl way) ↦ rw (known.compressed.is, way.value-field-2-is) (omega (rw way.value-field-1-is at fits))
+          | inr (inr (inl way)) ↦
+              rw (known.compressed.is, way.value-field-2-is) (omega (rw way.value-field-1-is at fits))
+          | inr (inr (inr way)) ↦
+              rw (known.compressed.is, way.value-field-2-is) (omega (rw way.value-field-1-is at fits))
+        ] in
+      let content_len : length known.in_ok-content.field-0.now ≡ known.compressed.result =
+        bytes-front (gave known.take-content.ensures.value (ap seen known.in_ok-content.is)) in
+      let content_small : length known.if-kind-eq2.content.now < 2 ^ 32 =
+        elim known.if-kind-eq2.branch [
+          | inl way ↦
+              rw way.content-is (omega (tree-shorter (gave way.tree.ensures.value way.in_ok-tree.is),
+                content_len, small_c))
+          | inr way ↦ rw way.content-is (omega (content_len, small_c))
+        ] in
+      let r_small = mod-lt (h / 2 ^ 4) {m = 2 ^ m.value-field-2} (omega (two-pow-le-two-pow 0 m.value-field-2 omega)) in
+      (content_small,
+        rw regen_eq (omega (r_small, two-pow-le-two-pow m.value-field-2 18 w18)))
+
+  pub literals-literals-returns-in_err-stream : needs.literals-literals-returns-in_err-stream-goal
+  literals-literals-returns-in_err-stream known =
+      let f = known.in_ok-first.field-0.now in
+      let head : get_elem? known.args.input.old.now 0 ≡ some f =
+        (rw known.in_ok-first.is at known.first.ensures.value).1 in
+      let k_eq : known.kind.result ≡ f % 4 =
+        rw (known.kind.is, known.first-2.is) (bit_and-two-pow-sub-one 2 f) in
+      let fmt_eq : known.format.result ≡ f / 4 % 4 =
+        rw (known.format.is, known.first-2.is) (bit_and-two-pow-sub-one 2 (f / 4)) in
+      let c_ge : (f % 4 <? 2) ≡ false = grind (k_eq, known.if-kind-lt2.is) in
+      let m = known.match-format-else-kind-lt2 in
+      let sizes_eq : sizes (f / 4 % 4) ≡ (m.value-field-0, m.value-field-1, m.value-field-2) =
+        elim m.branch [
+          | inl way ↦
+              let c0 : (f / 4 % 4 == 0) ≡ true = grind (fmt_eq, way.in_0.is) in
+              rw (c0, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+          | inr (inl way) ↦
+              let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, way.in_1-format.is) in
+              let c1 : (f / 4 % 4 == 1) ≡ true = grind (fmt_eq, way.in_1-format.is) in
+              rw (c0, c1, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+          | inr (inr (inl way)) ↦
+              let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, way.in_2.is) in
+              let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, way.in_2.is) in
+              let c2 : (f / 4 % 4 == 2) ≡ true = grind (fmt_eq, way.in_2.is) in
+              rw (c0, c1, c2, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+          | inr (inr (inr way)) ↦
+              let nd = way.in_default-format.is in
+              let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, nd.0) in
+              let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, nd.1.0) in
+              let c2 : (f / 4 % 4 == 2) ≡ false = grind (fmt_eq, nd.1.1.0) in
+              rw (c0, c1, c2, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+        ] in
+      let hd = gave known.number-header.ensures.twin known.in_ok-header.is in
+      let ct = rw known.compressed.is at (gave known.take-content.ensures.value (ap seen known.in_ok-content.is)) in
+      let tree_ok : tree_of (f % 4) known.args.previous.old known.in_ok-content.field-0.now
+          ≡ some (known.if-kind-eq2.previous, known.if-kind-eq2.content.now) =
+        elim known.if-kind-eq2.branch [
+          | inl way ↦
+              let c2 : (f % 4 == 2) ≡ true = grind (k_eq, way.if-kind-eq2.is) in
+              rw (c2, gave way.tree.ensures.value way.in_ok-tree.is, way.previous-is, way.content-is) refl
+          | inr way ↦
+              let c2 : (f % 4 == 2) ≡ false = grind (k_eq, way.if-kind-eq2.is) in
+              rw (c2, way.previous-is, way.content-is) refl
+        ] in
+      let code_is : known.if-kind-eq2.previous ≡ some known.in_ok-code.field-0.now =
+        rw known.in_ok-code.is at known.as_ref-code.ensures.value in
+      let w18 : m.value-field-2 ≤ 18 =
+        elim m.branch [
+          | inl way ↦ omega way.value-field-2-is
+          | inr (inl way) ↦ omega way.value-field-2-is
+          | inr (inr (inl way)) ↦ omega way.value-field-2-is
+          | inr (inr (inr way)) ↦ omega way.value-field-2-is
+        ] in
+      let h = known.in_ok-header.field-0 in
+      let pow_small : 1 * 2 ^ m.value-field-2 % address_space known.target ≡ 2 ^ m.value-field-2 =
+        rw known.wide_words.address_space (omega (two-pow-le-two-pow m.value-field-2 18 w18)) in
+      let regen_eq : known.regenerated.result ≡ h / 2 ^ 4 % 2 ^ m.value-field-2 =
+        known.regenerated.is ∙ rw pow_small (bit_and-two-pow-sub-one m.value-field-2 (h / 2 ^ 4)) in
+      let one : (m.value-field-0 == 1) ≡ true = grind known.if-streams-eq1.is in
+      let fail = rw regen_eq at (appended-none known.stream.ensures.value known.in_err-stream.is) in
+      rw (head, c_ge, sizes_eq, hd, ct, tree_ok, code_is, one, fail) refl
+
+  pub literals-literals-returns-in_err-four_streams : needs.literals-literals-returns-in_err-four_streams-goal
+  literals-literals-returns-in_err-four_streams known =
+      let f = known.in_ok-first.field-0.now in
+      let head : get_elem? known.args.input.old.now 0 ≡ some f =
+        (rw known.in_ok-first.is at known.first.ensures.value).1 in
+      let k_eq : known.kind.result ≡ f % 4 =
+        rw (known.kind.is, known.first-2.is) (bit_and-two-pow-sub-one 2 f) in
+      let fmt_eq : known.format.result ≡ f / 4 % 4 =
+        rw (known.format.is, known.first-2.is) (bit_and-two-pow-sub-one 2 (f / 4)) in
+      let c_ge : (f % 4 <? 2) ≡ false = grind (k_eq, known.if-kind-lt2.is) in
+      let m = known.match-format-else-kind-lt2 in
+      let sizes_eq : sizes (f / 4 % 4) ≡ (m.value-field-0, m.value-field-1, m.value-field-2) =
+        elim m.branch [
+          | inl way ↦
+              let c0 : (f / 4 % 4 == 0) ≡ true = grind (fmt_eq, way.in_0.is) in
+              rw (c0, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+          | inr (inl way) ↦
+              let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, way.in_1-format.is) in
+              let c1 : (f / 4 % 4 == 1) ≡ true = grind (fmt_eq, way.in_1-format.is) in
+              rw (c0, c1, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+          | inr (inr (inl way)) ↦
+              let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, way.in_2.is) in
+              let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, way.in_2.is) in
+              let c2 : (f / 4 % 4 == 2) ≡ true = grind (fmt_eq, way.in_2.is) in
+              rw (c0, c1, c2, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+          | inr (inr (inr way)) ↦
+              let nd = way.in_default-format.is in
+              let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, nd.0) in
+              let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, nd.1.0) in
+              let c2 : (f / 4 % 4 == 2) ≡ false = grind (fmt_eq, nd.1.1.0) in
+              rw (c0, c1, c2, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+        ] in
+      let hd = gave known.number-header.ensures.twin known.in_ok-header.is in
+      let ct = rw known.compressed.is at (gave known.take-content.ensures.value (ap seen known.in_ok-content.is)) in
+      let tree_ok : tree_of (f % 4) known.args.previous.old known.in_ok-content.field-0.now
+          ≡ some (known.if-kind-eq2.previous, known.if-kind-eq2.content.now) =
+        elim known.if-kind-eq2.branch [
+          | inl way ↦
+              let c2 : (f % 4 == 2) ≡ true = grind (k_eq, way.if-kind-eq2.is) in
+              rw (c2, gave way.tree.ensures.value way.in_ok-tree.is, way.previous-is, way.content-is) refl
+          | inr way ↦
+              let c2 : (f % 4 == 2) ≡ false = grind (k_eq, way.if-kind-eq2.is) in
+              rw (c2, way.previous-is, way.content-is) refl
+        ] in
+      let code_is : known.if-kind-eq2.previous ≡ some known.in_ok-code.field-0.now =
+        rw known.in_ok-code.is at known.as_ref-code.ensures.value in
+      let w18 : m.value-field-2 ≤ 18 =
+        elim m.branch [
+          | inl way ↦ omega way.value-field-2-is
+          | inr (inl way) ↦ omega way.value-field-2-is
+          | inr (inr (inl way)) ↦ omega way.value-field-2-is
+          | inr (inr (inr way)) ↦ omega way.value-field-2-is
+        ] in
+      let h = known.in_ok-header.field-0 in
+      let pow_small : 1 * 2 ^ m.value-field-2 % address_space known.target ≡ 2 ^ m.value-field-2 =
+        rw known.wide_words.address_space (omega (two-pow-le-two-pow m.value-field-2 18 w18)) in
+      let regen_eq : known.regenerated.result ≡ h / 2 ^ 4 % 2 ^ m.value-field-2 =
+        known.regenerated.is ∙ rw pow_small (bit_and-two-pow-sub-one m.value-field-2 (h / 2 ^ 4)) in
+      let one : (m.value-field-0 == 1) ≡ false = grind known.if-streams-eq1.is in
+      let fail = rw regen_eq at (appended-none known.four_streams.ensures.value known.in_err-four_streams.is) in
+      rw (head, c_ge, sizes_eq, hd, ct, tree_ok, code_is, one, fail) refl
+
+  pub literals-literals-returns : needs.literals-literals-returns-goal
+  literals-literals-returns known =
+      let f = known.in_ok-first.field-0.now in
+      let head : get_elem? known.args.input.old.now 0 ≡ some f =
+        (rw known.in_ok-first.is at known.first.ensures.value).1 in
+      let k_eq : known.kind.result ≡ f % 4 =
+        rw (known.kind.is, known.first-2.is) (bit_and-two-pow-sub-one 2 f) in
+      let fmt_eq : known.format.result ≡ f / 4 % 4 =
+        rw (known.format.is, known.first-2.is) (bit_and-two-pow-sub-one 2 (f / 4)) in
+      elim known.if-kind-lt2.branch [
+        | inl lt ↦
+            let c_lt : (f % 4 <? 2) ≡ true = grind (k_eq, lt.if-kind-lt2.is) in
+            let raw_ok : raw_size (f / 4 % 4) known.args.input.old.now
+                ≡ some (lt.match-format.regenerated, lt.match-format.input.now) =
+              elim lt.match-format.branch [
+                | inl way ↦
+                    let c1 : (f / 4 % 4 == 1) ≡ true = grind (fmt_eq, way.in_1.is) in
+                    rw (c1, gave way.number.ensures.twin way.in_ok-number.is, way.regenerated-is,
+                        way.regenerated.is, way.input-is) refl
+                | inr (inl way) ↦
+                    let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, way.in_3.is) in
+                    let c3 : (f / 4 % 4 == 3) ≡ true = grind (fmt_eq, way.in_3.is) in
+                    rw (c1, c3, gave way.number-in_3.ensures.twin way.in_ok-number-2.is, way.regenerated-is,
+                        way.regenerated.is, way.input-is) refl
+                | inr (inr way) ↦
+                    let nd = way.in_default.is in
+                    let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, nd.0) in
+                    let c3 : (f / 4 % 4 == 3) ≡ false = grind (fmt_eq, nd.1) in
+                    rw (c1, c3, gave way.number-in_default.ensures.twin way.in_ok-number-3.is,
+                        way.regenerated-is, way.regenerated.is, way.input-is) refl
+              ] in
+            elim lt.if-kind-eq0.branch [
+              | inl w2 ↦
+                  let c0 : (f % 4 == 0) ≡ true = grind (k_eq, w2.if-kind-eq0.is) in
+                  let took = gave w2.take.ensures.value (ap seen w2.in_ok-take.is) in
+                  let copy : w2.to_vec.result ≡ w2.in_ok-take.field-0.now =
+                    all_equal same _ _ w2.to_vec.ensures.value in
+                  rw (known.end-previous, lt.previous-is, lt.value-is, w2.value-is, copy, head, c_lt, raw_ok,
+                      c0, took) refl
+              | inr w2 ↦
+                  let c0 : (f % 4 == 0) ≡ false = grind (k_eq, w2.if-kind-eq0.is) in
+                  let got = gave w2.next-byte.ensures.value w2.in_ok-byte.is in
+                  let copy : w2.vec!from_elem.result
+                      ≡ replicate lt.match-format.regenerated w2.in_ok-byte.field-0 =
+                    equal_copies _ _ w2.vec!from_elem.ensures.elements in
+                  rw (known.end-previous, lt.previous-is, lt.value-is, w2.value-is, copy, head, c_lt, raw_ok,
+                      c0, got) refl
+            ]
+        | inr lt ↦
+            let c_ge : (f % 4 <? 2) ≡ false = grind (k_eq, lt.if-kind-lt2.is) in
+            let m = lt.match-format-else-kind-lt2 in
+            let sizes_eq : sizes (f / 4 % 4) ≡ (m.value-field-0, m.value-field-1, m.value-field-2) =
+              elim m.branch [
+                | inl way ↦
+                    let c0 : (f / 4 % 4 == 0) ≡ true = grind (fmt_eq, way.in_0.is) in
+                    rw (c0, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+                | inr (inl way) ↦
+                    let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, way.in_1-format.is) in
+                    let c1 : (f / 4 % 4 == 1) ≡ true = grind (fmt_eq, way.in_1-format.is) in
+                    rw (c0, c1, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+                | inr (inr (inl way)) ↦
+                    let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, way.in_2.is) in
+                    let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, way.in_2.is) in
+                    let c2 : (f / 4 % 4 == 2) ≡ true = grind (fmt_eq, way.in_2.is) in
+                    rw (c0, c1, c2, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+                | inr (inr (inr way)) ↦
+                    let nd = way.in_default-format.is in
+                    let c0 : (f / 4 % 4 == 0) ≡ false = grind (fmt_eq, nd.0) in
+                    let c1 : (f / 4 % 4 == 1) ≡ false = grind (fmt_eq, nd.1.0) in
+                    let c2 : (f / 4 % 4 == 2) ≡ false = grind (fmt_eq, nd.1.1.0) in
+                    rw (c0, c1, c2, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) refl
+              ] in
+            let hd = gave lt.number-header.ensures.twin lt.in_ok-header.is in
+            let ct = rw lt.compressed.is at (gave lt.take-content.ensures.value (ap seen lt.in_ok-content.is)) in
+            let tree_ok : tree_of (f % 4) known.args.previous.old lt.in_ok-content.field-0.now
+                ≡ some (lt.if-kind-eq2.previous, lt.if-kind-eq2.content.now) =
+              elim lt.if-kind-eq2.branch [
+                | inl way ↦
+                    let c2 : (f % 4 == 2) ≡ true = grind (k_eq, way.if-kind-eq2.is) in
+                    rw (c2, gave way.tree.ensures.value way.in_ok-tree.is, way.previous-is, way.content-is) refl
+                | inr way ↦
+                    let c2 : (f % 4 == 2) ≡ false = grind (k_eq, way.if-kind-eq2.is) in
+                    rw (c2, way.previous-is, way.content-is) refl
+              ] in
+            let code_is : lt.if-kind-eq2.previous ≡ some lt.in_ok-code.field-0.now =
+              rw lt.in_ok-code.is at lt.as_ref-code.ensures.value in
+            let w18 : m.value-field-2 ≤ 18 =
+              elim m.branch [
+                | inl way ↦ omega way.value-field-2-is
+                | inr (inl way) ↦ omega way.value-field-2-is
+                | inr (inr (inl way)) ↦ omega way.value-field-2-is
+                | inr (inr (inr way)) ↦ omega way.value-field-2-is
+              ] in
+            let h = lt.in_ok-header.field-0 in
+            let pow_small : 1 * 2 ^ m.value-field-2 % address_space known.target ≡ 2 ^ m.value-field-2 =
+              rw known.wide_words.address_space (omega (two-pow-le-two-pow m.value-field-2 18 w18)) in
+            let regen_eq : lt.regenerated.result ≡ h / 2 ^ 4 % 2 ^ m.value-field-2 =
+              lt.regenerated.is ∙ rw pow_small (bit_and-two-pow-sub-one m.value-field-2 (h / 2 ^ 4)) in
+            elim lt.if-streams-eq1.branch [
+              | inl w2 ↦
+                  let one : (m.value-field-0 == 1) ≡ true = grind w2.if-streams-eq1.is in
+                  let a = appended w2.stream.ensures.value w2.in_ok-stream.is in
+                  let out_is : lt.if-streams-eq1.out ≡ a.0 =
+                    w2.out-is ∙ a.2 ∙ rw lt.with_capacity-out.ensures.value refl in
+                  rw (known.end-previous, lt.previous-is, lt.value-is, out_is, head, c_ge, sizes_eq, hd, ct,
+                      tree_ok, code_is, one, rw regen_eq at a.1) refl
+              | inr w2 ↦
+                  let one : (m.value-field-0 == 1) ≡ false = grind w2.if-streams-eq1.is in
+                  let a = appended w2.four_streams.ensures.value w2.in_ok-four_streams.is in
+                  let out_is : lt.if-streams-eq1.out ≡ a.0 =
+                    w2.out-is ∙ a.2 ∙ rw lt.with_capacity-out.ensures.value refl in
+                  rw (known.end-previous, lt.previous-is, lt.value-is, out_is, head, c_ge, sizes_eq, hd, ct,
+                      tree_ok, code_is, one, rw regen_eq at a.1) refl
+            ]
+      ]

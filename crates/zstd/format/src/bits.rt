@@ -1,0 +1,70 @@
+//! A bitstream that is read forward, each byte's lowest bit first: the FSE table description of
+//! RFC 8878, 4.1.1. As in rattle/rattle/examples/zlib/format/src/bits.rt.
+
+use core::marker::Model;
+
+ghost { use Rattle.format.specs.Bits as twin };
+ghost { from Rattle.format.specs.Parser use next, ◌leaving◌ };
+
+/// The bits that haven't been read.
+#[derive(Clone, Copy)]
+pub struct Bits<'a> {
+    bytes: &'a [u8],
+    /// How many bits of the first byte have been read
+    read: u8,
+    ghost within: { (read < 8) × (read ≤ 8 * length bytes.now) },
+}
+
+impl<'a> Model for Bits<'a> {
+    ghost Value = { List ℕ };
+    ghost Bits = { λ bytes read. drop read (twin.bits bytes.now) };
+}
+
+pub fn bits(bytes: &[u8]) -> Bits<'_>
+    ensures { result ≡ twin.bits bytes.now }
+{
+    Bits { bytes, read: 0 }
+}
+
+impl<'a> Bits<'a> {
+    /// Each byte's lowest bit comes first.
+    pub fn next(&mut self) -> Option<usize>
+        ensures twin { result leaving self.new ≡ next self.old }
+        ensures fits { (bit : ℕ) → result ≡ Some bit → bit < 2 }
+    {
+        let [first, rest @ ..] = self.bytes else {
+            return None
+        };
+        let bit = *first >> self.read & 1;
+        if self.read == 7 {
+            *self = bits(rest);
+        } else {
+            self.read += 1;
+        }
+        Some(bit as usize)
+    }
+
+    /// A number of `k` bits, the lowest first
+    pub fn number(&mut self, k: usize) -> Option<usize>
+        requires { k ≤ 16 }
+        ensures twin { result leaving self.new ≡ twin.number k self.old }
+        ensures fits { (n : ℕ) → result ≡ Some n → n < 2 ^ k }
+    {
+        let mut number = 0;
+        for place in 0..k {
+            number += self.next()? << place;
+        }
+        Some(number)
+    }
+
+    /// The bytes of which no bit has been read
+    pub fn whole_bytes(self) -> &'a [u8]
+        ensures { twin.bits result.now ≡ drop (length self % 8) self }
+    {
+        if self.read == 0 {
+            self.bytes
+        } else {
+            &self.bytes[1..]
+        }
+    }
+}

@@ -1,0 +1,301 @@
+//! LZ77: the sequences of a block, each some literals and then a match of earlier bytes. At each
+//! position a recent offset is tried first (Repeated_Offset1, or Repeated_Offset2 right after a
+//! match), then hash chains give up to DEPTH earlier positions of the same 4 bytes, the longest
+//! match wins, and a longer one at the next byte beats it (one step of lazy matching). The
+//! positions inside a match go in the table too. Every match is checked byte by byte, so nothing
+//! is proved of the table. The recent offsets are followed as the decoder keeps them, from block
+//! to block, so that a match at one of them is written as a repeat offset.
+
+ghost { use Rattle.format.specs.Sequences as twin };
+
+/// The longest distance back: the window, 2^23 bytes
+const WINDOW_SIZE: usize = 1 << 23;
+
+/// The table: the last position of each hash, plus 1, and then for each position modulo CHAIN,
+/// the position before it with its hash, plus 1
+pub const HEADS: usize = 1 << 17;
+const CHAIN: usize = 1 << 17;
+pub const TABLE: usize = HEADS + CHAIN;
+/// How many positions of a hash `find` tries
+const DEPTH: usize = 4;
+
+/// A hash of the 4 bytes at `p`, in 17 bits
+fn hash(data: &[u8], p: usize) -> usize
+    requires { p + 4 ≤ length data.now }
+    ensures { result < 131072 }
+{
+    let x = data[p] as usize + 256 * data[p + 1] as usize + 65536 * data[p + 2] as usize
+        + 16777216 * data[p + 3] as usize;
+    x * 2654435761 / 32768 % 131072
+}
+
+/// How many bytes from `p`, before `end`, repeat those from `c`
+fn match_length(data: &[u8], c: usize, p: usize, end: usize) -> usize
+    requires { (c < p) × (p ≤ end) × (end ≤ length data.now) }
+    ensures { (p + result ≤ end) × specs.Repeats data.now p (p - c) result }
+{
+    let mut m = 0;
+    'bytes: while m < end - p {
+        if data[c + m] != data[p + m] {
+            return m;
+        }
+        m += 1;
+    }
+    m
+}
+
+/// Puts position `p` in the table.
+fn insert(data: &[u8], p: usize, table: &mut Vec<usize>)
+    requires { (p + 4 ≤ length data.now) × (length table.old ≡ 262144) }
+    ensures { length table.new ≡ 262144 }
+{
+    let h = hash(data, p);
+    table[HEADS + p % CHAIN] = table[h];
+    table[h] = p + 1;
+}
+
+/// A match for the bytes at `p`, before `end`: how far back it is and how long. It puts `p` in
+/// the table.
+fn find(data: &[u8], p: usize, end: usize, table: &mut Vec<usize>) -> Option<(usize, usize)>
+    requires { (p + 4 ≤ end) × (end ≤ length data.now) × (length table.old ≡ 262144) }
+    ensures { length table.new ≡ 262144 }
+    ensures {
+        (d m : ℕ) → result ≡ Some (d, m)
+            → (1 ≤ d) × (d ≤ p) × (4 ≤ m) × (p + m ≤ end) × specs.Repeats data.now p d m
+    }
+    ensures near { (d m : ℕ) → result ≡ Some (d, m) → d ≤ 8388608 }
+{
+    let h = hash(data, p);
+    let mut candidate = table[h];
+    table[HEADS + p % CHAIN] = candidate;
+    table[h] = p + 1;
+    let mut best_d = 0;
+    let mut best_m = 0;
+    let mut tries = 0;
+    'chain: while tries < DEPTH && best_m < end - p && candidate != 0 && candidate <= p
+        && p - (candidate - 1) <= WINDOW_SIZE
+    {
+        let c = candidate - 1;
+        // a longer match has the byte after the best one's
+        if data[c + best_m] == data[p + best_m] {
+            let m = match_length(data, c, p, end);
+            if m > best_m {
+                best_d = p - c;
+                best_m = m;
+            }
+        }
+        candidate = if p - c < CHAIN { table[HEADS + c % CHAIN] } else { 0 };
+        tries += 1;
+    }
+    if best_m < 4 {
+        return None;
+    }
+    Some((best_d, best_m))
+}
+
+/// The match at `p`, or a longer one at p + 1: where it starts, how far back it is and how long
+fn lazy(data: &[u8], p: usize, end: usize, d: usize, m: usize, table: &mut Vec<usize>) -> (usize, usize, usize)
+    requires {
+        (p + 4 ≤ end) × (end ≤ length data.now) × (length table.old ≡ 262144)
+        × (1 ≤ d) × (d ≤ p) × (4 ≤ m) × (p + m ≤ end) × specs.Repeats data.now p d m
+    }
+    requires near { d ≤ 8388608 }
+    ensures { length table.new ≡ 262144 }
+    ensures {
+        (p ≤ result.0) × (result.0 ≤ p + 1) × (1 ≤ result.1) × (result.1 ≤ result.0) × (4 ≤ result.2)
+        × (result.0 + result.2 ≤ end) × specs.Repeats data.now result.0 result.1 result.2
+    }
+    ensures near { result.1 ≤ 8388608 }
+{
+    if end - p >= 5 {
+        if let Some((d2, m2)) = find(data, p + 1, end, table) {
+            if m2 > m {
+                return (p + 1, d2, m2);
+            }
+        }
+    }
+    (p, d, m)
+}
+
+/// Puts the positions from `from` to `to` in the table, those that have 4 bytes before `end`.
+fn insert_all(data: &[u8], from: usize, to: usize, end: usize, table: &mut Vec<usize>)
+    requires { (end ≤ length data.now) × (length table.old ≡ 262144) }
+    ensures { length table.new ≡ 262144 }
+{
+    let mut at = from;
+    'positions: while at < to && at < end && end - at >= 4 {
+        insert(data, at, table);
+        at += 1;
+    }
+}
+
+/// The 4 bytes at `p`, the first lowest
+#[inline(always)]
+fn word(data: &[u8], p: usize) -> u32
+    requires { p + 4 ≤ length data.now }
+{
+    data[p] as u32 | (data[p + 1] as u32) << 8 | (data[p + 2] as u32) << 16 | (data[p + 3] as u32) << 24
+}
+
+/// How many bytes from `p`, before `end`, repeat those `d` before them, if at least 4 do, and
+/// else 0
+fn length_at(data: &[u8], p: usize, end: usize, d: usize) -> usize
+    requires { (p + 4 ≤ end) × (end ≤ length data.now) }
+    ensures {
+        0 < result → (1 ≤ d) × (d ≤ p) × (d ≤ 8388608) × (4 ≤ result) × (p + result ≤ end)
+            × specs.Repeats data.now p d result
+    }
+{
+    if d == 0 || d > p || d > WINDOW_SIZE {
+        return 0;
+    }
+    let c = p - d;
+    // the first 4 bytes at once
+    if word(data, c) != word(data, p) {
+        return 0;
+    }
+    let m = match_length(data, c, p, end);
+    if m < 4 {
+        return 0;
+    }
+    m
+}
+
+/// A match at `p` with a recent offset (3.1.1.5): Repeated_Offset1 after some literals, and after
+/// none Repeated_Offset2, which then has the shortest code (Repeated_Offset1 would mostly fail
+/// there, where the last match stopped). How far back it is and how long, or a length of 0.
+fn repeat(data: &[u8], p: usize, end: usize, ll: usize, rep: (usize, usize, usize)) -> (usize, usize)
+    requires { (p + 4 ≤ end) × (end ≤ length data.now) }
+    ensures {
+        0 < result.1 → (1 ≤ result.0) × (result.0 ≤ p) × (result.0 ≤ 8388608) × (4 ≤ result.1)
+            × (p + result.1 ≤ end) × specs.Repeats data.now p result.0 result.1
+    }
+{
+    let d = if ll > 0 { rep.0 } else { rep.1 };
+    (d, length_at(data, p, end, d))
+}
+
+/// The match to take at `p`, after the literals from `anchor`: a repeat if there is one, as
+/// libzstd's fast searches take it, else from the table, or a longer one at p + 1. Where it starts,
+/// how far back it is and how long, and the first position that it leaves out of the table.
+fn next_match(
+    data: &[u8],
+    p: usize,
+    end: usize,
+    anchor: usize,
+    rep: (usize, usize, usize),
+    table: &mut Vec<usize>,
+) -> Option<(usize, usize, usize, usize)>
+    requires { (anchor ≤ p) × (p + 4 ≤ end) × (end ≤ length data.now) × (length table.old ≡ 262144) }
+    ensures { length table.new ≡ 262144 }
+    ensures {
+        (q d m done : ℕ) → result ≡ Some (q, d, m, done)
+            → (p ≤ q) × (q ≤ p + 1) × (1 ≤ d) × (d ≤ q) × (d ≤ 8388608) × (4 ≤ m) × (q + m ≤ end)
+                × specs.Repeats data.now q d m
+    }
+{
+    let (rd, rm) = repeat(data, p, end, p - anchor, rep);
+    if rm > 0 {
+        return Some((p, rd, rm, p));
+    }
+    let (d, m) = find(data, p, end, table)?;
+    // `find` has put p in the table, and `lazy` p + 1 if 5 bytes are left
+    let done = if end - p >= 5 { p + 2 } else { p + 1 };
+    let (q, dq, mq) = lazy(data, p, end, d, m, table);
+    Some((q, dq, mq, done))
+}
+
+/// 3.1.1.5: the Offset_Value of a match `d` back after `ll` literals, and the recent offsets after
+/// it: a repeat offset if `d` is one, else `d` plus 3
+pub(crate) fn offset_value(d: usize, ll: usize, rep: (usize, usize, usize)) -> (usize, (usize, usize, usize))
+    requires { (1 ≤ d) × (d < 2 ^ 32) }
+    ensures { twin.offset result.0 ll (specs.recent rep) ≡ Some (d, specs.recent result.1) }
+{
+    let (r0, r1, r2) = rep;
+    if ll > 0 {
+        if d == r0 {
+            return (1, rep);
+        }
+        if d == r1 {
+            return (2, (r1, r0, r2));
+        }
+        if d == r2 {
+            return (3, (r2, r0, r1));
+        }
+    } else {
+        if d == r1 {
+            return (1, (r1, r0, r2));
+        }
+        if d == r2 {
+            return (2, (r2, r0, r1));
+        }
+        if d + 1 == r0 {
+            return (3, (d, r0, r1));
+        }
+    }
+    (d + 3, (d, r0, r1))
+}
+
+/// The Offset_Value that a search of libzstd's gives a match, and the recent offsets after it: with
+/// `EXACT` as libzstd writes it, where a match from a table is a new offset even if it is a recent
+/// one; else as `offset_value` does
+#[inline(always)]
+pub(crate) fn value_of<const EXACT: bool>(
+    d: usize,
+    ll: usize,
+    rep: (usize, usize, usize),
+    from_table: bool,
+) -> (usize, (usize, usize, usize))
+    requires { (1 ≤ d) × (d < 2 ^ 32) }
+    ensures { twin.offset result.0 ll (specs.recent rep) ≡ Some (d, specs.recent result.1) }
+{
+    if EXACT && from_table {
+        return (d + 3, (d, rep.0, rep.1));
+    }
+    offset_value(d, ll, rep)
+}
+
+/// The literals and the sequences of the bytes from `start` to `end`, and the recent offsets
+/// after them, from `rep` before
+pub fn matches(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    table: &mut Vec<usize>,
+    rep: (usize, usize, usize),
+) -> (Vec<u8>, Vec<(usize, usize, usize)>, (usize, usize, usize))
+    requires {
+        (start ≤ end) × (end ≤ length data.now) × (end - start ≤ 131072) × (length table.old ≡ 262144)
+    }
+    ensures { length table.new ≡ 262144 }
+    ensures { specs.Executes data.now start end rep result.2 result.0 result.1 }
+{
+    // room for most blocks: the literals are at most the bytes, and a sequence seldom covers fewer
+    // than 8
+    let mut lits = Vec::with_capacity(end - start);
+    let mut seqs = Vec::with_capacity((end - start) / 8);
+    // where the literals of the next sequence start
+    let mut anchor = start;
+    let mut p = start;
+    // the recent offsets after the sequences so far
+    let mut reps = rep;
+    'scan: while end - p >= 4 {
+        match next_match(data, p, end, anchor, reps, table) {
+            Some((q, dq, mq, done)) => {
+                lits.extend_from_slice(&data[anchor..q]);
+                let (ov, after) = offset_value(dq, q - anchor, reps);
+                seqs.push((q - anchor, ov, mq));
+                reps = after;
+                p = q + mq;
+                anchor = p;
+                insert_all(data, done, p, end, table);
+            }
+            None => {
+                // further and further, the longer no match is found
+                p = (p + 1 + (p - anchor) / 256).min(end);
+            }
+        }
+    }
+    lits.extend_from_slice(&data[anchor..end]);
+    (lits, seqs, reps)
+}

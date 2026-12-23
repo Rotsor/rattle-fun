@@ -1,0 +1,320 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.encoder.crate.given {𝓁} use
+    bits-pack-given, bits-put_bits-given, blocks-given, codes-code-given, codes-offset_code-given, literals-agrees-given, literals-checked-given, literals-stream-given, put-given,
+    matches-find-given, matches-insert_all-given, sequences-encode-given, sequences-table_infos-given, sequences-codings-given, matches-match_length-given, matches-matches-given, sequences-bitstream-given, states-encoding-given,
+    fast-count-given, fast-catch_up-given, fast-fast-given, fast-double_fast-given,
+    exact-frame-given, exact_fse-encode-given, exact_fse-weights_stream-given, exact_huf-count-given, exact_huf-stream-given,
+    lazy-find-given, lazy-sort-given, lazy-find_in_tree-given, lazy-better-given, lazy-lazy-given
+from Rattle.encoder.specs use Bits, Coded, Coding, Decodes, Found, Info, Prefix, Ran, Repeats, little_endian, lsb, pack, recent, room, value, written
+from Rattle.format.specs.Block use State, first_state
+from Rattle.format.specs.Frame use block
+from Rattle.format.specs.Huffman use Code
+from Rattle.format.specs.Parser use loop
+from Rattle.format.specs.Sequences use Tables
+from native.List use drop, get_or, length, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option
+from std.Path use ◌≡◌
+
+abbrev pub put : put-given
+put = record {
+  bytes = λ now. (now.out.old ≡ now.args.out.old ++ little_endian now.bytes-counter now.args.value)
+      × (now.rest ≡ now.args.value / 256 ^ now.bytes-counter);
+}
+
+-- The blocks so far, written after the bytes that `out` began with, take the frame's output to the
+-- data's first `start` bytes, and the recent offsets to `rep`.
+abbrev pub blocks : blocks-given
+blocks = record {
+  blocks = λ now. (now.start ≤ length now.data.now)
+      × (length now.out ≤ length now.args.out + 3 * (now.start / 131072) + now.start)
+      × ((written : List ℕ) × (now.out ≡ now.args.out ++ written) × (code : Option Code) × (tables : Tables)
+          × ((rest : List ℕ) → loop (block room) (first_state, []) (written ++ rest)
+              ≡ loop (block room) ((code, tables, recent now.rep), take now.start now.data.now) rest));
+  blocks-measure = λ now. length now.data - now.start;
+}
+
+abbrev pub bits-put_bits : bits-put_bits-given
+bits-put_bits = record {
+  bits = λ now. (now.bits.old ≡ now.args.bits.old ++ lsb now.bits-counter now.args.value)
+      × (now.rest ≡ now.args.value / 2 ^ now.bits-counter);
+}
+
+-- The bytes so far, then those of the bits left, are those of all the bits.
+abbrev pub bits-pack : bits-pack-given
+bits-pack = record {
+  bytes = λ now. (now.out ++ pack now.rest.now ≡ pack now.args.bits.now) × Bits now.rest.now;
+  bytes-measure = λ now. length now.rest;
+  last = λ now. (now.out ++ pack now.rest.now ≡ pack now.args.bits.now) × Bits now.rest.now
+      × (length now.rest.now < 8) × (now.i ≤ length now.rest.now)
+      × (now.last ≡ value (drop now.i now.rest.now ++ [ 1 ]))
+      × (now.last < 2 ^ (length now.rest.now - now.i + 1));
+  last-measure = λ now. now.i;
+}
+
+abbrev pub codes-code : codes-code-given
+codes-code = record {
+  codes = λ now. now.c ≤ length now.baselines.now;
+  codes-measure = λ now. length now.baselines - now.c;
+}
+
+abbrev pub codes-offset_code : codes-offset_code-given
+codes-offset_code = record {
+  codes = λ now. now.c ≤ 32;
+  codes-measure = λ now. 32 - now.c;
+}
+
+abbrev pub matches-match_length : matches-match_length-given
+matches-match_length = record {
+  bytes = λ now. (now.m ≤ now.end - now.p) × Repeats now.data.now now.p (now.p - now.c) now.m;
+  bytes-measure = λ now. now.end - now.p - now.m;
+}
+
+-- The best match among the positions tried so far.
+abbrev pub matches-find : matches-find-given
+matches-find = record {
+  chain = λ now. (now.tries ≤ 4) × (now.best_m ≤ now.args.end - now.args.p)
+      × (0 < now.best_m → (1 ≤ now.best_d) × (now.best_d ≤ now.args.p)
+          × Repeats now.args.data.now now.args.p now.best_d now.best_m)
+      × (0 < now.best_m → now.best_d ≤ 8388608);
+  chain-measure = λ now. 4 - now.tries;
+}
+
+abbrev pub matches-insert_all : matches-insert_all-given
+matches-insert_all = record {
+  positions = λ now. length now.table.old ≡ 262144;
+  positions-measure = λ now. now.to - now.at;
+}
+
+-- The sequences so far, with the literals before them, give the source up to the anchor, and take
+-- the recent offsets from `rep` to `reps`.
+abbrev pub matches-matches : matches-matches-given
+matches-matches = record {
+  scan = λ now. (now.start ≤ now.anchor) × (now.anchor ≤ now.p) × (now.p ≤ now.end)
+      × (length now.table.old ≡ 262144) × Ran now.data.now now.start now.anchor now.rep now.reps now.seqs now.lits;
+  scan-measure = λ now. now.end - now.p;
+}
+
+-- The sequences read so far are those written.
+-- The bits so far give the sequences from the i-th, from the states. (`bitstream`'s, but with
+-- the bits in a buffer and a word, and the states with 2^log added)
+abbrev pub sequences-encode : sequences-encode-given
+sequences-encode = record {
+  seqs = λ now.
+      let lt = now.ll.now in
+      let ot = now.of.now in
+      let mt = now.ml.now in
+      (now.i ≤ length now.seqs.now) × (length now.recs.now ≡ length now.seqs.now)
+      × (length now.buffer ≡ length now.seqs.now * 12 + 16) × (8 * now.at + now.count ≤ 83 * (length now.seqs.now - now.i))
+      × (now.count < 8) × (now.word < 2 ^ now.count)
+      × (2 ^ lt.0 ≤ now.yl) × (now.yl < 2 ^ lt.0 + 2 ^ lt.0)
+      × (2 ^ ot.0 ≤ now.yo) × (now.yo < 2 ^ ot.0 + 2 ^ ot.0)
+      × (2 ^ mt.0 ≤ now.ym) × (now.ym < 2 ^ mt.0 + 2 ^ mt.0)
+      × ((length now.seqs.now ≤ now.i) → written now.buffer now.at now.word now.count ≡ [])
+      × Decodes lt ot mt now.seqs.now now.i (now.yl - 2 ^ lt.0, now.yo - 2 ^ ot.0, now.ym - 2 ^ mt.0)
+          (written now.buffer now.at now.word now.count);
+  seqs-measure = λ now. now.i;
+}
+
+-- Each word so far gives a state and its entry.
+abbrev pub sequences-table_infos : sequences-table_infos-given
+sequences-table_infos = record {
+  states = λ now. (length now.info ≡ now.at) × ((j : ℕ) → j < now.at → Info now.table.now (get_or now.info j 0));
+}
+
+-- The codes of the sequences so far
+abbrev pub sequences-codings : sequences-codings-given
+sequences-codings = record {
+  seqs = λ now. (length now.recs ≡ now.i)
+      × ((j : ℕ) → j < now.i → Coding (get_or now.seqs.now j (0, 0, 0)) (get_or now.recs j (0, 0)));
+}
+
+-- The table gives the symbol for the numbers so far.
+abbrev pub literals-agrees : literals-agrees-given
+literals-agrees = record {
+  numbers = λ now. (j : ℕ) → j < now.r → get_or now.code.now.2 (now.first + j) 0 ≡ now.symbol;
+}
+
+-- Each code so far is the symbol's, or none.
+abbrev pub literals-checked : literals-checked-given
+literals-checked = record {
+  symbols = λ now. (length now.codes ≡ now.s)
+      × ((j : ℕ) → j < now.s → 0 < get_or now.codes j 0 / 2 ^ 32
+          → Prefix now.code.now j (get_or now.codes j 0 % 2 ^ 32) (get_or now.codes j 0 / 2 ^ 32));
+}
+
+-- The bits so far code the bytes from the i-th.
+abbrev pub literals-stream : literals-stream-given
+literals-stream = record {
+  fours = λ now. (now.i ≤ length now.part.now) × (now.at ≤ length now.buffer) × (now.count < 8) × (now.word < 2 ^ now.count)
+      × Coded now.code.now (drop now.i now.part.now) (written now.buffer now.at now.word now.count);
+  fours-measure = λ now. now.i;
+  ones = λ now. (now.i ≤ length now.part.now) × (now.at ≤ length now.buffer) × (now.count < 8) × (now.word < 2 ^ now.count)
+      × Coded now.code.now (drop now.i now.part.now) (written now.buffer now.at now.word now.count);
+  ones-measure = λ now. now.i;
+}
+
+-- The bits so far give the sequences from the i-th, from the states.
+abbrev pub sequences-bitstream : sequences-bitstream-given
+sequences-bitstream = record {
+  seqs = λ now. (now.i ≤ length now.seqs.now) × Bits now.bits
+      × (now.sl < 2 ^ now.ll.now.0) × (now.so < 2 ^ now.of.now.0) × (now.sm < 2 ^ now.ml.now.0)
+      × ((length now.seqs.now ≤ now.i) → now.bits ≡ [])
+      × Decodes now.ll.now now.of.now now.ml.now now.seqs.now now.i (now.sl, now.so, now.sm) now.bits;
+  seqs-measure = λ now. now.i;
+}
+
+-- ---- fast.rt
+
+-- The bytes from p to q repeat those from c to r.
+abbrev pub fast-count : fast-count-given
+fast-count = record {
+  words = λ now. (now.r < now.q) × (now.q - now.r ≡ now.p - now.c) × (now.p ≤ now.q) × (now.q ≤ now.end)
+      × (now.end ≤ length now.data.now) × Repeats now.data.now now.p (now.p - now.c) (now.q - now.p);
+  words-measure = λ now. now.end - now.q;
+  bytes = λ now. (now.r < now.q) × (now.q - now.r ≡ now.p - now.c) × (now.p ≤ now.q) × (now.q ≤ now.end)
+      × (now.end ≤ length now.data.now) × Repeats now.data.now now.p (now.p - now.c) (now.q - now.p);
+  bytes-measure = λ now. now.end - now.q;
+}
+
+-- The match moved back so far
+abbrev pub fast-catch_up : fast-catch_up-given
+fast-catch_up = record {
+  back = λ now. (now.s < now.q) × (now.anchor ≤ now.q) × (now.q ≤ now.p) × (now.m ≤ now.n)
+      × (now.q + now.n ≡ now.p + now.m) × (now.q - now.s ≡ now.p - now.c) × (now.p + now.m ≤ length now.data.now)
+      × Repeats now.data.now now.q (now.q - now.s) now.n;
+  back-measure = λ now. now.q;
+}
+
+-- The sequences so far, with the literals before them, give the source up to the anchor, and take
+-- the recent offsets from `rep` to `reps`.
+abbrev pub fast-fast : (g : _) → fast-fast-given g
+fast-fast g = record {
+  search = λ now. (now.start ≤ now.anchor) × (now.anchor ≤ now.ip0) × (now.ip0 < 2 ^ 33) × (now.anchor ≤ now.end)
+      × (now.end ≤ length now.data.now) × (now.end - now.start ≤ 131072) × (length now.data.now < 2 ^ 32)
+      × (1 ≤ now.hlog) × (now.hlog ≤ 32) × (length now.table.old ≡ 2 ^ now.hlog)
+      × Ran now.data.now now.start now.anchor now.rep now.reps now.seqs now.lits;
+  search-measure = λ now. now.end - now.ip0;
+  again = λ now. (now.start ≤ now.anchor) × (now.anchor ≡ now.ip0) × (now.current0 < now.ip0) × (now.anchor ≤ now.end)
+      × (now.end ≤ length now.data.now) × (now.end - now.start ≤ 131072) × (length now.data.now < 2 ^ 32)
+      × (1 ≤ now.hlog) × (now.hlog ≤ 32) × (length now.table.old ≡ 2 ^ now.hlog)
+      × Ran now.data.now now.start now.anchor now.rep now.reps now.seqs now.lits;
+  again-measure = λ now. now.end - now.ip0;
+}
+
+abbrev pub fast-double_fast : (g : _) → fast-double_fast-given g
+fast-double_fast g = record {
+  search = λ now. (now.start ≤ now.anchor) × (now.anchor ≤ now.ip) × (now.ip < 2 ^ 33) × (now.anchor ≤ now.end)
+      × (now.end ≤ length now.data.now) × (now.end - now.start ≤ 131072) × (length now.data.now < 2 ^ 32)
+      × (1 ≤ now.hlog) × (now.hlog ≤ 32) × (length now.long.old ≡ 2 ^ now.hlog)
+      × (1 ≤ now.slog) × (now.slog ≤ 32) × (length now.small.old ≡ 2 ^ now.slog)
+      × Ran now.data.now now.start now.anchor now.rep now.reps now.seqs now.lits;
+  search-measure = λ now. now.end - now.ip;
+  again = λ now. (now.start ≤ now.anchor) × (now.anchor ≡ now.ip) × (now.curr < now.ip) × (now.anchor ≤ now.end)
+      × (now.end ≤ length now.data.now) × (now.end - now.start ≤ 131072) × (length now.data.now < 2 ^ 32)
+      × (1 ≤ now.hlog) × (now.hlog ≤ 32) × (length now.long.old ≡ 2 ^ now.hlog)
+      × (1 ≤ now.slog) × (now.slog ≤ 32) × (length now.small.old ≡ 2 ^ now.slog)
+      × Ran now.data.now now.start now.anchor now.rep now.reps now.seqs now.lits;
+  again-measure = λ now. now.end - now.ip;
+}
+
+-- ---- lazy.rt
+
+-- The best match among the candidates tried so far, and where a longer one's last 4 bytes are for
+-- the candidate of index 1
+abbrev pub lazy-find : lazy-find-given
+lazy-find = record {
+  insert = λ now. (1 ≤ now.hlog) × (now.hlog ≤ 32) × (length now.table.old ≡ 2 ^ now.hlog)
+      × (now.mask < length now.chain.old);
+  insert-measure = λ now. now.p - now.next;
+  chain = λ now. (3 ≤ now.best) × (now.at + now.curr ≡ now.p + now.best - 2) × (now.p + now.best < now.end)
+      × (3 < now.best → (1 ≤ now.far) × (now.far ≤ now.p) × (now.far < 2 ^ 32)
+          × Repeats now.data.now now.p now.far now.best);
+  chain-measure = λ now. now.left;
+}
+
+-- The links are in the table, and what the bytes compared so far share ends in the block
+abbrev pub lazy-sort : lazy-sort-given
+lazy-sort = record {
+  down = λ now. (length now.chain.old ≡ length now.args.chain.old) × (now.smaller < length now.chain.old)
+      × (now.larger < length now.chain.old)
+      × (now.p + now.same_smaller ≤ now.end) × (now.p + now.same_larger ≤ now.end) × (now.m < 2 ^ 32);
+  down-measure = λ now. now.left;
+}
+
+abbrev pub lazy-find_in_tree : lazy-find_in_tree-given
+lazy-find_in_tree = record {
+  insert = λ now. (1 ≤ now.hlog) × (now.hlog ≤ 32) × (length now.table.old ≡ 2 ^ now.hlog)
+      × (2 * now.half + 1 < length now.chain.old) × (now.next ≤ now.p);
+  insert-measure = λ now. now.p - now.next;
+  unsorted = λ now. (now.m < 2 ^ 32) × (2 * now.half + 1 < length now.chain.old) × (now.left ≤ now.tries);
+  unsorted-measure = λ now. now.left;
+  sorting = λ now. (2 * now.half + 1 < length now.chain.old) × (now.left ≤ now.tries);
+  sorting-measure = λ now. now.tries - now.left;
+  down = λ now. (2 * now.half + 1 < length now.chain.old) × (now.smaller < length now.chain.old)
+      × (now.larger < length now.chain.old)
+      × (now.p + now.same_smaller ≤ now.end) × (now.p + now.same_larger ≤ now.end)
+      × (now.p + now.best < now.end) × (now.far ≤ now.p) × (now.far < 2 ^ 32) × (now.m < 2 ^ 32) × (3 < now.best → 1 ≤ now.far) × (now.cost ≤ 63)
+      × (now.p + 9 ≤ now.reach) × (now.reach ≤ now.end + 9);
+  down-measure = λ now. now.left;
+}
+
+abbrev pub lazy-better : (g : _) → lazy-better-given g
+lazy-better g = record {
+  deeper = λ now. (now.ip0 ≤ now.ip) × (now.ip ≤ now.end) × Found now.data.now now.ip0 now.end now.found;
+  deeper-measure = λ now. now.end - now.ip;
+}
+
+-- `fast`'s
+abbrev pub lazy-lazy : (g : _) → lazy-lazy-given g
+lazy-lazy g = record {
+  search = λ now. (now.start ≤ now.anchor) × (now.anchor ≤ now.ip) × (now.ip ≤ now.end + 1024) × (now.anchor ≤ now.end)
+      × (now.end ≤ length now.data.now) × (now.end - now.start ≤ 131072)
+      × (now.off1 ≤ now.ip) × (now.off1 < 2 ^ 32) × (now.off2 ≤ now.ip) × (now.off2 < 2 ^ 32)
+      × Ran now.data.now now.start now.anchor now.rep now.reps now.seqs now.lits;
+  search-measure = λ now. now.end - now.ip;
+  again = λ now. (now.start ≤ now.anchor) × (now.anchor ≡ now.ip) × (now.p + now.m ≤ now.ip) × (now.anchor ≤ now.end)
+      × (now.end ≤ length now.data.now) × (now.end - now.start ≤ 131072)
+      × (now.off1 ≤ now.ip) × (now.off1 < 2 ^ 32) × (now.off2 ≤ now.ip) × (now.off2 < 2 ^ 32)
+      × Ran now.data.now now.start now.anchor now.rep now.reps now.seqs now.lits;
+  again-measure = λ now. now.end - now.ip;
+}
+
+-- ---- exact.rt, exact_fse.rt and exact_huf.rt: only that they end and stay in bounds
+
+abbrev pub exact-frame : exact-frame-given
+exact-frame = record {
+  blocks = λ now. now.start ≤ length now.data.now;
+  blocks-measure = λ now. length now.data - now.start;
+}
+
+abbrev pub exact_huf-count : exact_huf-count-given
+exact_huf-count = record {
+  pairs = λ now. now.i ≤ length now.lits.now;
+  pairs-measure = λ now. now.i;
+  sums = λ now. now.s ≤ 256;
+  sums-measure = λ now. 256 - now.s;
+}
+
+abbrev pub exact_huf-stream : exact_huf-stream-given
+exact_huf-stream = record {
+  fours = λ now. now.i ≤ length now.part.now;
+  fours-measure = λ now. now.i;
+  ones = λ now. now.i ≤ length now.part.now;
+  ones-measure = λ now. now.i;
+}
+
+abbrev pub exact_fse-encode : exact_fse-encode-given
+exact_fse-encode = record {
+  seqs = λ now. now.i ≤ length now.recs.now;
+  seqs-measure = λ now. now.i;
+}
+
+abbrev pub exact_fse-weights_stream : exact_fse-weights_stream-given
+exact_fse-weights_stream = record {
+  symbols = λ now. now.i ≤ length now.symbols.now;
+  symbols-measure = λ now. now.i;
+}

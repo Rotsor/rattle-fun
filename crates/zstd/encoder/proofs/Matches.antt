@@ -1,0 +1,300 @@
+-- The goals of `src/matches.rt`: each sequence that the matcher finds rebuilds the bytes that it
+-- covers.
+from RattleGenerated.Prelude use ThisTarget
+mod Matches {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+use Rattle.encoder.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
+from Rattle.encoder.crate.proofs.Bytes use bytes-front, read-get_or
+from Rattle.encoder.specs use Executes, Ran, Rep, Repeats, recent, room
+from Rattle.format.specs.Bytes use bytes
+from Rattle.format.specs.Parser use and_then, with, if◌then◌else◌, ◌<?◌, ◌==◌, ◌≤?◌
+from Rattle.format.specs.Sequences use Sequence, copy_back, execute, offset, run, runs
+from native.List use
+    drop, get_or, get_or-take, length, length-append, length-drop, length-take_of_le, take, take-append-drop,
+    take-suc, take-take
+from std.Bool use false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, fun_ext, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- facts about the specs
+
+-- One more byte that repeats
+pub repeats-next : (source : List ℕ) (p d m : ℕ) → Repeats source p d m
+    → get_or source (p + m) 0 ≡ get_or source (p - d + m) 0 → Repeats source p d (suc m)
+repeats-next source p d m old new k small =
+    let cases : (k < m) ⊎ (k ≡ m) = omega in
+    elim cases [
+      | inl less ↦ old k less
+      | inr same ↦ rw same new
+    ]
+
+-- `copy_back` extends the first q bytes by n that repeat those d before them.
+pub copy-repeats : (source : List ℕ) (q d n : ℕ) → 1 ≤ d → d ≤ q → q + n ≤ length source
+    → Repeats source q d n → copy_back n d (take q source) ≡ take (q + n) source
+unfolding copy_back
+copy-repeats source q d zero one back fits same =
+    let e : q ≡ q + 0 = omega in
+    ap (λ i. take i source) e
+copy-repeats source q d (suc n) one back fits same =
+    let len : length (take q source) ≡ q = length-take_of_le q source (omega fits) in
+    let e1 : q + 0 ≡ q = omega in
+    let e2 : q - d + 0 ≡ q - d = omega in
+    let first : get_or source q 0 ≡ get_or source (q - d) 0 = rw (e1, e2) at (same 0 omega) in
+    let at : get_or (take q source) (q - d) 0 ≡ get_or source q 0 =
+        get_or-take q source (q - d) 0 (omega (one, back)) ∙ sym first in
+    let grown : take q source ++ [ get_or source q 0 ] ≡ take (suc q) source =
+        sym (take-suc source q 0 (omega fits)) in
+    let shifted : Repeats source (suc q) d n = λ k small.
+        let a : q + suc k ≡ suc q + k = omega in
+        let b : q - d + suc k ≡ suc q - d + k = omega (back) in
+        rw (a, b) at (same (suc k) (omega small)) in
+    let rest = copy-repeats source (suc q) d n one (omega back) (omega fits) shifted in
+    let total : suc q + n ≡ q + suc n = omega in
+    rw (len, at, grown) (rest ∙ ap (λ i. take i source) total)
+
+pub with-assoc : {A B C : Type 0} (o : Option A) (f : A → Option B) (g : B → Option C)
+    → with (with o f) g ≡ with o (λ x. with (f x) g)
+unfolding with
+with-assoc none f g = refl
+with-assoc (some x) f g = refl
+
+pub runs-append : (r start : ℕ) (xs ys : List Sequence) (now : List ℕ × List ℕ × List ℕ)
+    → runs r start (xs ++ ys) now ≡ with (runs r start xs now) (λ next. runs r start ys next)
+unfolding runs with
+runs-append r start [] ys now = refl
+runs-append r start (x ∷ xs) ys now =
+    rw (with-assoc (run r start x now) (λ n. runs r start xs n) (λ next. runs r start ys next))
+      (ap (λ f. with (run r start x now) f) (fun_ext (λ n. runs-append r start xs ys n)))
+
+-- the bytes before `start`, then those from `start` to `end`
+pub joined : (start end : ℕ) (xs : List ℕ) → start ≤ end → take start xs ++ drop start (take end xs) ≡ take end xs
+joined start end xs le =
+    let least : min start end ≡ start = omega le in
+    let front : take start (take end xs) ≡ take start xs = take-take start end xs ∙ ap (λ k. take k xs) least in
+    rw (← front) (take-append-drop start (take end xs))
+
+-- ---- 3.1.1.5: each way to write an offset, and the recent offsets after it
+
+-- A new offset, d + 3
+pub offset-new : (d ll a b c : ℕ) → 1 ≤ d → offset (d + 3) ll (a ∷ b ∷ c ∷ []) ≡ some (d, d ∷ a ∷ b ∷ [])
+unfolding if◌then◌else◌
+offset-new d ll a b c one =
+    let new : (3 <? d + 3) ≡ true = grind one in
+    let less : d + 3 - 3 ≡ d = omega in
+    rw (new, less) refl
+
+-- After some literals, Repeated_Offset1, 2 and 3 are 1, 2 and 3.
+pub offset-one : (ll d a b c : ℕ) → 0 < ll → 1 ≤ d → d ≡ a → offset 1 ll (a ∷ b ∷ c ∷ []) ≡ some (d, a ∷ b ∷ c ∷ [])
+unfolding if◌then◌else◌
+offset-one ll d a b c some_lits one same =
+    let lits : (ll == 0) ≡ false = grind some_lits in
+    let found : (a == 0) ≡ false = grind (one, same) in
+    rw (lits, found, same) refl
+
+pub offset-two : (ll d a b c : ℕ) → 0 < ll → 1 ≤ d → d ≡ b → offset 2 ll (a ∷ b ∷ c ∷ []) ≡ some (d, b ∷ a ∷ c ∷ [])
+unfolding if◌then◌else◌
+offset-two ll d a b c some_lits one same =
+    let lits : (ll == 0) ≡ false = grind some_lits in
+    let found : (b == 0) ≡ false = grind (one, same) in
+    rw (lits, found, same) refl
+
+pub offset-three : (ll d a b c : ℕ) → 0 < ll → 1 ≤ d → d ≡ c → offset 3 ll (a ∷ b ∷ c ∷ []) ≡ some (d, c ∷ a ∷ b ∷ [])
+unfolding if◌then◌else◌
+offset-three ll d a b c some_lits one same =
+    let lits : (ll == 0) ≡ false = grind some_lits in
+    let found : (c == 0) ≡ false = grind (one, same) in
+    rw (lits, found, same) refl
+
+-- After no literals, 1 and 2 are Repeated_Offset2 and 3, and 3 is Repeated_Offset1 - 1.
+pub offset-one-0 : (ll d a b c : ℕ) → ll ≡ 0 → 1 ≤ d → d ≡ b → offset 1 ll (a ∷ b ∷ c ∷ []) ≡ some (d, b ∷ a ∷ c ∷ [])
+unfolding if◌then◌else◌
+offset-one-0 ll d a b c no_lits one same =
+    let lits : (ll == 0) ≡ true = grind no_lits in
+    let found : (b == 0) ≡ false = grind (one, same) in
+    rw (lits, found, same) refl
+
+pub offset-two-0 : (ll d a b c : ℕ) → ll ≡ 0 → 1 ≤ d → d ≡ c → offset 2 ll (a ∷ b ∷ c ∷ []) ≡ some (d, c ∷ a ∷ b ∷ [])
+unfolding if◌then◌else◌
+offset-two-0 ll d a b c no_lits one same =
+    let lits : (ll == 0) ≡ true = grind no_lits in
+    let found : (c == 0) ≡ false = grind (one, same) in
+    rw (lits, found, same) refl
+
+pub offset-three-0 : (ll d a b c : ℕ) → ll ≡ 0 → 1 ≤ d → d + 1 ≡ a
+    → offset 3 ll (a ∷ b ∷ c ∷ []) ≡ some (d, d ∷ a ∷ b ∷ [])
+unfolding if◌then◌else◌
+offset-three-0 ll d a b c no_lits one same =
+    let lits : (ll == 0) ≡ true = grind no_lits in
+    let less : a - 1 ≡ d = omega same in
+    let found : (d == 0) ≡ false = grind one in
+    rw (lits, less, found) refl
+
+-- One sequence: the literals from the anchor to p, then m bytes from p that repeat those d before,
+-- d written as the Offset_Value ov.
+pub run-match : (source : List ℕ) (start anchor p d m ov : ℕ) (rest : List ℕ) (r r' : Rep)
+    → start ≤ anchor → anchor ≤ p → p + m ≤ length source → p + m - start ≤ room → 1 ≤ d → d ≤ p
+    → Repeats source p d m → offset ov (p - anchor) (recent r) ≡ some (d, recent r')
+    → run room start (p - anchor, ov, m) (drop anchor (take p source) ++ rest, recent r, take anchor source)
+        ≡ some (rest, recent r', take (p + m) source)
+unfolding and_then with if◌then◌else◌
+run-match source start anchor p d m ov rest r r' s_a a_p fits near one back same off =
+    let lits = drop anchor (take p source) in
+    let len_p : length (take p source) ≡ p = length-take_of_le p source (omega fits) in
+    let len : length lits ≡ p - anchor = length-drop anchor (take p source) ∙ ap (λ n. n - anchor) len_p in
+    let ok1 : (d ≤? p) ≡ true = grind back in
+    let ok2 : (p - start + m ≤? room) ≡ true = grind (near, fits, s_a, a_p) in
+    rw (off, ← len, bytes-front lits rest, joined anchor p source a_p, len_p, ok1, ok2,
+        copy-repeats source p d m one back fits same) refl
+
+-- The sequences so far, then a match
+pub ran-match : (source : List ℕ) (start anchor p d m ov : ℕ) (r0 r r' : Rep) (seqs : List Sequence)
+    (lits : List ℕ)
+    → start ≤ anchor → anchor ≤ p → p + m ≤ length source → p + m - start ≤ room → 1 ≤ d → d ≤ p
+    → Repeats source p d m → offset ov (p - anchor) (recent r) ≡ some (d, recent r')
+    → Ran source start anchor r0 r seqs lits
+    → Ran source start (p + m) r0 r' (seqs ++ [ (p - anchor, ov, m) ]) (lits ++ drop anchor (take p source))
+unfolding with runs
+ran-match source start anchor p d m ov r0 r r' seqs lits s_a a_p fits near one back same off ran rest =
+    rw (append_assoc lits (drop anchor (take p source)) rest, runs-append room start seqs [ (p - anchor, ov, m) ] _,
+        ran (drop anchor (take p source) ++ rest),
+        run-match source start anchor p d m ov rest r r' s_a a_p fits near one back same off) refl
+
+-- The last literals follow the sequences.
+pub ran-executes : (source : List ℕ) (start anchor end : ℕ) (r0 r : Rep) (seqs : List Sequence) (lits : List ℕ)
+    → start ≤ anchor → anchor ≤ end → end ≤ length source → end - start ≤ room
+    → Ran source start anchor r0 r seqs lits → Executes source start end r0 r (lits ++ drop anchor (take end source)) seqs
+unfolding with if◌then◌else◌
+ran-executes source start anchor end r0 r seqs lits s_a a_e fits near ran =
+    let after = ran (drop anchor (take end source)) in
+    let len_s : length (take start source) ≡ start = length-take_of_le start source (omega (s_a, a_e, fits)) in
+    let len_e : length (take end source) ≡ end = length-take_of_le end source fits in
+    let ok : (end - start ≤? room) ≡ true = grind near in
+    rw (len_s, after, joined anchor end source a_e, len_e, ok) refl
+
+-- ---- offset_value
+
+pub matches-offset_value-returns-then-d-r0 : needs.matches-offset_value-returns-then-d-r0-goal
+matches-offset_value-returns-then-d-r0 known =
+    let r = known.args.rep in
+    offset-one known.args.ll known.args.d r.0 r.1 r.2 known.if-ll-gt0.is known.requires.0 known.if-d-r0.is
+
+pub matches-offset_value-returns-then-d-r1 : needs.matches-offset_value-returns-then-d-r1-goal
+matches-offset_value-returns-then-d-r1 known =
+    let r = known.args.rep in
+    offset-two known.args.ll known.args.d r.0 r.1 r.2 known.if-ll-gt0.is known.requires.0 known.if-d-r1.is
+
+pub matches-offset_value-returns-then-d-r2 : needs.matches-offset_value-returns-then-d-r2-goal
+matches-offset_value-returns-then-d-r2 known =
+    let r = known.args.rep in
+    offset-three known.args.ll known.args.d r.0 r.1 r.2 known.if-ll-gt0.is known.requires.0 known.if-d-r2.is
+
+pub matches-offset_value-returns-then-d-r1-2 : needs.matches-offset_value-returns-then-d-r1-2-goal
+matches-offset_value-returns-then-d-r1-2 known =
+    let r = known.args.rep in
+    offset-one-0 known.args.ll known.args.d r.0 r.1 r.2 (omega known.if-ll-gt0.is) known.requires.0
+      known.if-d-r1-else-ll-gt0.is
+
+pub matches-offset_value-returns-then-d-r2-2 : needs.matches-offset_value-returns-then-d-r2-2-goal
+matches-offset_value-returns-then-d-r2-2 known =
+    let r = known.args.rep in
+    offset-two-0 known.args.ll known.args.d r.0 r.1 r.2 (omega known.if-ll-gt0.is) known.requires.0
+      known.if-d-r2-else-ll-gt0.is
+
+pub matches-offset_value-returns-then-d-r0-2 : needs.matches-offset_value-returns-then-d-r0-2-goal
+matches-offset_value-returns-then-d-r0-2 known =
+    let r = known.args.rep in
+    offset-three-0 known.args.ll known.args.d r.0 r.1 r.2 (omega known.if-ll-gt0.is) known.requires.0
+      known.if-d-r0-else-ll-gt0.is
+
+pub matches-offset_value-returns : needs.matches-offset_value-returns-goal
+matches-offset_value-returns known =
+    let r = known.args.rep in
+    offset-new known.args.d known.args.ll r.0 r.1 r.2 known.requires.0
+
+pub matches-value_of-returns-then-from_table : needs.matches-value_of-returns-then-from_table-goal
+matches-value_of-returns-then-from_table g known =
+    let r = known.args.rep in
+    offset-new known.args.d known.args.ll r.0 r.1 r.2 known.requires.0
+
+-- ---- match_length
+
+pub matches-match_length-bytes-preserved : needs.matches-match_length-bytes-preserved-goal
+matches-match_length-bytes-preserved known =
+    let source = known.args.data.now in
+    let c = known.args.c in
+    let p = known.args.p in
+    let m = known.bytes.m in
+    let (inside, repeats) = known.bytes.invariant in
+    let (c_p, p_e, e_len) = known.requires in
+    let at_c = read-get_or source (c + m) known.element-data.value
+        (omega (known.bytes-test.is, c_p, p_e, e_len)) known.element-data.is in
+    let at_p = read-get_or source (p + m) known.element-data-2.value
+        (omega (known.bytes-test.is, p_e, e_len)) known.element-data-2.is in
+    let back : p - (p - c) + m ≡ c + m = omega c_p in
+    let new : get_or source (p + m) 0 ≡ get_or source (p - (p - c) + m) 0 =
+        at_p ∙ sym known.if-data-data.is ∙ sym at_c ∙ ap (λ i. get_or source i 0) (sym back) in
+    let more = repeats-next source p (p - c) m repeats new in
+    (omega (known.m.is, known.bytes-test.is), λ k small. more k (omega (small, known.m.is)))
+
+-- ---- matches
+
+pub matches-matches-scan-init : needs.matches-matches-scan-init-goal
+unfolding runs
+matches-matches-scan-init known =
+    let (s_e, e_len, small, table) = known.requires in
+    (omega, omega, s_e, table,
+     λ rest. rw (known.with_capacity-lits.ensures.value, known.with_capacity-seqs.ensures.value) refl)
+
+pub matches-matches-scan-preserved : needs.matches-matches-scan-preserved-goal
+matches-matches-scan-preserved known =
+    let source = known.args.data.now in
+    let start = known.args.start in
+    let (s_a, a_p, p_e, len_table, ran) = known.scan.invariant in
+    let (s_e, e_len, small, table0) = known.requires in
+    elim known.match-next_match.branch [
+      | inl way ↦
+          let q = way.in-Some.field-0.0 in
+          let d = way.in-Some.field-0.1 in
+          let m = way.in-Some.field-0.2 in
+          let (p_q, q_p1, one, back, near, four, fits, same) = known.next_match.ensures.unnamed-2 q d m way.in-Some.field-0.3 way.in-Some.is in
+          let part : way.index.result.now ≡ drop known.scan.anchor (take q source) = way.index.ensures.value in
+          let lits : known.match-next_match.lits ≡ known.scan.lits ++ drop known.scan.anchor (take q source) =
+              way.lits-is ∙ rw (← part) (equal_appends way.extend_from_slice.ensures.value) in
+          let ov = way.offset_value-ov.result.0 in
+          let seqs : known.match-next_match.seqs ≡ known.scan.seqs ++ [ (q - known.scan.anchor, ov, m) ] =
+              way.seqs-is ∙ way.push.ensures.value in
+          let reps : known.match-next_match.reps ≡ way.offset_value-ov.result.1 = way.reps-is in
+          let p_new : known.match-next_match.p ≡ q + m = way.p-is ∙ way.p.is in
+          let a_new : known.match-next_match.anchor ≡ q + m = way.anchor-is ∙ way.p.is in
+          (omega (a_new, s_a, a_p, p_q), omega (a_new, p_new), omega (p_new, fits),
+           rw way.table-is way.insert_all.ensures.value,
+           rw (lits, seqs, a_new, reps)
+             (ran-match source start known.scan.anchor q d m ov known.args.rep known.scan.reps
+                way.offset_value-ov.result.1 known.scan.seqs known.scan.lits s_a
+                (omega (a_p, p_q)) (omega (fits, e_len)) (omega (fits, small, s_e, s_a, a_p, p_q)) one back
+                same way.offset_value-ov.ensures.value ran))
+      | inr way ↦
+          let p_new = way.p-is ∙ way.min-p.ensures.value in
+          let below : known.match-next_match.p ≤ known.args.end = grind p_new in
+          let above : known.scan.p ≤ known.match-next_match.p = grind (p_new, known.scan-test.is) in
+          (rw way.anchor-is s_a, omega (way.anchor-is, above, a_p), below,
+           rw way.table-is known.next_match.ensures.value, rw (way.lits-is, way.seqs-is, way.anchor-is, way.reps-is) ran)
+    ]
+
+pub matches-matches-returns-clause-unnamed-2 : needs.matches-matches-returns-clause-unnamed-2-goal
+matches-matches-returns-clause-unnamed-2 known =
+    let source = known.args.data.now in
+    let (s_a, a_p, p_e, len_table, ran) = known.scan.invariant in
+    let (s_e, e_len, small, table0) = known.requires in
+    let part : known.index-2.result.now ≡ drop known.scan.anchor (take known.args.end source) =
+        known.index-2.ensures.value in
+    let lits : known.borrow-extend_from_slice-2.new ≡ known.scan.lits ++ drop known.scan.anchor (take known.args.end source) =
+        rw (← part) (equal_appends known.extend_from_slice-2.ensures.value) in
+    rw lits
+      (ran-executes source known.args.start known.scan.anchor known.args.end known.args.rep known.scan.reps
+         known.scan.seqs known.scan.lits
+         s_a (omega (a_p, p_e)) e_len (omega small) ran)

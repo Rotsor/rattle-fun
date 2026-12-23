@@ -1,0 +1,146 @@
+-- Reading a backward bitstream a word at a time: what `number` and `peek` of `back.rt` compute
+-- from the 8 bytes at a place is what the twins read a bit at a time.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.format.specs.Back use below, bit, from_msb, number, padded, peek
+from Rattle.format.specs.Parser use Parser, and_then, next, pure, times, ◌>>=◌
+from native.Bits use test_bit, test_bit_def, test_bit-div-two-pow, test_bit-mod-two-pow, two-pow-pos
+from native.List use drop, get_or, length, replicate, take
+from native.Nat use div-add-mod, mod-eq_of_lt, mod-lt, mul-add-mod_self_left, mul-le-mul_left, pow-succ', sub-zero
+from native.Bool use ltb, ltb-eq-true_iff
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- numbers
+
+-- x below place k + 1: its bit k, and what is below place k
+pub mod-pow-suc : (x k : ℕ) → x % 2 ^ suc k ≡ x / 2 ^ k % 2 * 2 ^ k + x % 2 ^ k
+mod-pow-suc x k =
+    let p = 2 ^ k in
+    let q = x / p in
+    let positive : 0 < p = two-pow-pos k in
+    let whole : p * q + x % p ≡ x = div-add-mod x p in
+    let halves : 2 * (q / 2) + q % 2 ≡ q = div-add-mod q 2 in
+    let spread : p * q ≡ p * (2 * (q / 2) + q % 2) = ap (λ y. p * y) (sym halves) in
+    let under : x % p < p = mod-lt x positive in
+    let low : p * (q % 2) ≤ p * 1 = mul-le-mul_left p omega in
+    let c = p * (q % 2) + x % p in
+    let split : x ≡ 2 * p * (q / 2) + c = omega (whole, spread) in
+    let m : (2 * p * (q / 2) + c) % (2 * p) ≡ c % (2 * p) = mul-add-mod_self_left (2 * p) (q / 2) c in
+    let small : c % (2 * p) ≡ c = mod-eq_of_lt omega in
+    rw (pow-succ' 2 k) (ap (λ y. y % (2 * p)) split ∙ m ∙ small ∙ omega)
+
+-- Bits that test alike are alike.
+bit-eq : (a b i j : ℕ) → test_bit a i ≡ test_bit b j → a / 2 ^ i % 2 ≡ b / 2 ^ j % 2
+bit-eq a b i j same = grind (test_bit_def a i, test_bit_def b j, same)
+
+-- Bit t of a number is bit t % 8 of its byte t / 8.
+pub byte-bit : (c n t : ℕ) → t < 8 * c
+    → n / 2 ^ t % 2 ≡ get_or (little_endian c n) (t / 8) 0 / 2 ^ (t % 8) % 2
+byte-bit zero n t h = absurd omega
+byte-bit (suc c) n t h =
+    let cases : (t < 8) ⊎ (8 ≤ t) = omega in
+    elim cases [
+      | inl small ↦
+          let first : t / 8 ≡ 0 = omega in
+          let place : t % 8 ≡ t = omega in
+          let lt : ltb t 8 ≡ true = (ltb-eq-true_iff t 8).1 small in
+          let same : test_bit n t ≡ test_bit (n % 2 ^ 8) t =
+            sym (test_bit-mod-two-pow 8 n t ∙ ap (λ b. b && test_bit n t) lt) in
+          rw (first, place) (bit-eq n (n % 2 ^ 8) t t same)
+      | inr large ↦
+          let later : t / 8 ≡ suc ((t - 8) / 8) = omega in
+          let place : t % 8 ≡ (t - 8) % 8 = omega in
+          let same : test_bit n t ≡ test_bit (n / 2 ^ 8) (t - 8) =
+            let back : 8 + (t - 8) ≡ t = omega in
+            sym (test_bit-div-two-pow 8 n (t - 8) ∙ ap (test_bit n) back) in
+          rw (later, place) (bit-eq n (n / 2 ^ 8) t (t - 8) same ∙ byte-bit c (n / 256) (t - 8) omega)
+    ]
+
+-- ---- the bits below a place
+
+pub length-below : (bytes : List ℕ) (n : ℕ) → length (below bytes n) ≡ n
+unfolding below
+length-below bytes zero = refl
+length-below bytes (suc n) = omega (length-below bytes n)
+
+pub drop-below : (bytes : List ℕ) (k n : ℕ) → k ≤ n → drop k (below bytes n) ≡ below bytes (n - k)
+unfolding below
+drop-below bytes zero n h = ap (below bytes) (sym (sub-zero n))
+drop-below bytes (suc k) zero h = absurd omega
+drop-below bytes (suc k) (suc n) h =
+    let less : n - k ≡ suc n - suc k = omega in
+    drop-below bytes k n omega ∙ ap (below bytes) less
+
+-- The k bits from place `low` up, the highest first, are those of x below place k.
+pub msb-window : (bytes : List ℕ) (x low k h : ℕ)
+    → ((i : ℕ) → i < k → bit bytes (low + i) ≡ x / 2 ^ i % 2)
+    → from_msb h (take k (below bytes (low + k))) ≡ h * 2 ^ k + x % 2 ^ k
+unfolding below from_msb
+msb-window bytes x low zero h bits = omega
+msb-window bytes x low (suc k) h bits =
+    let up : low + suc k ≡ suc (low + k) = omega in
+    let top : bit bytes (low + k) ≡ x / 2 ^ k % 2 = bits k omega in
+    let rest = msb-window bytes x low k (h * 2 + bit bytes (low + k)) (λ i lt. bits i omega) in
+    let eq : (h * 2 + bit bytes (low + k)) * 2 ^ k + x % 2 ^ k ≡ h * 2 ^ suc k + x % 2 ^ suc k =
+      rw (top, mod-pow-suc x k, pow-succ' 2 k) omega in
+    rw up (rest ∙ eq)
+
+-- ---- reading them
+
+pub times-next : (k : ℕ) (xs : List ℕ) → k ≤ length xs → times k next xs ≡ some (take k xs, drop k xs)
+unfolding times next and_then
+times-next zero xs h = refl
+times-next (suc k) [] h = absurd omega
+times-next (suc k) (x ∷ xs) h = rw (times-next k xs omega) refl
+
+pub times-short : (k : ℕ) (xs : List ℕ) → length xs < k → times k next xs ≡ none
+unfolding times next and_then
+times-short zero xs h = absurd omega
+times-short (suc k) [] h = refl
+times-short (suc k) (x ∷ xs) h = rw (times-short k xs omega) refl
+
+pub number-below : (bytes : List ℕ) (k left : ℕ) → k ≤ left
+    → number k (below bytes left) ≡ some (from_msb 0 (take k (below bytes left)), below bytes (left - k))
+unfolding number and_then
+number-below bytes k left h =
+    rw (times-next k (below bytes left) (rw (length-below bytes left) h), drop-below bytes k left h) refl
+
+pub number-short : (bytes : List ℕ) (k left : ℕ) → left < k → number k (below bytes left) ≡ none
+unfolding number and_then
+number-short bytes k left h = rw (times-short k (below bytes left) (rw (length-below bytes left) h)) refl
+
+-- ---- peeking
+
+pub padded-take : (k : ℕ) (xs : List ℕ) → k ≤ length xs → padded k xs ≡ take k xs
+unfolding padded
+padded-take zero xs h = refl
+padded-take (suc k) [] h = absurd omega
+padded-take (suc k) (x ∷ xs) h = ap (λ r. x ∷ r) (padded-take k xs omega)
+
+padded-nil : (k : ℕ) → padded k [] ≡ replicate k 0
+unfolding padded replicate
+padded-nil zero = refl
+padded-nil (suc k) = ap (λ r. 0 ∷ r) (padded-nil k)
+
+pub padded-long : (k : ℕ) (xs : List ℕ) → length xs ≤ k → padded k xs ≡ xs ++ replicate (k - length xs) 0
+unfolding padded
+padded-long k [] h = padded-nil k ∙ ap (λ n. replicate n 0) (sym (sub-zero k))
+padded-long zero (x ∷ xs) h = absurd omega
+padded-long (suc k) (x ∷ xs) h =
+    let less : k - length xs ≡ suc k - length (x ∷ xs) = omega in
+    ap (λ r. x ∷ r) (padded-long k xs omega ∙ ap (λ n. xs ++ replicate n 0) less)
+
+pub from_msb-append : (h : ℕ) (xs ys : List ℕ) → from_msb h (xs ++ ys) ≡ from_msb (from_msb h xs) ys
+unfolding from_msb
+from_msb-append h [] ys = refl
+from_msb-append h (x ∷ xs) ys = from_msb-append (h * 2 + x) xs ys
+
+pub from_msb-zeros : (h m : ℕ) → from_msb h (replicate m 0) ≡ h * 2 ^ m
+unfolding from_msb replicate
+from_msb-zeros h zero = omega
+from_msb-zeros h (suc m) = from_msb-zeros (h * 2 + 0) m ∙ rw (pow-succ' 2 m) omega

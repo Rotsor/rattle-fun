@@ -1,0 +1,70 @@
+-- Each turn of each loop takes some input.
+
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.format.specs.Parsing use
+    Takes, takes-bind as bind, takes-fail, takes-if, takes-less, takes-loop, takes-next, takes-pure,
+    takes-require, takes-then, takes-times
+from Rattle.format.specs.Bits use number
+from Rattle.format.specs.Fse use after_value, distribution, next_value, value, zero_flag
+from native.Bits use lt-log2_self
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from std.Path use subst, sym, ◌≡◌
+from std.List use List
+from Rattle.format.specs.Parser use again, done, loop, pure, times, if◌then◌else◌, ◌==◌
+
+pub takes-number : (k : ℕ) → Takes 0 (number k)
+unfolding number
+takes-number k = bind (takes-times k takes-next) λ _. takes-pure
+
+pub takes-number-suc : (k : ℕ) → Takes 1 (number (suc k))
+unfolding number times
+takes-number-suc k =
+    bind (bind takes-next λ _. bind (takes-times k takes-next) λ _. takes-pure) λ _. takes-pure
+
+pub takes-zero_flag : (values : List ℕ) → Takes 1 (zero_flag values)
+unfolding zero_flag
+takes-zero_flag values = bind (takes-number-suc 1) λ _. takes-pure
+
+takes-value-any : (r : ℕ) → Takes 0 (value r)
+unfolding value
+takes-value-any r =
+    bind (takes-number _) λ low. takes-if _ takes-pure (bind (takes-number 1) λ _. takes-pure)
+
+pub takes-value : (r : ℕ) → 1 ≤ r → Takes 1 (value r)
+unfolding value
+takes-value r pos =
+    let cases : (log2 (r + 1) ≡ 0) ⊎ (1 ≤ log2 (r + 1)) = omega in
+    let wide : 1 ≤ log2 (r + 1) = elim cases [
+      | inl none ↦ absurd (omega (rw none at (lt-log2_self (r + 1))))
+      | inr it ↦ it
+    ] in
+    let less : suc (log2 (r + 1) - 1) ≡ log2 (r + 1) + 1 - 1 = omega in
+    bind (subst (λ k. Takes 1 (number k)) less (takes-number-suc _)) λ low.
+      takes-if _ takes-pure (bind (takes-number 1) λ _. takes-pure)
+
+takes-zeros : (values : List ℕ) → Takes 0 (loop zero_flag values)
+takes-zeros = takes-loop zero_flag takes-zero_flag
+
+takes-after_value : (values : List ℕ) (remaining v : ℕ) → Takes 0 (after_value values remaining v)
+unfolding after_value
+takes-after_value values remaining v =
+    takes-if _ takes-pure (takes-if _ (bind (takes-zeros _) λ _. takes-pure) takes-pure)
+
+pub takes-next_value-any : (max_symbol : ℕ) (now : List ℕ × ℕ) → Takes 0 (next_value max_symbol now)
+unfolding next_value
+takes-next_value-any max_symbol now =
+    bind (takes-require _) λ _. bind (takes-value-any _) λ v.
+      bind (takes-after_value _ _ _) λ _. takes-pure
+
+pub takes-next_value :
+    (max_symbol : ℕ) (now : List ℕ × ℕ) → 1 ≤ now.1 → Takes 1 (next_value max_symbol now)
+unfolding next_value
+takes-next_value max_symbol now pos =
+    takes-then (takes-require _) λ _. bind (takes-value _ pos) λ v.
+      bind (takes-after_value _ _ _) λ _. takes-pure
+
+pub takes-distribution : (max_log max_symbol : ℕ) → Takes 0 (distribution max_log max_symbol)
+unfolding distribution
+takes-distribution max_log max_symbol =
+    bind (takes-number 4) λ _. bind (takes-require _) λ _.
+      bind (takes-loop _ (takes-next_value-any max_symbol) _) λ _. takes-pure

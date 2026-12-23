@@ -1,0 +1,46 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+pub mod Bytes
+pub mod Bits
+pub mod Stable
+pub mod Reading
+pub mod Decoding
+pub mod Section
+pub mod Compressed
+pub mod Takes
+pub mod Loops
+pub mod Blocks
+pub mod Stream
+pub mod Frame
+pub from Frame use *
+pub mod Bitstream
+pub from Bitstream use *
+pub mod Codes
+pub from Codes use *
+pub mod Matches
+pub from Matches use *
+pub mod Words
+pub mod Fast
+pub from Fast use *
+pub mod Lazy
+pub from Lazy use *
+pub mod Levels
+pub from Levels use *
+pub mod Writer
+pub from Writer use *
+pub mod Sequences
+pub from Sequences use *
+pub mod Encode
+pub from Encode use *
+pub mod Literals
+pub from Literals use *
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists, with_powers
+from Rattle.encoder.crate.proofs.Bytes use length-little_endian
+pub ruleset default_tactic = (auto, length-little_endian)
+pub ruleset exact-exact-default_tactic = (auto, with_elements, with_lists)
+pub ruleset codes-default_tactic = (with_powers, length-little_endian)
+pub ruleset states-default_tactic = (with_powers, length-little_endian)
+pub ruleset levels-default_tactic = (auto, with_powers)
+pub ruleset lazy-default_tactic = (auto, with_powers)

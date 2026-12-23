@@ -1,0 +1,49 @@
+-- RFC 8878, 4.1 and 4.2.2: a bitstream that is read backward, from its end to its start, and
+-- numbers in it, the highest bit first.
+
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.format.specs.Parser use Parser, next, pure, times, if◌then◌else◌, ◌==◌, ◌>>=◌, ◌≤?◌
+from native.List use drop, get_or, length
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+-- Bit i of the bytes, where bit 0 is the first byte's lowest
+abbrev pub bit : List ℕ → ℕ → ℕ
+bit bytes i = get_or bytes (i / 8) 0 / 2 ^ (i % 8) % 2
+
+-- The bits below place `left`, the highest first: the order in which they are read.
+unfoldable pub below : List ℕ → ℕ → List ℕ
+below bytes zero = []
+below bytes (suc i) = bit bytes i ∷ below bytes i
+
+-- "After writing the last bit containing information, the compressor writes a single 1 bit and
+-- then fills the rest of the byte with zero bits." So the last byte can't be 0, and its highest
+-- set bit, at place `log2 last`, comes just above the stream.
+unfoldable pub stream : List ℕ → Option (List ℕ)
+stream bytes =
+    let last = get_or bytes (length bytes - 1) 0 in
+    if length bytes == 0 then none
+    else if last == 0 then none
+    else some (below bytes (8 * (length bytes - 1) + log2 last))
+
+-- the number of the bits, the highest first, after the bits `high` already read
+unfoldable pub from_msb : (high : ℕ) → List ℕ → ℕ
+from_msb high [] = high
+from_msb high (b ∷ bs) = from_msb (high * 2 + b) bs
+
+-- a number of k bits, the highest first
+unfoldable pub number : ℕ → Parser ℕ
+number k = do digits ← times k next; pure (from_msb 0 digits)
+
+-- the first k bits, as if 0s followed the stream's end
+unfoldable pub padded : ℕ → List ℕ → List ℕ
+padded zero _ = []
+padded (suc k) [] = 0 ∷ padded k []
+padded (suc k) (b ∷ bs) = b ∷ padded k bs
+
+-- the number in the next k bits, which it doesn't take
+abbrev pub peek : ℕ → List ℕ → ℕ
+peek k input = from_msb 0 (padded k input)
+
+unfoldable pub skip : ℕ → Parser Unit
+skip k input = if k ≤? length input then some (tt, drop k input) else none
