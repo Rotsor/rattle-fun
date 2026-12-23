@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# Runs `gcas` on graphs from standard input, for tests/against_brute_force.py. A test driver, so
+# unproved: it trusts its input to meet the contract. `//gca` itself is verified.
+rattle_binary(
+    name = "batch",
+    o3 = True,
+    proved = False,
+    deps = [
+        "//gca",
+        "@rattle//examples/zlib/cli",
+        "@rattle//library/std",
+    ],
+)

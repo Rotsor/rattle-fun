@@ -1,0 +1,95 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.gca.crate.given use mark_parents-given, ancestors-given, best_parent-given, propagate-given, highest-given, all_found-given, search-given, gcas-given
+from Rattle.gca.specs use Parent, Topological, Ancestor, here, up, Common, IsGca, Answer, Mark, Best, BestFrom
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse, reverse-cons, reverse-append
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- the parents before place k are marked, and nothing else has changed
+abbrev pub mark_parents {𝓁} : mark_parents-given {𝓁, _}
+mark_parents = record {
+  loop-k = λ now. (length now.table.old ≡ length now.args.table.old)
+    × (get_or now.starts.now now.r 0 ≤ now.k)
+    × ((j : ℕ) → now.lo ≤ j → (get_or now.table.old (j - now.lo) 0 ≡ get_or now.args.table.old (j - now.lo) 0)
+        ⊎ ((get_or now.table.old (j - now.lo) 0 ≡ suc j) × Parent now.starts.now now.parents.now now.r j))
+    × ((m : ℕ) → get_or now.starts.now now.r 0 ≤ m → m < now.k → now.lo ≤ get_or now.parents.now m 0 →
+        get_or now.table.old (get_or now.parents.now m 0 - now.lo) 0 ≡ suc (get_or now.parents.now m 0));
+  loop-k-measure = λ now. now.end - now.k;
+}
+
+-- marks are only on ancestors of x, x has one, and from i up they are closed under parents
+abbrev pub ancestors {𝓁} : ancestors-given {𝓁, _}
+ancestors = record {
+  loop-i = λ now. (length now.table ≡ now.size) × (now.i ≤ suc now.x) × (now.lo ≤ now.i)
+    × ((j : ℕ) → now.lo ≤ j → (get_or now.table (j - now.lo) 0 ≡ 0)
+        ⊎ ((get_or now.table (j - now.lo) 0 ≡ suc j) × Ancestor now.starts.now now.parents.now j now.x))
+    × (get_or now.table (now.x - now.lo) 0 ≡ suc now.x)
+    × ((r p : ℕ) → now.i ≤ r → now.lo ≤ p → 0 < get_or now.table (r - now.lo) 0 →
+        Parent now.starts.now now.parents.now r p → 0 < get_or now.table (p - now.lo) 0);
+  loop-i-measure = λ now. now.i;
+}
+
+-- the largest entry of the parents before place k
+abbrev pub best_parent {𝓁} : best_parent-given {𝓁, _}
+best_parent = record {
+  loop-k = λ now. (get_or now.starts.now now.r 0 ≤ now.k)
+    × ((m : ℕ) → get_or now.starts.now now.r 0 ≤ m → m < now.k → now.lo ≤ get_or now.parents.now m 0 →
+        get_or now.table.now (get_or now.parents.now m 0 - now.lo) 0 ≤ now.best)
+    × ((now.best ≡ 0) ⊎ ((p : ℕ) × (now.lo ≤ p) × Parent now.starts.now now.parents.now now.r p
+        × (get_or now.table.now (p - now.lo) 0 ≡ now.best)));
+  loop-k-measure = λ now. now.end - now.k;
+}
+
+-- best below i, marks from i up
+abbrev pub propagate {𝓁} : propagate-given {𝓁, _}
+propagate = record {
+  loop-i = λ now. (length now.table.old ≡ length now.args.table.old) × (now.lo ≤ now.i)
+    × ((r : ℕ) → now.lo ≤ r → r < now.i → r < now.end →
+        BestFrom now.lo now.starts.now now.parents.now now.x r (get_or now.table.old (r - now.lo) 0))
+    × ((r : ℕ) → now.i ≤ r → Mark now.starts.now now.parents.now now.x r (get_or now.table.old (r - now.lo) 0));
+  loop-i-measure = λ now. now.end - now.i;
+}
+
+abbrev pub highest {𝓁} : highest-given {𝓁, _}
+highest = record {
+  loop-i = λ now. (now.x ≤ now.top)
+    × ((j y : ℕ) → j < now.i → get_elem? now.ys.now j ≡ Some y → y ≤ now.top)
+    × ((n : ℕ) → now.x < n → ((j y : ℕ) → get_elem? now.ys.now j ≡ Some y → y < n) → now.top < n);
+  loop-i-measure = λ now. length now.ys - now.i;
+}
+
+abbrev pub gcas {𝓁} : gcas-given {𝓁, _}
+gcas = record {
+  loop-i = λ now. (length now.out ≡ now.i) × (now.i ≤ length now.ys.now)
+    × ((j y : ℕ) (answer : Option ℕ) → get_elem? now.ys.now j ≡ Some y → get_elem? now.out j ≡ Some answer →
+        Answer now.starts.now now.parents.now now.x y answer);
+  loop-i-measure = λ now. length now.ys - now.i;
+}
+
+abbrev pub all_found {𝓁} : all_found-given {𝓁, _}
+all_found = record {
+  loop-i = λ now. (j y : ℕ) → j < now.i → get_elem? now.ys.now j ≡ Some y →
+    (now.lo ≤ y) × (0 < get_or now.table.now (y - now.lo) 0);
+  loop-i-measure = λ now. length now.ys - now.i;
+}
+
+-- the table answers for the window
+abbrev pub search {𝓁} : search-given {𝓁, _}
+search = record {
+  grow = λ now. (now.lo ≡ now.end - now.size) × (0 < now.size) × (now.lo + length now.table ≡ now.end)
+    × ((r : ℕ) → now.lo ≤ r → r < now.end →
+        BestFrom now.lo now.starts.now now.parents.now now.x r (get_or now.table (r - now.lo) 0));
+  grow-measure = λ now. now.lo;
+}

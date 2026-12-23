@@ -1,0 +1,73 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse, reverse-cons, reverse-append
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- The graph
+--
+-- Revisions are the numbers 0, 1, 2, … in topological order. The parents of revision `r` are
+-- `parents[starts[r]]`, …, `parents[starts[r + 1] - 1]`, any number of them.
+
+-- `p` is a parent of `r`.
+abbrev pub Parent : List ℕ → List ℕ → ℕ → ℕ → Type 0
+Parent starts parents r p =
+  (k : ℕ) × (get_or starts r 0 ≤ k) × (k < get_or starts (suc r) 0) × (get_or parents k 0 ≡ p)
+
+-- Every parent has a smaller number than its child (and is really in the list).
+abbrev pub Topological : List ℕ → List ℕ → Type 0
+Topological starts parents =
+  (r k : ℕ) → get_or starts r 0 ≤ k → k < get_or starts (suc r) 0 →
+    (k < length parents) × (get_or parents k 0 < r)
+
+-- `Ancestor starts parents a r`: from `r`, zero or more steps to a parent lead to `a`.
+-- So a revision is an ancestor of itself, as in git and Mercurial.
+pub data Ancestor (starts parents : List ℕ) (a : ℕ) : ℕ → Type 0 where
+  here : Ancestor starts parents a a
+  up : {r p : ℕ} → Parent starts parents r p → Ancestor starts parents a p → Ancestor starts parents a r
+
+abbrev pub Common : List ℕ → List ℕ → ℕ → ℕ → ℕ → Type 0
+Common starts parents x y d = Ancestor starts parents d x × Ancestor starts parents d y
+
+-- `c` is a greatest common ancestor of `x` and `y`: a common ancestor that is no proper ancestor
+-- of another one. After criss-cross merges there can be several; `c` is the one with the
+-- highest number.
+abbrev pub IsGca : List ℕ → List ℕ → ℕ → ℕ → ℕ → Type 0
+IsGca starts parents x y c =
+    Common starts parents x y c
+  × ((d : ℕ) → Common starts parents x y d → Ancestor starts parents c d → d ≡ c)
+  × ((d : ℕ) → Common starts parents x y d → d ≤ c)
+
+-- What the answer for `x` and `y` has to be: a GCA, or `None` if they have no common ancestor.
+abbrev pub Answer : List ℕ → List ℕ → ℕ → ℕ → Option ℕ → Type 0
+Answer starts parents x y None = (d : ℕ) → ¬ (Common starts parents x y d)
+Answer starts parents x y (Some c) = IsGca starts parents x y c
+
+-- ---- What the table holds, as numbers: 0 for nothing, `suc c` for revision `c`
+
+-- After the first pass: `suc r` if `r` is an ancestor of `x`, else 0.
+abbrev pub Mark : List ℕ → List ℕ → ℕ → ℕ → ℕ → Type 0
+Mark starts parents x r v =
+    ((c : ℕ) → v ≡ suc c → (c ≡ r) × Ancestor starts parents r x)
+  × (Ancestor starts parents r x → v ≡ suc r)
+
+-- After the second: the highest common ancestor of `x` and `r`.
+abbrev pub Best : List ℕ → List ℕ → ℕ → ℕ → ℕ → Type 0
+Best starts parents x r v =
+    ((c : ℕ) → v ≡ suc c → Common starts parents x r c)
+  × ((d : ℕ) → Common starts parents x r d → suc d ≤ v)
+
+-- The same, when only the revisions from `lo` up have been looked at: common ancestors below `lo`
+-- may have been missed.
+abbrev pub BestFrom : ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → Type 0
+BestFrom lo starts parents x r v =
+    ((c : ℕ) → v ≡ suc c → (lo ≤ c) × Common starts parents x r c)
+  × ((d : ℕ) → lo ≤ d → Common starts parents x r d → suc d ≤ v)

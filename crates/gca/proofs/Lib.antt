@@ -1,0 +1,467 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Graph
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.gca.specs use Parent, Topological, Ancestor, here, up, Common, IsGca, Answer, Mark, Best, BestFrom
+from Rattle.gca.crate.proofs.Graph use
+    read, set-entry, zeros-at, pushed, extend, parent-below, ancestor-le, marks-of, best-marked, best-step, best-keep,
+    best-whole, answer-none, answer-some
+from Rattle.gca.crate.needs use
+    entry-returns-clause-inside-goal,
+    mark_parents-loop-k-init-goal,
+    mark_parents-in_bounds-parents-goal,
+    mark_parents-overflow_add-deref_mut-goal,
+    mark_parents-in_bounds-value-goal,
+    mark_parents-loop-k-preserved-goal,
+    mark_parents-returns-clause-marked-goal,
+    ancestors-returns-then-x-lo-clause-marks-goal,
+    ancestors-loop-i-init-goal,
+    ancestors-loop-i-preserved-goal,
+    ancestors-returns-clause-marks-goal,
+    best_parent-loop-k-init-goal,
+    best_parent-in_bounds-parents-goal,
+    best_parent-entry-b-requires-goal,
+    best_parent-loop-k-preserved-goal,
+    best_parent-returns-clause-most-goal,
+    propagate-loop-i-preserved-goal,
+    gcas-loop-i-preserved-goal,
+    search-window-table-requires-clause-inside-goal,
+    search-window-table-requires-clause-small-goal,
+    search-window-table-2-requires-clause-inside-goal,
+    search-window-table-2-requires-clause-small-goal,
+    search-returns-goal
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse, reverse-cons, reverse-append
+use std.List.Perm
+from native.List use length-append, length-set, get_or-set_same, get_or-set-ne
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, elements, lengths)
+
+pub entry-returns-clause-inside {𝓁} : entry-returns-clause-inside-goal {𝓁}
+entry-returns-clause-inside known from = elim known.if-r-lo.branch [
+    inl way ↦ absurd (omega only (from, way.if-r-lo.is))
+  | inr way ↦ way.value-is ∙ sym (read known.args.table.now (known.args.r - known.args.lo) way.element-table.is) ]
+
+-- ---- mark_parents
+
+pub mark_parents-loop-k-init {𝓁} : mark_parents-loop-k-init-goal {𝓁}
+mark_parents-loop-k-init known =
+  let s = read known.args.starts.now known.args.r known.element-starts-2.is in
+  (refl, grind only (s, known.k.is), λ j _. inl refl, λ m a b _. absurd (grind only (s, known.k.is, a, b)))
+
+-- place k is in the list, and the parent there comes before r
+pub at-k : {starts parents : List ℕ} {r k e : ℕ} → Topological starts parents →
+    get_elem? starts (r + 1) ≡ Some e → get_or starts r 0 ≤ k → k < e →
+    (k < get_or starts (suc r) 0) × (k < length parents) × (get_or parents k 0 < r)
+at-k {starts} {parents} {r} {k} {e} topo is from to =
+  let next : r + 1 ≡ suc r = omega in
+  let s : get_or starts (suc r) 0 ≡ e = read starts (suc r) (ap (get_elem? starts) (sym next) ∙ is) in
+  let lt : k < get_or starts (suc r) 0 = grind only (s, to) in
+  let t = topo r k from lt in
+  (lt, t.0, t.1)
+
+pub mark_parents-in_bounds-parents {𝓁} : mark_parents-in_bounds-parents-goal {𝓁}
+mark_parents-in_bounds-parents known =
+  (at-k known.requires.topological known.element-starts.is known.loop-k.invariant.1
+    (grind only (known.loop-k-test.is, known.end.is))).1
+
+pub mark_parents-overflow_add-deref_mut {𝓁} : mark_parents-overflow_add-deref_mut-goal {𝓁}
+mark_parents-overflow_add-deref_mut known =
+  let a = at-k known.requires.topological known.element-starts.is known.loop-k.invariant.1
+    (grind only (known.loop-k-test.is, known.end.is)) in
+  let v = read known.args.parents.now known.loop-k.k known.element-parents.is in
+  grind only (a.2, v, known.requires.room, known.requires.small)
+
+pub mark_parents-in_bounds-value {𝓁} : mark_parents-in_bounds-value-goal {𝓁}
+mark_parents-in_bounds-value known =
+  let a = at-k known.requires.topological known.element-starts.is known.loop-k.invariant.1
+    (grind only (known.loop-k-test.is, known.end.is)) in
+  let v = read known.args.parents.now known.loop-k.k known.element-parents.is in
+  let same : length known.deref_mut.result.old ≡ length known.loop-k.table = grind (known.deref_mut.ensures) in
+  omega only (a.2, v, known.requires.room, known.loop-k.invariant.0, same, known.if-p-lo.is)
+
+pub mark_parents-loop-k-preserved {𝓁} : mark_parents-loop-k-preserved-goal {𝓁}
+mark_parents-loop-k-preserved known =
+  let inv = known.loop-k.invariant in
+  let starts = known.args.starts.now in
+  let parents = known.args.parents.now in
+  let lo = known.args.lo in
+  let k = known.loop-k.k in
+  let T = known.loop-k.table in
+  let F = known.if-p-lo.table in
+  let p = known.element-parents.value in
+  let a = at-k known.requires.topological known.element-starts.is inv.1
+    (grind only (known.loop-k-test.is, known.end.is)) in
+  let v : get_or parents k 0 ≡ p = read parents k known.element-parents.is in
+  -- the entry of p is written, if it has one, and the others are as before
+  let step : (length F ≡ length T) × ((j : ℕ) → lo ≤ j →
+      ((p ≡ j) × (get_or F (j - lo) 0 ≡ suc p)) ⊎ ((p ≢ j) × (get_or F (j - lo) 0 ≡ get_or T (j - lo) 0))) =
+    elim known.if-p-lo.branch [
+      inl way ↦
+        let new : F ≡ set T (p - lo) (p + 1) = grind (way.table-is, way.deref_mut.ensures, way.end-value) in
+        let room : p - lo < length T = omega only (a.2, v, known.requires.room, inv.0, way.if-p-lo.is) in
+        let next : p + 1 ≡ suc p = omega in
+        ( ap length new ∙ length-set T (p - lo) (p + 1)
+        , (λ j from. elim (set-entry T lo p (p + 1) way.if-p-lo.is room j from) [
+              inl same ↦ inl (same.0, ap (λ t. get_or t (j - lo) 0) new ∙ same.1 ∙ next)
+            | inr other ↦ inr (other.0, ap (λ t. get_or t (j - lo) 0) new ∙ other.1) ]) )
+    | inr way ↦
+        ( ap length way.table-is
+        , (λ j from. inr ((λ e. omega only (e, from, way.if-p-lo.is)), ap (λ t. get_or t (j - lo) 0) way.table-is)) ) ] in
+  ( step.0 ∙ inv.0
+  , grind only (inv.1, known.k-2.is)
+  , (λ j from. elim (step.1 j from) [
+        inl same ↦ inr (same.1 ∙ ap suc same.0, (k, inv.1, a.0, v ∙ same.0))
+      | inr other ↦ elim (inv.2 j from) [
+          inl old ↦ inl (other.1 ∙ old)
+        | inr old ↦ inr (other.1 ∙ old.0, old.1) ] ])
+  , (λ m from to in-window.
+      let cases : (m < k) ⊎ (m ≡ k) = omega only (to, known.k-2.is) in
+      let q = get_or parents m 0 in
+      elim (step.1 q in-window) [
+        inl same ↦ same.1 ∙ ap suc same.0
+      | inr other ↦ elim cases [
+          inl lt ↦ other.1 ∙ inv.3 m from lt in-window
+        | inr eq ↦ absurd (other.0 (sym (ap (λ i. get_or parents i 0) eq ∙ v))) ] ]) )
+
+pub mark_parents-returns-clause-marked {𝓁} : mark_parents-returns-clause-marked-goal {𝓁}
+mark_parents-returns-clause-marked known p in-window (k, from, to, is) =
+  let e : known.args.r + 1 ≡ suc known.args.r = omega in
+  let s = read known.args.starts.now (suc known.args.r) (ap (get_elem? known.args.starts.now) (sym e) ∙ known.element-starts.is) in
+  let lt : k < known.loop-k.k = grind only (to, s, known.end.is, known.loop-k-test.is) in
+  let lo = known.args.lo in
+  let m = known.loop-k.invariant.3 k from lt (subst (λ q. lo ≤ q) (sym is) in-window) in
+  ap (λ t. get_or t (p - lo) 0) known.end-table ∙ ap (λ i. get_or known.loop-k.table (i - lo) 0) (sym is) ∙ m ∙ ap suc is
+
+-- ---- ancestors
+
+-- x is below the window, and so are its ancestors
+pub ancestors-returns-then-x-lo-clause-marks {𝓁} : ancestors-returns-then-x-lo-clause-marks-goal {𝓁}
+ancestors-returns-then-x-lo-clause-marks known r from =
+  let Z = known.zeroed-table.result in
+  let zeros : Z ≡ replicate known.args.size 0 = grind (known.zeroed-table.ensures.elements) in
+  let z : get_or Z (r - known.args.lo) 0 ≡ 0 =
+    ap (λ t. get_or t (r - known.args.lo) 0) zeros ∙ zeros-at known.args.size (r - known.args.lo) in
+  ( (λ c e. absurd (omega only (z, e)))
+  , (λ anc. absurd (omega only (ancestor-le known.requires.topological anc, from, known.if-x-lo.is))) )
+
+pub ancestors-loop-i-init {𝓁} : ancestors-loop-i-init-goal {𝓁}
+ancestors-loop-i-init known =
+  let x = known.args.x in
+  let lo = known.args.lo in
+  let Z = known.zeroed-table.result in
+  let N = known.borrow-deref_mut.new in
+  let zeros : Z ≡ replicate known.args.size 0 = grind (known.zeroed-table.ensures.elements) in
+  let len : length Z ≡ known.args.size = known.zeroed-table.ensures.len in
+  let new : N ≡ set Z (x - lo) (x + 1) = grind (known.deref_mut.ensures, known.end-value) in
+  let from-x = known.if-x-lo.is in
+  let room : x - lo < length Z = omega only (len, known.requires.room, from-x) in
+  let next : x + 1 ≡ suc x = omega in
+  let at-is : (j : ℕ) → get_or N j 0 ≡ get_or (set Z (x - lo) (x + 1)) j 0 = λ j. ap (λ t. get_or t j 0) new in
+  let zero-at : (j : ℕ) → get_or Z j 0 ≡ 0 = λ j. ap (λ t. get_or t j 0) zeros ∙ zeros-at known.args.size j in
+  ( ap length new ∙ length-set Z (x - lo) (x + 1) ∙ len
+  , grind only (known.i.is)
+  , omega only (known.i.is, from-x)
+  , (λ j from. elim (set-entry Z lo x (x + 1) from-x room j from) [
+        inl same ↦ inr (at-is (j - lo) ∙ same.1 ∙ next ∙ ap suc same.0, subst (λ d. Ancestor _ _ d x) same.0 here)
+      | inr other ↦ inl (at-is (j - lo) ∙ other.1 ∙ zero-at (j - lo)) ])
+  , at-is (x - lo) ∙ get_or-set_same Z (x - lo) (x + 1) 0 room ∙ next
+  , (λ r p from _ marked _.
+      let from-r : lo ≤ r = omega only (from, known.i.is, from-x) in
+      elim (set-entry Z lo x (x + 1) from-x room r from-r) [
+        inl same ↦ absurd (omega only (same.0, from, known.i.is))
+      | inr other ↦
+          let z : get_or N (r - lo) 0 ≡ 0 = at-is (r - lo) ∙ other.1 ∙ zero-at (r - lo) in
+          absurd (omega only (marked, z)) ]) )
+
+pub ancestors-loop-i-preserved {𝓁} : ancestors-loop-i-preserved-goal {𝓁}
+ancestors-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let starts = known.args.starts.now in
+  let parents = known.args.parents.now in
+  let lo = known.args.lo in
+  let x = known.args.x in
+  let T = known.loop-i.table in
+  let F = known.if-deref-ne0.table in
+  let i = known.i-2.result in
+  let up-i : suc i ≡ known.loop-i.i = omega only (known.i-2.is, known.loop-i-test.is) in
+  let v : get_or T (i - lo) 0 ≡ known.element-value-2.value =
+    read T (i - lo) (grind (known.deref.ensures.value, known.element-value-2.is)) in
+  let below : i ≤ suc x = omega only (up-i, inv.1) in
+  let from-i : lo ≤ i = omega only (up-i, known.loop-i-test.is) in
+  elim known.if-deref-ne0.branch [
+    inl way ↦
+      let N = way.borrow-mark_parents.new in
+      let is = way.table-is in
+      let done = way.mark_parents.ensures in
+      let at-is : (j : ℕ) → get_or F j 0 ≡ get_or N j 0 = λ j. ap (λ t. get_or t j 0) is in
+      let ne : get_or T (i - lo) 0 ≢ 0 = λ z. way.if-deref-ne0.is (sym v ∙ z) in
+      let anc-i : Ancestor starts parents i x = elim (inv.3 i from-i) [ inl z ↦ absurd (ne z) | inr m ↦ m.1 ] in
+      let from-x : lo ≤ x = omega only (from-i, ancestor-le known.requires.topological anc-i) in
+      let keeps : (j : ℕ) → lo ≤ j → 0 < get_or T (j - lo) 0 → 0 < get_or F (j - lo) 0 = λ j from h.
+        elim (done.change j from) [
+          inl same ↦ omega only (at-is (j - lo), same, h)
+        | inr put ↦ omega only (at-is (j - lo), put.0) ] in
+      ( ap length is ∙ done.len ∙ inv.0
+      , below
+      , from-i
+      , (λ j from. elim (done.change j from) [
+            inl same ↦ elim (inv.3 j from) [
+                inl z ↦ inl (at-is (j - lo) ∙ same ∙ z)
+              | inr m ↦ inr (at-is (j - lo) ∙ same ∙ m.0, m.1) ]
+          | inr put ↦ inr (at-is (j - lo) ∙ put.0, extend put.1 anc-i) ])
+      , elim (done.change x from-x) [
+            inl same ↦ at-is (x - lo) ∙ same ∙ inv.4
+          | inr put ↦ at-is (x - lo) ∙ put.0 ]
+      , (λ r p from from-p marked par.
+          let cases : (r ≡ i) ⊎ (known.loop-i.i ≤ r) = omega only (from, up-i) in
+          elim cases [
+            inl eq ↦ omega only (at-is (p - lo), done.marked p from-p (subst (λ s. Parent starts parents s p) eq par))
+          | inr ge ↦ keeps p from-p (inv.5 r p ge from-p (elim (done.change r (omega only (from, from-i))) [
+                inl same ↦ omega only (at-is (r - lo), same, marked)
+              | inr put ↦ absurd (omega only (parent-below known.requires.topological put.1, ge, up-i)) ]) par) ]) )
+  | inr way ↦
+      let is = way.table-is in
+      let at-is : (j : ℕ) → get_or F j 0 ≡ get_or T j 0 = λ j. ap (λ t. get_or t j 0) is in
+      ( ap length is ∙ inv.0
+      , below
+      , from-i
+      , (λ j from. elim (inv.3 j from) [ inl z ↦ inl (at-is (j - lo) ∙ z) | inr m ↦ inr (at-is (j - lo) ∙ m.0, m.1) ])
+      , at-is (x - lo) ∙ inv.4
+      , (λ r p from from-p marked par.
+          let cases : (r ≡ i) ⊎ (known.loop-i.i ≤ r) = omega only (from, up-i) in
+          elim cases [
+            inl eq ↦
+              let z : get_or F (r - lo) 0 ≡ 0 =
+                at-is (r - lo) ∙ ap (λ s. get_or T (s - lo) 0) eq ∙ v ∙ way.if-deref-ne0.is in
+              absurd (omega only (marked, z))
+          | inr ge ↦ omega only (at-is (p - lo), inv.5 r p ge from-p (omega only (at-is (r - lo), marked)) par) ]) ) ]
+
+pub ancestors-returns-clause-marks {𝓁} : ancestors-returns-clause-marks-goal {𝓁}
+ancestors-returns-clause-marks known =
+  let inv = known.loop-i.invariant in
+  let topo = known.requires.topological in
+  -- a parent in the window means that its child is in it too
+  marks-of known.loop-i.table known.args.lo topo inv.3 inv.4
+    (λ r p from marked par.
+      inv.5 r p (omega only (known.loop-i-test.is, from, parent-below topo par)) from marked par)
+
+-- ---- best_parent
+
+pub best_parent-loop-k-init {𝓁} : best_parent-loop-k-init-goal {𝓁}
+best_parent-loop-k-init known =
+  let s = read known.args.starts.now known.args.r known.element-starts-2.is in
+  (grind only (s, known.k.is), (λ m a b _. absurd (grind only (s, known.k.is, a, b))), inl refl)
+
+pub best_parent-in_bounds-parents {𝓁} : best_parent-in_bounds-parents-goal {𝓁}
+best_parent-in_bounds-parents known =
+  (at-k known.requires.topological known.element-starts.is known.loop-k.invariant.0
+    (grind only (known.loop-k-test.is, known.end.is))).1
+
+pub best_parent-entry-b-requires {𝓁} : best_parent-entry-b-requires-goal {𝓁}
+best_parent-entry-b-requires known =
+  let a = at-k known.requires.topological known.element-starts.is known.loop-k.invariant.0
+    (grind only (known.loop-k-test.is, known.end.is)) in
+  let v = read known.args.parents.now known.loop-k.k known.element-parents.is in
+  omega only (a.2, v, known.requires.room)
+
+pub best_parent-loop-k-preserved {𝓁} : best_parent-loop-k-preserved-goal {𝓁}
+best_parent-loop-k-preserved known =
+  let inv = known.loop-k.invariant in
+  let parents = known.args.parents.now in
+  let lo = known.args.lo in
+  let T = known.args.table.now in
+  let k = known.loop-k.k in
+  let p = known.element-parents.value in
+  let b = known.entry-b.result in
+  let a = at-k known.requires.topological known.element-starts.is inv.0
+    (grind only (known.loop-k-test.is, known.end.is)) in
+  let v : get_or parents k 0 ≡ p = read parents k known.element-parents.is in
+  let more : (known.loop-k.best ≤ known.if-b-best.best) × (b ≤ known.if-b-best.best) =
+    elim known.if-b-best.branch [
+      inl way ↦ (omega only (way.if-b-best.is, way.best-is), omega only (way.best-is))
+    | inr way ↦ (omega only (way.best-is), omega only (way.if-b-best.is, way.best-is)) ] in
+  ( grind only (inv.0, known.k-2.is)
+  , (λ m from to in-window.
+      let cases : (m < k) ⊎ (m ≡ k) = omega only (to, known.k-2.is) in
+      elim cases [
+        inl lt ↦ omega only (inv.1 m from lt in-window, more.0)
+      | inr eq ↦
+          let q : get_or parents m 0 ≡ p = ap (λ i. get_or parents i 0) eq ∙ v in
+          let e : get_or T (get_or parents m 0 - lo) 0 ≡ b =
+            ap (λ i. get_or T (i - lo) 0) q ∙ sym (known.entry-b.ensures.inside (subst (λ i. lo ≤ i) q in-window)) in
+          omega only (e, more.1) ])
+  , elim known.if-b-best.branch [
+      inl way ↦
+        let cases : (lo ≤ p) ⊎ (p < lo) = omega in
+        elim cases [
+          inl from ↦ inr (p, from, (k, inv.0, a.0, v), sym (known.entry-b.ensures.inside from) ∙ sym way.best-is)
+        | inr under ↦ absurd (omega only (known.entry-b.ensures.outside under, way.if-b-best.is)) ]
+    | inr way ↦ elim inv.2 [
+        inl z ↦ inl (way.best-is ∙ z)
+      | inr (q, from, par, is) ↦ inr (q, from, par, is ∙ sym way.best-is) ] ] )
+
+pub best_parent-returns-clause-most {𝓁} : best_parent-returns-clause-most-goal {𝓁}
+best_parent-returns-clause-most known p in-window (k, from, to, is) =
+  let e : known.args.r + 1 ≡ suc known.args.r = omega in
+  let lo = known.args.lo in
+  let s = read known.args.starts.now (suc known.args.r) (ap (get_elem? known.args.starts.now) (sym e) ∙ known.element-starts.is) in
+  let lt : k < known.loop-k.k = grind only (to, s, known.end.is, known.loop-k-test.is) in
+  subst (λ q. get_or known.args.table.now (q - lo) 0 ≤ known.loop-k.best) is
+    (known.loop-k.invariant.1 k from lt (subst (λ q. lo ≤ q) (sym is) in-window))
+
+-- ---- propagate
+
+pub propagate-loop-i-preserved {𝓁} : propagate-loop-i-preserved-goal {𝓁}
+propagate-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let starts = known.args.starts.now in
+  let parents = known.args.parents.now in
+  let x = known.args.x in
+  let lo = known.args.lo in
+  let topo = known.requires.topological in
+  let T = known.loop-i.table in
+  let F = known.if-deref-eq0.table in
+  let i = known.loop-i.i in
+  let from-i : lo ≤ i = inv.1 in
+  let to-i : i < known.end.result = known.loop-i-test.is in
+  let room : i - lo < length T =
+    omega only (to-i, from-i, known.end.is, known.len.ensures.value, inv.0) in
+  let v : get_or T (i - lo) 0 ≡ known.element-value.value =
+    read T (i - lo) (grind (known.deref.ensures.value, known.element-value.is)) in
+  let mark = inv.3 i omega in
+  -- the entry of i is right, and the others are as before
+  let step : (length F ≡ length T) × BestFrom lo starts parents x i (get_or F (i - lo) 0)
+      × ((j : ℕ) → lo ≤ j → i ≢ j → get_or F (j - lo) 0 ≡ get_or T (j - lo) 0) =
+    elim known.if-deref-eq0.branch [
+      inl way ↦
+        let b = way.best_parent-b.result in
+        let D : way.deref-then-deref-eq0.result.now ≡ T = grind (way.deref-then-deref-eq0.ensures.value) in
+        let new : F ≡ set T (i - lo) b = grind (way.table-is, way.deref_mut.ensures, way.end-value) in
+        let at-i : get_or F (i - lo) 0 ≡ b =
+          ap (λ t. get_or t (i - lo) 0) new ∙ get_or-set_same T (i - lo) b 0 room in
+        let most : (p : ℕ) → lo ≤ p → Parent starts parents i p → get_or T (p - lo) 0 ≤ b =
+          λ p from par. subst (λ t. get_or t (p - lo) 0 ≤ b) D (way.best_parent-b.ensures.most p from par) in
+        let attained : (b ≡ 0) ⊎ ((p : ℕ) × (lo ≤ p) × Parent starts parents i p × (get_or T (p - lo) 0 ≡ b)) =
+          subst (λ t. (b ≡ 0) ⊎ ((p : ℕ) × (lo ≤ p) × Parent starts parents i p × (get_or t (p - lo) 0 ≡ b))) D
+            way.best_parent-b.ensures.attained in
+        let earlier : (p : ℕ) → lo ≤ p → Parent starts parents i p → BestFrom lo starts parents x p (get_or T (p - lo) 0) =
+          λ p from par. let lt = parent-below topo par in inv.2 p from lt (omega only (lt, to-i)) in
+        let z : get_or T (i - lo) 0 ≡ 0 = v ∙ way.if-deref-eq0.is in
+        ( ap length new ∙ length-set T (i - lo) b
+        , best-keep (sym at-i) (best-step T topo mark z earlier most attained)
+        , (λ j from ne. ap (λ t. get_or t (j - lo) 0) new
+            ∙ get_or-set-ne T (i - lo) (j - lo) b 0 (λ e. ne (omega only (e, from, from-i)))) )
+    | inr way ↦
+        let nz : 0 < get_or T (i - lo) 0 = grind only (v, way.if-deref-eq0.is) in
+        ( ap length way.table-is
+        , best-keep (ap (λ t. get_or t (i - lo) 0) (sym way.table-is)) (best-marked topo from-i mark nz)
+        , (λ j _ _. ap (λ t. get_or t (j - lo) 0) way.table-is) ) ] in
+  ( step.0 ∙ inv.0
+  , omega only (from-i, known.i.is)
+  , (λ r from lt to.
+      let cases : (r < i) ⊎ (i ≡ r) = omega only (lt, known.i.is) in
+      elim cases [
+        inl before ↦ best-keep (sym (step.2 r from (λ e. omega only (e, before)))) (inv.2 r from before to)
+      | inr eq ↦ subst (λ s. BestFrom lo starts parents x s (get_or F (s - lo) 0)) eq step.1 ])
+  , (λ r ge.
+      let after : i < r = omega only (ge, known.i.is) in
+      subst (λ w. Mark starts parents x r w)
+        (sym (step.2 r (omega only (after, from-i)) (λ e. omega only (e, after))))
+        (inv.3 r (omega only after))) )
+
+-- ---- search
+
+-- the window ends after the highest revision asked for
+pub end-inside : {n x h end : ℕ} {ys : List ℕ} → suc x < n →
+    ((i y : ℕ) → get_elem? ys i ≡ Some y → suc y < n) →
+    ((m : ℕ) → x < m → ((i y : ℕ) → get_elem? ys i ≡ Some y → y < m) → h < m) →
+    end ≡ h + 1 → end < n
+end-inside {n} {x} {h} {end} {ys} x_known ys_known below is =
+  let top = below (n - 1) (omega only x_known) (λ i y e. omega only (ys_known i y e)) in
+  omega only (is, top, x_known)
+
+pub search-window-table-requires-clause-inside {𝓁} : search-window-table-requires-clause-inside-goal {𝓁}
+search-window-table-requires-clause-inside known =
+  end-inside known.requires.x_known known.requires.ys_known known.highest.ensures.below known.end.is
+
+pub search-window-table-requires-clause-small {𝓁} : search-window-table-requires-clause-small-goal {𝓁}
+search-window-table-requires-clause-small known =
+  let lt = end-inside known.requires.x_known known.requires.ys_known known.highest.ensures.below known.end.is in
+  grind only (lt, known.requires.small)
+
+pub search-window-table-2-requires-clause-inside {𝓁} : search-window-table-2-requires-clause-inside-goal {𝓁}
+search-window-table-2-requires-clause-inside known =
+  end-inside known.requires.x_known known.requires.ys_known known.highest.ensures.below known.end.is
+
+pub search-window-table-2-requires-clause-small {𝓁} : search-window-table-2-requires-clause-small-goal {𝓁}
+search-window-table-2-requires-clause-small known =
+  let lt = end-inside known.requires.x_known known.requires.ys_known known.highest.ensures.below known.end.is in
+  grind only (lt, known.requires.small)
+
+pub search-returns {𝓁} : search-returns-goal {𝓁}
+search-returns known i y at-y =
+  let inv = known.grow.invariant in
+  let lo = known.grow.lo in
+  let T = known.grow.table in
+  let to : y < known.end.result = omega only (known.highest.ensures.others i y at-y, known.end.is) in
+  let enough : (lo ≤ y) × ((0 < get_or T (y - lo) 0) ⊎ (lo ≡ 0)) = elim known.after-grow.branch [
+      inl way ↦
+        let D : way.deref.result.now ≡ T = grind (way.deref.ensures.value) in
+        let found = way.all_found.ensures.value way.if-all_found.is i y at-y in
+        (found.0, inl (subst (λ t. 0 < get_or t (y - lo) 0) D found.1))
+    | inr way ↦ (omega only (way.grow-test.is), inr (omega only (way.grow-test.is))) ] in
+  ( enough.0
+  , omega only (to, inv.2)
+  , best-whole enough.1 (inv.3 y enough.0 to) )
+
+-- ---- gcas
+
+pub gcas-loop-i-preserved {𝓁} : gcas-loop-i-preserved-goal {𝓁}
+gcas-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let starts = known.args.starts.now in
+  let parents = known.args.parents.now in
+  let ys = known.args.ys.now in
+  let x = known.args.x in
+  let i = known.loop-i.i in
+  let old = known.loop-i.out in
+  let out = known.if-b-eq0.out in
+  let y0 = known.element-ys.value in
+  let lo = known.search-lo.result.0 in
+  let b = known.entry-b.result in
+  let T = known.search-lo.result.1 in
+  let topo = known.requires.topological in
+  let D : known.deref.result.now ≡ T = grind (known.deref.ensures.value) in
+  let found = known.search-lo.ensures.value i y0 known.element-ys.is in
+  let v : get_or T (y0 - lo) 0 ≡ b =
+    ap (λ t. get_or t (y0 - lo) 0) (sym D) ∙ sym (known.entry-b.ensures.inside found.0) in
+  let best : Best starts parents x y0 b = subst (λ w. Best starts parents x y0 w) v found.2 in
+  -- one answer goes on the end, and it is right
+  let step : (last : Option ℕ) × (out ≡ old ++ [ last ]) × Answer starts parents x y0 last =
+    elim known.if-b-eq0.branch [
+      inl way ↦ (None, way.out-is ∙ way.push.ensures.value, answer-none best way.if-b-eq0.is)
+    | inr way ↦ (Some (b - 1), way.out-is ∙ way.push-else-b-eq0.ensures.value, answer-some topo best way.if-b-eq0.is) ] in
+  ( grind only (ap length step.1, length-append old [ step.0 ], inv.0, known.i.is, lengths)
+  , grind only (known.i.is, known.loop-i-test.is, known.len.ensures.value)
+  , (λ j y answer at-y at-out.
+      elim (pushed old step.0 j (ap (λ l. get_elem? l j) (sym step.1) ∙ at-out)) [
+        inl before ↦ inv.2 j y answer at-y before
+      | inr (eq, is) ↦
+          let same : Some y0 ≡ Some y =
+            sym known.element-ys.is ∙ ap (get_elem? ys) (sym (eq ∙ inv.0)) ∙ at-y in
+          let ey : y0 ≡ y = cc only same in
+          let ea : step.0 ≡ answer = cc only is in
+          subst (λ z. Answer starts parents x z answer) ey (subst (λ a. Answer starts parents x y0 a) ea step.2) ]) )

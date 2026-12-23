@@ -1,0 +1,157 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Graph ⦃this_target : ThisTarget⦄ where
+
+from Rattle.gca.specs use Parent, Topological, Ancestor, here, up, Common, IsGca, Answer, Mark, Best, BestFrom
+from native.Decide use ℕ_discrete
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse, reverse-cons, reverse-append
+use std.List.Perm
+from native.List use length-append, length-replicate, get_or-replicate, get_or-eq_default, get_or-set_same, get_or-set-ne
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Lists
+
+pub read : (xs : List ℕ) (i : ℕ) {v : ℕ} → get_elem? xs i ≡ Some v → get_or xs i 0 ≡ v
+read xs i e = grind (e, at_bound xs i e, get_elem?-eq-get_or xs 0 (at_bound xs i e))
+
+pub set-at : (T : List ℕ) (p v : ℕ) → p < length T → (j : ℕ) →
+    ((p ≡ j) × (get_or (set T p v) j 0 ≡ v)) ⊎ ((p ≢ j) × (get_or (set T p v) j 0 ≡ get_or T j 0))
+set-at T p v room j = elim (ℕ_discrete p j) [
+    yes e ↦ inl (e, ap (λ i. get_or (set T p v) i 0) (sym e) ∙ get_or-set_same T p v 0 room)
+  | no ne ↦ inr (ne, get_or-set-ne T p j v 0 ne) ]
+
+-- the entry of j, in a table that starts at lo, after a write to that of p
+pub set-entry : (T : List ℕ) (lo p v : ℕ) → lo ≤ p → p - lo < length T → (j : ℕ) → lo ≤ j →
+    ((p ≡ j) × (get_or (set T (p - lo) v) (j - lo) 0 ≡ v))
+      ⊎ ((p ≢ j) × (get_or (set T (p - lo) v) (j - lo) 0 ≡ get_or T (j - lo) 0))
+set-entry T lo p v from room j from-j = elim (set-at T (p - lo) v room (j - lo)) [
+    inl same ↦ inl (omega only (same.0, from, from-j), same.1)
+  | inr other ↦ inr ((λ e. other.0 (ap (λ z. z - lo) e)), other.1) ]
+
+pub zeros-at : (n j : ℕ) → get_or {A = ℕ} (replicate n 0) j 0 ≡ 0
+zeros-at n j =
+  let cases : (j < n) ⊎ (n ≤ j) = omega in
+  elim cases [
+    inl lt ↦ get_or-replicate 0 0 n lt
+  | inr ge ↦ get_or-eq_default (replicate n 0) 0 (grind (ge, length-replicate)) ]
+
+-- the item at j, after a push
+pub pushed : {A : Type 0} (front : List A) (last : A) (j : ℕ) {a : A} → get_elem? (front ++ [ last ]) j ≡ Some a →
+    (get_elem? front j ≡ Some a) ⊎ ((j ≡ length front) × (Some last ≡ Some a))
+pushed front last j e =
+  let len : length (front ++ [ last ]) ≡ length front + 1 = grind (length-append) in
+  let lt : j < length front + 1 = grind only (at_bound (front ++ [ last ]) j e, len) in
+  let cases : (j < length front) ⊎ (j ≡ length front) = omega only lt in
+  elim cases [
+    inl before ↦ inl (sym (at_front front [ last ] j before) ∙ e)
+  | inr eq ↦ inr (eq, sym (at_back front [ last ] j 0 (omega only eq)) ∙ e) ]
+
+-- ---- Ancestors
+
+mod _ {S P : List ℕ} where
+
+  pub parent-below : {r p : ℕ} → Topological S P → Parent S P r p → p < r
+  parent-below {r} topo (k, from, to, is) = subst (λ q. q < r) is ((topo r k from to).1)
+
+  pub ancestor-le : {a r : ℕ} → Topological S P → Ancestor S P a r → a ≤ r
+  ancestor-le topo here = omega
+  ancestor-le topo (up par rest) = omega only (parent-below topo par, ancestor-le topo rest)
+
+  -- a parent of an ancestor is an ancestor
+  pub extend : {r p x : ℕ} → Parent S P r p → Ancestor S P r x → Ancestor S P p x
+  extend par here = up par here
+  extend par (up q rest) = up q (extend par rest)
+
+  -- marks closed under parents reach every ancestor from lo up
+  pub closed : (T : List ℕ) (lo : ℕ) → Topological S P →
+      ((r p : ℕ) → lo ≤ p → 0 < get_or T (r - lo) 0 → Parent S P r p → 0 < get_or T (p - lo) 0) →
+      {a r : ℕ} → lo ≤ a → Ancestor S P a r → 0 < get_or T (r - lo) 0 → 0 < get_or T (a - lo) 0
+  closed T lo topo step from here h = h
+  closed T lo topo step from (up {r} {p} par rest) h =
+    closed T lo topo step from rest (step r p (omega only (from, ancestor-le topo rest)) h par)
+
+  pub marks-of : {x : ℕ} (T : List ℕ) (lo : ℕ) → Topological S P →
+      ((j : ℕ) → lo ≤ j →
+        (get_or T (j - lo) 0 ≡ 0) ⊎ ((get_or T (j - lo) 0 ≡ suc j) × Ancestor S P j x)) →
+      get_or T (x - lo) 0 ≡ suc x →
+      ((r p : ℕ) → lo ≤ p → 0 < get_or T (r - lo) 0 → Parent S P r p → 0 < get_or T (p - lo) 0) →
+      (r : ℕ) → lo ≤ r → Mark S P x r (get_or T (r - lo) 0)
+  marks-of {x} T lo topo sound start step r from = elim (sound r from) [
+      inl z ↦
+        ( (λ c e. absurd (omega only (z, e)))
+        , (λ anc. absurd (omega only (z, closed T lo topo step from anc (omega only start)))) )
+    | inr m ↦ ((λ c e. (omega only (m.0, e), m.1)), (λ _. m.0)) ]
+
+  -- ---- The second pass
+
+  pub best-keep : {lo x r v w : ℕ} → v ≡ w → BestFrom lo S P x r v → BestFrom lo S P x r w
+  best-keep {lo} {x} {r} e = subst (λ u. BestFrom lo S P x r u) e
+
+  -- an ancestor of x is its own answer
+  pub best-marked : {lo x r v : ℕ} → Topological S P → lo ≤ r → Mark S P x r v → 0 < v → BestFrom lo S P x r v
+  best-marked {lo} {x} {r} {v} topo from mark nz =
+    let own = mark.0 (v - 1) (omega only nz) in
+    let is : v ≡ suc r = omega only (own.0, nz) in
+    ( (λ c e.
+        let cr : r ≡ c = omega only (is, e) in
+        (omega only (from, cr), subst (λ d. Common S P x r d) cr (own.1, here)))
+    , (λ d _ common. omega only (ancestor-le topo common.1, is)) )
+
+  -- an ancestor of r, which isn't r, is one of a parent
+  via-parent : {d r : ℕ} → Ancestor S P d r → (d ≡ r) ⊎ ((p : ℕ) × Parent S P r p × Ancestor S P d p)
+  via-parent here = inl refl
+  via-parent (up {p} par rest) = inr (p, par, rest)
+
+  -- any other revision has its best among its parents'
+  pub best-step : {lo x r b : ℕ} (T : List ℕ) → Topological S P →
+      Mark S P x r (get_or T (r - lo) 0) → get_or T (r - lo) 0 ≡ 0 →
+      ((p : ℕ) → lo ≤ p → Parent S P r p → BestFrom lo S P x p (get_or T (p - lo) 0)) →
+      ((p : ℕ) → lo ≤ p → Parent S P r p → get_or T (p - lo) 0 ≤ b) →
+      (b ≡ 0) ⊎ ((p : ℕ) × (lo ≤ p) × Parent S P r p × (get_or T (p - lo) 0 ≡ b)) →
+      BestFrom lo S P x r b
+  best-step {lo} {x} {r} {b} T topo mark z earlier most attained =
+    ( (λ c e. elim attained [
+          inl none ↦ absurd (omega only (none, e))
+        | inr (p, from, par, is) ↦
+            let common = (earlier p from par).0 c (is ∙ e) in
+            (common.0, (common.1.0, up par common.1.1)) ])
+    , (λ d from common. elim (via-parent common.1) [
+          inl same ↦
+            absurd (omega only (z, mark.1 (subst (λ a. Ancestor S P a x) same common.0)))
+        | inr (p, par, rest) ↦
+            let from-p : lo ≤ p = omega only (from, ancestor-le topo rest) in
+            omega only ((earlier p from-p par).1 d from (common.0, rest), most p from-p par) ]) )
+
+  -- a window that has an answer, or that holds every revision, has the best answer
+  pub best-whole : {lo x r v : ℕ} → (0 < v) ⊎ (lo ≡ 0) → BestFrom lo S P x r v → Best S P x r v
+  best-whole {lo} {x} {r} {v} enough best =
+    ( (λ c e. (best.0 c e).1)
+    , (λ d common.
+        let cases : (lo ≤ d) ⊎ (d < lo) = omega in
+        elim cases [
+          inl from ↦ best.1 d from common
+        | inr below ↦ elim enough [
+            inl some ↦ omega only (below, some, (best.0 (v - 1) (omega only some)).0)
+          | inr whole ↦ absurd (omega only (below, whole)) ] ]) )
+
+  -- ---- What the entries say
+
+  pub answer-none : {x y v : ℕ} → Best S P x y v → v ≡ 0 → Answer S P x y None
+  answer-none best z d common = absurd (omega only (best.1 d common, z))
+
+  pub answer-some : {x y v : ℕ} → Topological S P → Best S P x y v → v ≢ 0 → Answer S P x y (Some (v - 1))
+  answer-some {x} {y} {v} topo best nz =
+    let is : v ≡ suc (v - 1) = grind only nz in
+    let top : (d : ℕ) → Common S P x y d → d ≤ v - 1 = λ d common. omega only (best.1 d common) in
+    ( best.0 (v - 1) is
+    , (λ d common over. omega only (top d common, ancestor-le topo over))
+    , top )

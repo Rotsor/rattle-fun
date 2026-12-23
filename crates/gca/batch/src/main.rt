@@ -1,0 +1,49 @@
+//! Input, in little-endian `u32`s: any number of cases, each the lengths of `starts`, `parents`
+//! and `ys`, then `x`, how many times to run it (for timing), then the three lists. Output: for each of `ys`, its GCA, or 0xFFFFFFFF.
+
+#![dialect(Rust)]
+
+fn word(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([bytes[4 * at], bytes[4 * at + 1], bytes[4 * at + 2], bytes[4 * at + 3]])
+}
+
+fn words(bytes: &[u8], at: usize, count: usize) -> Vec<u32> {
+    let mut out = Vec::new();
+    for i in 0..count {
+        out.push(word(bytes, at + i));
+    }
+    out
+}
+
+fn main() -> u8
+    always io { ⊤ }
+{
+    let Some(input) = cli::read_input() else {
+        return cli::CALL_FAILED
+    };
+    let mut out: Vec<u8> = Vec::new();
+    let mut at = 0;
+    while 4 * at < input.len() {
+        let s = word(&input, at) as usize;
+        let p = word(&input, at + 1) as usize;
+        let q = word(&input, at + 2) as usize;
+        let x = word(&input, at + 3);
+        let rounds = word(&input, at + 4);
+        let starts = words(&input, at + 5, s);
+        let parents = words(&input, at + 5 + s, p);
+        let ys = words(&input, at + 5 + s + p, q);
+        at += 5 + s + p + q;
+        let mut answers = gca::gcas(&starts, &parents, x, &ys);
+        for _ in 1..rounds {
+            answers = gca::gcas(&starts, &parents, x, &ys);
+        }
+        for answer in answers {
+            let code = match answer {
+                Some(c) => c,
+                None => 0xFFFF_FFFF,
+            };
+            out.extend_from_slice(&code.to_le_bytes());
+        }
+    }
+    cli::write_output(&out)
+}

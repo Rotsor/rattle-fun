@@ -1,0 +1,260 @@
+#![targets("x86_64-linux")]
+
+ghost { from native.List use get_elem?, get_or };
+ghost { from Prim.Native.Nat use suc };
+
+//! Greatest common ancestors of one revision with many others, in a version-control DAG.
+//!
+//! Revisions are numbered in topological order, parents before children. The parents of `r` are
+//! `parents[starts[r]..starts[r + 1]]`. `gcas(starts, parents, x, ys)` finds the GCA of `x` with
+//! each of `ys` in two passes over a window of the latest revisions, `lo` and up:
+//! 1. Downwards from `x`, mark the ancestors of `x`, each with itself.
+//! 2. Upwards, give each revision with no mark the largest entry among its parents'.
+//!
+//! A path down to a revision in the window never leaves it, so an answer found is the right one.
+//! If one of `ys` has none, the window doubles, at most until it holds every revision. So this
+//! takes time and memory in proportion to the revisions from the lowest GCA up to the highest of
+//! `x` and `ys`, their parent links, and the number of queries, whatever the size of the history.
+//!
+//! The table has one number for each revision of the window, `r` at `r - lo`: 0 for nothing,
+//! `c + 1` for revision `c`.
+
+/// The first window's size.
+const FIRST: usize = 1024;
+
+/// The entry of `r`, 0 if it is below the window.
+#[total]
+fn entry(table: &[u32], lo: usize, r: usize) -> u32
+    requires { r < lo + length table.now }
+    ensures inside { lo ≤ r → result ≡ get_or table.now (r - lo) 0 }
+    ensures outside { r < lo → result ≡ 0 }
+{
+    if r < lo { 0 } else { table[r - lo] }
+}
+
+/// Marks each parent of `r` in the window with itself.
+#[total]
+fn mark_parents(starts: &[u32], parents: &[u32], r: usize, lo: usize, table: &mut Vec<u32>)
+    requires topological { specs.Topological starts.now parents.now }
+    requires inside { suc r < length starts.now }
+    requires room { r < lo + length table.old }
+    requires small { lo + length table.old < 2 ^ 32 }
+    ensures len { length table.new ≡ length table.old }
+    ensures change {
+        (j : ℕ) → lo ≤ j → (get_or table.new (j - lo) 0 ≡ get_or table.old (j - lo) 0)
+          ⊎ ((get_or table.new (j - lo) 0 ≡ suc j) × specs.Parent starts.now parents.now r j)
+    }
+    ensures marked {
+        (p : ℕ) → lo ≤ p → specs.Parent starts.now parents.now r p → get_or table.new (p - lo) 0 ≡ suc p
+    }
+{
+    let end = starts[r + 1] as usize;
+    let mut k = starts[r] as usize;
+    while k < end {
+        let p = parents[k];
+        if p as usize >= lo {
+            table[p as usize - lo] = p + 1;
+        }
+        k += 1;
+    }
+}
+
+/// The first pass: the ancestors of `x` among the `size` revisions from `lo` up.
+#[total]
+fn ancestors(starts: &[u32], parents: &[u32], x: usize, lo: usize, size: usize) -> Vec<u32>
+    requires topological { specs.Topological starts.now parents.now }
+    requires inside { lo + size < length starts.now }
+    requires room { x < lo + size }
+    requires small { lo + size < 2 ^ 32 }
+    ensures len { length result ≡ size }
+    ensures marks {
+        (r : ℕ) → lo ≤ r → specs.Mark starts.now parents.now x r (get_or result (r - lo) 0)
+    }
+{
+    let mut table: Vec<u32> = Vec::zeroed(size);
+    if x < lo {
+        return table;
+    }
+    table[x - lo] = x as u32 + 1;
+    let mut i = x + 1;
+    while i > lo {
+        i -= 1;
+        if table[i - lo] != 0 {
+            mark_parents(starts, parents, i, lo, &mut table);
+        }
+    }
+    table
+}
+
+/// The largest entry among those of the parents of `r` in the window, 0 if it has none.
+#[total]
+fn best_parent(starts: &[u32], parents: &[u32], r: usize, lo: usize, table: &[u32]) -> u32
+    requires topological { specs.Topological starts.now parents.now }
+    requires inside { suc r < length starts.now }
+    requires room { r < lo + length table.now }
+    ensures most {
+        (p : ℕ) → lo ≤ p → specs.Parent starts.now parents.now r p → get_or table.now (p - lo) 0 ≤ result
+    }
+    ensures attained {
+        (result ≡ 0) ⊎ ((p : ℕ) × (lo ≤ p) × specs.Parent starts.now parents.now r p
+          × (get_or table.now (p - lo) 0 ≡ result))
+    }
+{
+    let end = starts[r + 1] as usize;
+    let mut k = starts[r] as usize;
+    let mut best: u32 = 0;
+    while k < end {
+        let b = entry(table, lo, parents[k] as usize);
+        if b > best {
+            best = b;
+        }
+        k += 1;
+    }
+    best
+}
+
+/// The second pass: from the marks to the best common ancestors with `x` in the window.
+#[total]
+fn propagate(starts: &[u32], parents: &[u32], x: usize, lo: usize, table: &mut Vec<u32>)
+    requires topological { specs.Topological starts.now parents.now }
+    requires inside { lo + length table.old < length starts.now }
+    requires marks {
+        (r : ℕ) → lo ≤ r → specs.Mark starts.now parents.now x r (get_or table.old (r - lo) 0)
+    }
+    ensures len { length table.new ≡ length table.old }
+    ensures best {
+        (r : ℕ) → lo ≤ r → r < lo + length table.old →
+          specs.BestFrom lo starts.now parents.now x r (get_or table.new (r - lo) 0)
+    }
+{
+    let end = lo + table.len();
+    let mut i = lo;
+    while i < end {
+        if table[i - lo] == 0 {
+            let b = best_parent(starts, parents, i, lo, table);
+            table[i - lo] = b;
+        }
+        i += 1;
+    }
+}
+
+/// The highest of `x` and `ys`.
+#[total]
+fn highest(x: u32, ys: &[u32]) -> u32
+    ensures first { x ≤ result }
+    ensures others { (i y : ℕ) → get_elem? ys.now i ≡ Some y → y ≤ result }
+    ensures below { (n : ℕ) → x < n → ((i y : ℕ) → get_elem? ys.now i ≡ Some y → y < n) → result < n }
+{
+    let mut top = x;
+    let mut i = 0;
+    while i < ys.len() {
+        if ys[i] > top {
+            top = ys[i];
+        }
+        i += 1;
+    }
+    top
+}
+
+/// `a - b`, or 0 if `b` is larger.
+#[total]
+fn minus(a: usize, b: usize) -> usize
+    ensures { result ≡ a - b }
+{
+    if a > b { a - b } else { 0 }
+}
+
+/// Both passes, over the revisions from `lo` up to `end`, without `end`.
+#[total]
+fn window(starts: &[u32], parents: &[u32], x: usize, lo: usize, end: usize) -> Vec<u32>
+    requires topological { specs.Topological starts.now parents.now }
+    requires inside { end < length starts.now }
+    requires order { lo ≤ end }
+    requires room { x < end }
+    requires small { end < 2 ^ 32 }
+    ensures len { lo + length result ≡ end }
+    ensures best {
+        (r : ℕ) → lo ≤ r → r < end →
+          specs.BestFrom lo starts.now parents.now x r (get_or result (r - lo) 0)
+    }
+{
+    let mut table = ancestors(starts, parents, x, lo, end - lo);
+    propagate(starts, parents, x, lo, &mut table);
+    table
+}
+
+/// Whether each of `ys` is in the window and has an answer there.
+#[total]
+fn all_found(table: &[u32], lo: usize, ys: &[u32]) -> bool
+    requires { (i y : ℕ) → get_elem? ys.now i ≡ Some y → y < lo + length table.now }
+    ensures {
+        result ≡ true → (i y : ℕ) → get_elem? ys.now i ≡ Some y →
+          (lo ≤ y) × (0 < get_or table.now (y - lo) 0)
+    }
+{
+    let mut i = 0;
+    while i < ys.len() {
+        if entry(table, lo, ys[i] as usize) == 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The greatest common ancestor of `x` with each of `ys`, in their order; `None` where there is
+/// no common ancestor. If a pair has several, the one with the highest number.
+#[total]
+pub fn gcas(starts: &[u32], parents: &[u32], x: u32, ys: &[u32]) -> Vec<Option<u32>>
+    requires topological { specs.Topological starts.now parents.now }
+    requires small { length starts.now ≤ 2 ^ 32 }
+    requires x_known { suc x < length starts.now }
+    requires ys_known { (i y : ℕ) → get_elem? ys.now i ≡ Some y → suc y < length starts.now }
+    ensures len { length result ≡ length ys.now }
+    ensures answers {
+        (i y : ℕ) (answer : Option ℕ) → get_elem? ys.now i ≡ Some y →
+          get_elem? result i ≡ Some answer → specs.Answer starts.now parents.now x y answer
+    }
+{
+    let (lo, table) = search(starts, parents, x, ys);
+    let mut out: Vec<Option<u32>> = Vec::new();
+    let mut i = 0;
+    while i < ys.len() {
+        let b = entry(&table, lo, ys[i] as usize);
+        if b == 0 {
+            out.push(None);
+        } else {
+            out.push(Some(b - 1));
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Doubles the window until it answers for all of `ys`: where it starts, and its table.
+#[total]
+fn search(starts: &[u32], parents: &[u32], x: u32, ys: &[u32]) -> (usize, Vec<u32>)
+    requires topological { specs.Topological starts.now parents.now }
+    requires small { length starts.now ≤ 2 ^ 32 }
+    requires x_known { suc x < length starts.now }
+    requires ys_known { (i y : ℕ) → get_elem? ys.now i ≡ Some y → suc y < length starts.now }
+    ensures {
+        (i y : ℕ) → get_elem? ys.now i ≡ Some y →
+          (result.0 ≤ y) × (y < result.0 + length result.1)
+          × specs.Best starts.now parents.now x y (get_or result.1 (y - result.0) 0)
+    }
+{
+    let end = highest(x, ys) as usize + 1;
+    let mut size = FIRST;
+    let mut lo = minus(end, size);
+    let mut table = window(starts, parents, x as usize, lo, end);
+    'grow: while lo > 0 {
+        if all_found(&table, lo, ys) {
+            break;
+        }
+        size *= 2;
+        lo = minus(end, size);
+        table = window(starts, parents, x as usize, lo, end);
+    }
+    (lo, table)
+}
