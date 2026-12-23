@@ -1,0 +1,7 @@
+"""Our Rattle crates. Build from this folder: `../bin/bazel build //reverse`."""
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = "../rattle/rattle",
+)
