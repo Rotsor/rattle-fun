@@ -2,30 +2,34 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
 mod Events
 mod Guarantee
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use suc, ℕ
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 use Rattle.compress.crate.needs {𝓁} as needs
-from Rattle.compress.crate.proofs.Events use any_write, ends_in_bytes, failed, still_ended, wrote_more
-from Rattle.compress.specs use Compresses, MayWarn, asks_for_exact, exact_word, is_covered, level_in
-from Rattle.compress.types use NOT_COVERED
+from Rattle.compress.crate.proofs.Events use
+    any_read, any_write, ends_in_bytes, failed, found_end, read_more, still_ended, take_more, wrote_more
+from Rattle.compress.specs use is_digit, Compresses, MayWarn, asked_in, asks_for_exact, exact_word, fast_in, is_covered_at_1_4_8, is_covered_at_1_5_7, level_in, name_1_4_8, name_1_5_7
+from Rattle.compress.types use NOT_COVERED_1_4_8, NOT_COVERED_1_5_7
 from Rattle.core.contracts {𝓁} use cmp-scalars-impl-PartialEq-for-u8-members as u8_equal
 from Rattle.core.specs.Traits.Cmp use list_eq
-from native.Bool use eqb
+from native.Bool use eqb, leb
 from Rattle.std.specs.Lemmas.Claims use only_own
-from Rattle.std.specs.Lemmas.Io use append_assoc, take-drop, write_adds_no_input, write_adds_output
+from Rattle.std.specs.Lemmas.Io use
+    append_assoc, read_adds_no_output, take-drop, take_front, write_adds_no_input, write_adds_output
 from Rattle.std.specs.System.Io use Exchange, Writes, bytes_in, bytes_out, count_of, decode
-from Rattle.std.specs.System.Env use arguments as arguments_in
+from Rattle.std.specs.System.Env use arguments as arguments_in, bytes_of
 from Rattle.std.types use io-Errno
-from RattleGenerated.Prelude use Err, Ok, Result
+from RattleGenerated.Prelude use Err, Ok, Result, Some
 from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleOwnership.References use RefValue
 from RattleStatements.Proofs.OwnCalls use own_steps
-from native.List use drop, length
+from native.List use drop, length, length-take, lengths, take
 from std.Bool use Bool, false, true, ◌&&◌
 from std.List use List, [], append-nil, ◌++◌, ◌∷◌
 from std.Logic use inl, inr
+from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
--- ---- `write_output`, as in the zlib example's `cli/proofs/Lib.antt`
+-- ---- `read_input` and `write_output`, as in the zlib example's `cli/proofs/Lib.antt`
 
 abbrev as_result : ℤ → Result ℕ io-Errno
 as_result = decode Ok λ code. Err (record { field-0 = code })
@@ -38,6 +42,46 @@ was_error :
     (answer : ℤ) (it : io-Errno) → as_result answer ≡ Err it → (code : ℕ) × (answer ≡ negsuc code)
 was_error (pos _) _ is = absurd cc
 was_error (negsuc code) _ _ = (code, refl)
+
+pub read_input-loop-buffer-preserved : needs.read_input-loop-buffer-preserved-goal
+read_input-loop-buffer-preserved known = grind (take_front, lengths)
+
+pub read_input-read-count-always : needs.read_input-read-count-always-goal
+read_input-read-count-always known =
+    let was = known.loop-buffer.invariant.0 in
+    own_steps λ _ it. (any_read was it, inl (read_adds_no_output it 1 ∙ append-nil _ ∙ was.wrote))
+
+pub read_input-returns-else-read : needs.read_input-returns-else-read-goal
+read_input-returns-else-read known =
+    let (it, _, is) = known.read-count.ensures.io in
+    record {
+      plain = tt;
+      io = failed it.call it.is_next (was_error it.call.result _ (sym is ∙ known.in-Err.is));
+    }
+
+pub read_input-returns-then-count-eq0 : needs.read_input-returns-then-count-eq0-goal
+read_input-returns-then-count-eq0 known =
+    let now = known.loop-buffer in
+    let (it, starts, is) = known.read-count.ensures.io in
+    let none = was_count it.call.result 0 cc in
+    let same : known.borrow-truncate.new ≡ take now.filled now.buffer ++ take 0 known.borrow.new =
+      grind (take_more (take now.filled now.buffer) known.borrow.new 0, lengths) in
+    record {
+      plain = tt;
+      io = (rw same (read_more now.invariant.0 it 0 _ none starts),
+          found_end now.invariant.0 it none);
+    }
+
+pub read_input-loop-buffer-preserved-2 : needs.read_input-loop-buffer-preserved-2-goal
+read_input-loop-buffer-preserved-2 known =
+    let now = known.loop-buffer in
+    let count = known.in-Ok.field-0 in
+    let (it, starts, is) = known.read-count.ensures.io in
+    let more : take known.filled.result known.borrow-deref_mut.new
+        ≡ take now.filled now.buffer ++ take count known.borrow.new =
+      grind (take_more (take now.filled now.buffer) known.borrow.new count, lengths) in
+    (rw more (read_more now.invariant.0 it count _ (was_count it.call.result count cc) starts),
+      grind lengths)
 
 pub write_output-write-count-always : needs.write_output-write-count-always-goal
 write_output-write-count-always known =
@@ -86,17 +130,61 @@ same_test _ _ [] (_ ∷ _) = refl
 same_test _ _ (_ ∷ _) [] = refl
 same_test test each (x ∷ xs) (y ∷ ys) = λ i. each x y i && same_test test each xs ys i
 
-pub is_exact-returns : needs.is_exact-returns-goal
-is_exact-returns known =
-    known.eq.ensures.value ∙ same_test u8_equal.eq (λ x y. grind) known.args.word.now exact_word
+not_true : (b : Bool) → ¬ (b ≡ true) → b ≡ false
+not_true true isnt = absurd (isnt refl)
+not_true false _ = refl
+
+and_right : (a b : Bool) → (a && b) ≡ true → b ≡ true
+and_right true b is = is
+and_right false b is = absurd cc
+
+same_length : (xs ys : List ℕ) → list_eq eqb xs ys ≡ true → length xs ≡ length ys
+same_length [] [] _ = refl
+same_length [] (_ ∷ _) is = absurd cc
+same_length (_ ∷ _) [] is = absurd cc
+same_length (x ∷ xs) (y ∷ ys) is = ap suc (same_length xs ys (and_right (eqb x y) _ is))
+
+pub asked_after-returns : needs.asked_after-returns-goal
+asked_after-returns known =
+    let word = known.args.word.now in
+    let not_begun : list_eq eqb (take 8 word) (exact_word ++ [ 61 ]) ≡ false =
+      elim known.not-then-len-ge8.branch [
+        | inl way ↦ not_true _ λ is.
+            absurd (omega (same_length (take 8 word) (exact_word ++ [ 61 ]) is, length-take 8 word, way.if-len-ge8.is, known.len.ensures.value))
+        | inr way ↦ rw way.index.ensures.value at (sym (way.eq.ensures.value ∙ same_test u8_equal.eq (λ x y. grind) way.index.result.now (exact_word ++ [ 61 ]))
+            ∙ way.if-eq.is)
+      ] in
+    let is = known.eq-2.ensures.value ∙ same_test u8_equal.eq (λ x y. grind) word exact_word in
+    elim known.if-eq-2.branch [
+      | inl way ↦ rw (not_begun, way.value-is, sym is ∙ way.if-eq-2.is) refl
+      | inr way ↦ rw (not_begun, way.value-is, sym is ∙ way.if-eq-2.is) refl
+    ]
+
+pub number-returns-then-number-gt99999 : needs.number-returns-then-number-gt99999-goal
+number-returns-then-number-gt99999 known =
+    let d = known.element-rest.value in
+    let bad : (is_digit d && leb known.digits.number 99999) ≡ false = grind in
+    sym (known.digits.invariant ∙ rw (known.element-rest.starts, bad) refl)
+
+pub number-returns-else-len-ge1 : needs.number-returns-else-len-ge1-goal
+number-returns-else-len-ge1 known =
+    let empty : known.digits.rest.now ≡ [] = grind in
+    sym (known.digits.invariant ∙ rw empty refl)
+
+pub number-digits-preserved : needs.number-digits-preserved-goal
+number-digits-preserved known =
+    let d = known.element-rest.value in
+    let good : (is_digit d && leb known.digits.number 99999) ≡ true = grind in
+    let more : known.middle-more.result.now ≡ drop 1 known.digits.rest.now = sym known.middle-more.ensures.rest in
+    known.digits.invariant ∙ rw (known.element-rest.starts, good, more) grind
 
 -- ---- `main`: the claim for the calls so far, with the status that it gives
 
 pub main-returns-else-read_input : needs.main-returns-else-read_input-goal
 main-returns-else-read_input known _ ends = record { plain = tt; io = rw (only_own ends) (inl grind) }
 
-pub main-returns-then-not-wants_exact : needs.main-returns-then-not-wants_exact-goal
-main-returns-then-not-wants_exact known _ ends =
+pub main-returns-else-asked : needs.main-returns-else-asked-goal
+main-returns-else-asked known _ ends =
     record { plain = tt; io = rw (only_own ends) (inl grind) }
 
 pub main-returns-in-Ok : needs.main-returns-in-Ok-goal
@@ -107,12 +195,14 @@ warns : {arguments : List (List ℕ)} {Claim : List Exchange → Type 0} {before
     {input text : List ℕ}
     → asks_for_exact arguments ≡ true
     → bytes_in 0 before ≡ input
-    → ((rest : List ℕ) → text ≡ NOT_COVERED ++ rest
-        → is_covered (level_in arguments) (length input) ≡ false)
+    → ((rest : List ℕ) → text ≡ NOT_COVERED_1_4_8 ++ rest
+        → (asked_in arguments ≡ some name_1_4_8) × (is_covered_at_1_4_8 (fast_in arguments) (level_in arguments) (length input) ≡ false))
+    → ((rest : List ℕ) → text ≡ NOT_COVERED_1_5_7 ++ rest
+        → (asked_in arguments ≡ some name_1_5_7) × (is_covered_at_1_5_7 (fast_in arguments) (level_in arguments) ≡ false))
     → Claim before
     → Writes 2 text before after
     → MayWarn arguments Claim after
-warns {arguments} {before = before} {text = text} asks is_input is_honest claim it =
+warns {arguments} {before = before} {text = text} asks is_input is_honest is_honest' claim it =
     inr (asks, before, it.call, it.is_next,
         (text,
           record {
@@ -124,18 +214,30 @@ warns {arguments} {before = before} {text = text} asks is_input is_honest claim 
             at_most = it.at_most;
           },
           λ rest begins.
-            ap (λ (bytes : List ℕ). is_covered (level_in arguments) (length bytes)) is_input
-            ∙ is_honest rest begins),
+            let (version, outside) = is_honest rest begins in
+            (version, ap (λ (bytes : List ℕ). is_covered_at_1_4_8 (fast_in arguments) (level_in arguments) (length bytes)) is_input ∙ outside),
+          λ rest begins.
+            is_honest' rest begins),
         claim)
 
-is_covered_at : {level size : ℕ} {own given : List (List ℕ)} {input : List ℕ}
+is_outside : (covered : ℕ → ℕ → ℕ → Bool) {fast level size : ℕ} {own given : List (List ℕ)} {input : List ℕ}
+    → fast ≡ fast_in own
     → level ≡ level_in own
     → own ≡ given
     → size ≡ length input
-    → is_covered level size ≡ false
-    → is_covered (level_in given) (length input) ≡ false
-is_covered_at is_level are_given is_size is =
-    (λ i. is_covered ((sym (is_level ∙ ap level_in are_given)) i) (sym is_size i)) ∙ is
+    → covered fast level size ≡ false
+    → covered (fast_in given) (level_in given) (length input) ≡ false
+is_outside covered is_fast is_level are_given is_size is =
+    (λ i. covered ((sym (is_fast ∙ ap fast_in are_given)) i) ((sym (is_level ∙ ap level_in are_given)) i) (sym is_size i)) ∙ is
+
+asks_at : {asked : Option (RefValue (List ℕ))} {word : RefValue (List ℕ)} {own given : List (List ℕ)} {name : List ℕ}
+    → word.now ≡ name
+    → bytes_of asked ≡ asked_in own
+    → own ≡ given
+    → asked ≡ Some word
+    → asked_in given ≡ some name
+asks_at is_name is_asked are_given is =
+    sym (is_asked ∙ ap asked_in are_given) ∙ ap bytes_of is ∙ ap some is_name
 
 none_failed : {status : ℕ} (well : Bool) → (¬ (well ≡ true) → status ≡ 1) → status ≡ 0 → well ≡ true
 none_failed true _ _ = refl
@@ -146,12 +248,18 @@ main-write-always known =
     let (only, ends) = known.write_output-status.ensures.io in
     let well = none_failed _ ends.1 known.if-status-eq0.is in
     let read : bytes_in 0 known.write_output-status.io ≡ known.in-Some.field-0 = grind in
+    let same : known.deref-input.result.now ≡ known.in-Some.field-0 = grind in
     let right : Compresses known.in-Some.field-0 (bytes_out 1 known.write_output-status.io) = grind in
     own_steps λ _ it.
       warns {arguments = arguments_in known.this-call.ends} grind read
         (λ rest begins.
-          is_covered_at known.options-level.ensures.level known.args-1.ensures.value known.len.ensures.value
-            (known.warning.ensures.honest rest (sym known.deref-then-status-eq0.ensures.value ∙ begins)))
+          let (version, outside) = known.warning.ensures.honest rest (sym known.deref-then-status-eq0.ensures.value ∙ begins) in
+          (asks_at version known.options-level.ensures.exact known.args-1.ensures.value known.in-Some-asked.is,
+           is_outside is_covered_at_1_4_8 known.options-level.ensures.fast known.options-level.ensures.level known.args-1.ensures.value (known.len.ensures.value ∙ ap length same) outside))
+        (λ rest begins.
+          let (version, outside) = known.warning.ensures.honest_1_5_7 rest (sym known.deref-then-status-eq0.ensures.value ∙ begins) in
+          (asks_at version known.options-level.ensures.exact known.args-1.ensures.value known.in-Some-asked.is,
+           is_outside (λ fast level _. is_covered_at_1_5_7 fast level) known.options-level.ensures.fast known.options-level.ensures.level known.args-1.ensures.value (known.len.ensures.value ∙ ap length same) outside))
         (only, inr ((ends.0 well).0, [], refl, rw (read, append-nil) right)) it
 
 pub main-returns : needs.main-returns-goal
@@ -161,11 +269,17 @@ main-returns known _ ends =
       io = rw (only_own ends) (elim known.if-status-eq0.branch [
         | inl way ↦
             let read : bytes_in 0 known.write_output-status.io ≡ known.in-Some.field-0 = grind in
+            let same : known.deref-input.result.now ≡ known.in-Some.field-0 = grind in
             warns {arguments = arguments_in known.this-call.ends} {before = known.write_output-status.io}
               grind read
               (λ rest begins.
-                is_covered_at known.options-level.ensures.level known.args-1.ensures.value way.len.ensures.value
-                  (way.warning.ensures.honest rest (sym way.deref-then-status-eq0.ensures.value ∙ begins)))
+                let (version, outside) = way.warning.ensures.honest rest (sym way.deref-then-status-eq0.ensures.value ∙ begins) in
+                (asks_at version known.options-level.ensures.exact known.args-1.ensures.value known.in-Some-asked.is,
+                 is_outside is_covered_at_1_4_8 known.options-level.ensures.fast known.options-level.ensures.level known.args-1.ensures.value (way.len.ensures.value ∙ ap length same) outside))
+              (λ rest begins.
+                let (version, outside) = way.warning.ensures.honest_1_5_7 rest (sym way.deref-then-status-eq0.ensures.value ∙ begins) in
+                (asks_at version known.options-level.ensures.exact known.args-1.ensures.value known.in-Some-asked.is,
+                 is_outside (λ fast level _. is_covered_at_1_5_7 fast level) known.options-level.ensures.fast known.options-level.ensures.level known.args-1.ensures.value (way.len.ensures.value ∙ ap length same) outside))
               grind (rw way.io-is way.write.ensures.io.0)
         | inr way ↦ inl grind
       ]);

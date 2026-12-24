@@ -3,6 +3,7 @@
 A re-implementation of Zstandard (RFC 8878), modelled on `rattle/rattle/examples/zlib`: the format
 is defined by a slow reference decoder, and later stages prove a decompressor and a compressor
 against it.
+Speed and size beside libzstd: [the final test](#results-the-final-test).
 
 | Stage | State |
 |---|---|
@@ -13,10 +14,119 @@ against it.
 | 5. Huffman-coded literals in the compressor, under the same contract | Done: 2.7% less output on text and 6.9% less on a binary, which is now below libzstd's level 3; no contract changed |
 | 6. Measure, and cut the compressor's cost outside the match search, with the same output | Done: outside the search, `compress` takes 34% less time on text and 38% less on a binary (the target was half), and writes the same bytes; 78 → 92 MB/s on text, 65 → 75 MB/s on the binary; `tests/bench.py` measures |
 | 7. Repeat offsets in the proofs | Done: the specs follow the three recent offsets, from block to block; a match at one of them is written as Repeated_Offset1–3, and the search tries one first at each position; 2.1% less output on a binary and 0.2% on text, about as fast; `compress`'s contract is the same |
-| 8. Levels: libzstd's fast and double-fast searches, proved | Done: levels 1–4 are libzstd 1.4.8's fast and double-fast searches, ported tie-break for tie-break and proved, and give libzstd's very sequences on the text and the binary; 5–9 our hash chains. Ratio within 0.04% of libzstd's at levels 1–4; as processes, 1.18–1.20× libzstd's time on the text and 1.22–1.23× on the binary at levels 1 and 3. Proved writers replace the read-backs; no contract changed |
-| 9. Closing the gap at levels 1–4, with the same output | Done: as processes, 1.09× libzstd's time on the text at levels 1 and 3 (was 1.18–1.21), 1.10–1.12× on the binary at level 1 (was 1.21–1.23) and 1.13–1.14× at level 3 (was 1.20–1.22); the same bytes at every level; no contract changed |
-| 10. Levels 5 to 15: libzstd's lazy searches, proved | Done: greedy, lazy and lazy2 on hash chains and btlazy2 on binary trees, ported tie-break for tie-break and proved; libzstd's very sequences wherever its strategy is one of these; ratio within 0.07 points of libzstd's on the text and the binary; as processes, 1.01–1.10× libzstd's time at levels 5–10 and 12, 0.97–1.01× at 13–15, and 1.02–1.20× from run to run at 11; levels 1–4 write the same bytes; no contract changed |
-| 11. A byte-exact mode: libzstd 1.4.8's `ZSTD_compress` output, decoding proved, exactness tested | Done: `compress --exact` and `encoder::compress_exact`, at every level whose search is ported (to 15; to 12 for up to 256 KB, to 10 for up to 16 KB); no known mismatch; 1.5–1.8× libzstd's time at levels 1–4, less above; no contract changed |
+| 8. Levels: libzstd's fast and double-fast searches, proved | Done: levels 1–4 are libzstd 1.4.8's fast and double-fast searches, ported tie-break for tie-break and proved, and give libzstd's very sequences on the text and the binary; 5–9 our hash chains. Ratio within 0.04% of libzstd's at levels 1–4; as processes, 1.18–1.20× libzstd's time on the text and 1.22–1.23× on the binary at levels 1 and 3 (too favourable by 4–7%, see [the correction](#a-correction-to-the-speeds-of-stages-6-to-11)). Proved writers replace the read-backs; no contract changed |
+| 9. Closing the gap at levels 1–4, with the same output | Done: as processes, 1.16–1.17× libzstd's time on the text at level 1 and 1.13–1.14× at level 3, 1.18–1.19× on the binary at level 1 and 1.19–1.21× at level 3 (the 1.09, 1.10–1.12 and 1.13–1.14× written here before were [too favourable](#a-correction-to-the-speeds-of-stages-6-to-11)); the same bytes at every level; no contract changed |
+| 10. Levels 5 to 15: libzstd's lazy searches, proved | Done: greedy, lazy and lazy2 on hash chains and btlazy2 on binary trees, ported tie-break for tie-break and proved; libzstd's very sequences wherever its strategy is one of these; ratio within 0.07 points of libzstd's on the text and the binary; as processes, 1.05–1.11× libzstd's time on the text at levels 5–12 and 1.01–1.11× on the binary, and about the same time at 13–15 (figures corrected, they were up to 3% too favourable); levels 1–4 write the same bytes; no contract changed |
+| 11. A byte-exact mode: libzstd 1.4.8's `ZSTD_compress` output, decoding proved, exactness tested | Done: `compress --exact` (now `--exact=1.4.8`) and `encoder::compress_exact`, at every level whose search is ported (to 15; to 12 for up to 256 KB, to 10 for up to 16 KB); no known mismatch; 1.6–2.0× libzstd's time at levels 1 and 3, less above (corrected from 1.5–1.8×), until phase 5; no contract changed |
+| Phase 1 of [TUNING.md](TUNING.md): the same output in less time | Done: at the same level, over all kinds of development files, 1.33 → 1.10 times libzstd's time at level 1, 1.31 → 1.11 at level 3, 1.18 → 1.08 at level 5 and 1.12 → 1.06 at level 7; every output byte is the same, and `encoder`'s public contracts are word for word what they were |
+| Phase 2 of [TUNING.md](TUNING.md): other output, for a better speed/size curve | Done: the score, our size over that of libzstd 1.4.8's curve at our time, fell from 1.012 to 1.004 on development files and from 1.017 to 1.003 on validation. Levels 11–15 are a search of our own, levels 5–7 have other parameters for inputs over 256 KB, 5–10 are faster, 1–4 are as before. `--exact` and all public contracts are unchanged |
+| Phase 3 of [TUNING.md](TUNING.md): levels 1 to 4 in less time | Done: 1.09 → 1.04 times libzstd's time at level 1, 1.11 → 1.05 at level 3 and 1.05 → 1.00 at level 4 on development files, 1.11 → 1.06, 1.12 → 1.06 and 1.05 → 1.01 on validation; every output byte is the same, and so are the public contracts. TUNING.md accounts for what was left |
+| Phase 4 of [TUNING.md](TUNING.md): levels 1 to 4, by proving run-time work away | Done: 1.04 → 0.90 times libzstd's time at level 1, 1.05 → 0.89 at level 3 on development files, 1.08 → 0.93 and 1.07 → 0.94 on validation. The first step leaves every output byte the same; the second makes the output of levels 1–4 0.04–0.07% larger. `--exact` and all public contracts are unchanged |
+| Phase 5 of [TUNING.md](TUNING.md): `--exact` without decoding what it wrote | Done: 1.95 → 0.98 times libzstd's time at level 1, 1.62 → 0.98 at level 3, 0.98–1.02 at every level to 15 (development files of 1 MB and more, whole processes), with the same bytes. `exact`'s guarantee follows from proofs about its writers. No public contract changed |
+| Phase 6 of [TUNING.md](TUNING.md): [libzstd 1.5.7](#phase-6-libzstd-157), levels 1 to 4 | Done: `--exact` names its version, `--exact=1.4.8` or `--exact=1.5.7` (then levels 0–4; now all, [below](#levels-16-to-22-and-below-0)). Without it, the score over 1.5.7's curve at levels 1 to 4 went from 1.006, 1.007, 1.011, 1.017 to 0.996, 0.996, 0.995, 0.998 on development files, and from 1.008, 1.014, 1.020, 1.028 to 1.004, 1.007, 1.008, 1.011 on validation. The description of `compress` changed for the option only |
+| Phase 7 of [TUNING.md](TUNING.md): [levels 5 to 15 on rows](#phase-7-levels-5-to-15-on-rows) | Done: the score over libzstd 1.5.7's curve at levels 5 to 15 went from 0.998 to 0.992 on development files (at most 0.999 at each level) and on validation (at most 1.009), where 1.5.7's own levels have 1.007 and 1.013. Levels 1 to 4 and `--exact` write the same bytes |
+| Phase 9 of [TUNING.md](TUNING.md): [the hash's key by what a literal costs](#phase-9-the-key-by-the-price-of-a-literal), levels 1 to 9 | Done: the score over libzstd 1.5.7's curve went from 0.996 to 0.993 on all development files and from 0.995 to 0.992 on a new validation set, mostly on machine code and pictures. `--exact` unchanged, no contract of the crate changed |
+| Phase 10 of [TUNING.md](TUNING.md): [fewer page faults](#phase-10-fewer-page-faults), levels 1 to 15 and `--exact` | Done: the same bytes; undoes the 11 to 12% of time that phase 9 had added at level 9 on data that gained nothing. A search that is quicker on pictures and machine code was tried, and dropped after its look at validation |
+| [Levels 16 to 22 and below 0](#levels-16-to-22-and-below-0) of `--exact=1.5.7` | Done: the optimal parsers, blocks split after the search, long-distance matching, and `--fast=N`: every level of libzstd 1.5.7 for inputs of less than 3500 MiB (128 KiB less from level 19 on). That the frame decodes is proved as before; no known mismatch. No contract of `encoder` changed, `compress`'s guarantee knows the new option |
+| [Inputs of any size](#inputs-of-any-size) in `--exact=1.5.7` | Done: the lowering of the tables' indexes that libzstd does from 3500 MiB on, for every strategy, the table for 3 bytes and the long-distance table. `is_covered_1_5_7` is `level ≤ 22` alone, and the negative levels are always covered. That the frame decodes and `stored_size` bounds it is proved for these inputs as for the others |
+
+## Results: the final test
+
+Once the code was frozen, all four of these ran once over two corpora that no tuning had used, Silesia (12 files, 212 MB) and Canterbury (11 files, 2.8 MB): our normal mode, our
+`--exact=1.5.7`, and libzstd 1.5.7 and 1.6.0, at every level. Every frame decodes to its input, every frame of `--exact=1.5.7` is libzstd 1.5.7's byte for byte, and so is every frame of 1.6.0.
+
+![Size against time on Silesia](final-silesia.svg)
+
+![Size against time on Canterbury](final-canterbury.svg)
+
+**The score** is our size over the best that libzstd 1.5.7's levels 1 to 15 give in the same time, a geometric mean over files; below 1 is better. libzstd's own is above 1 because some of its levels aren't worth their time.
+
+| Levels 1 to 15 | Silesia | Canterbury | Mean |
+|---|---|---|---|
+| Ours | 0.994 | 1.004 | 0.999 |
+| Ours, `--exact=1.5.7` | 1.007 | 1.010 | 1.009 |
+| libzstd 1.5.7 | 1.005 | 1.007 | 1.006 |
+| libzstd 1.6.0 | 1.004 | 1.007 | 1.006 |
+
+- **Our normal mode is ahead on Silesia and behind the curve on Canterbury**, and **the tuning carried over only in part**: the score was 0.992 on the files that the tuning was last checked on, and is 0.999 here.
+- It is best at levels 13 to 15 on Silesia: about 0.4 times the time of libzstd's same level (geometric mean over files), for about 1% less output.
+- **Level 10 is a bad choice**: it scores 1.012 on Silesia and 1.013 on Canterbury. Level 5 takes 1.28 times the time of libzstd's level 5 on Silesia, for 3% less output.
+- On Canterbury, levels 10 to 15 lose mostly on `kennedy.xls`, a spreadsheet and over a third of the corpus, which they write 17 to 21% larger than libzstd's same levels do. `ptt5`, a fax image, is 12% smaller; most of the files under 160 KB are 1 to 2% larger at 13 to 15.
+- `--exact=1.5.7` takes 0.99 to 1.15 times libzstd's time at levels 1 to 12 on Silesia (most at 4 and 10), 0.75 at 16, 0.71 at 19 and 0.66 at 22.
+
+**Compiler settings.** Our programs are built for x86-64-v3 (AVX2, BMI2), libzstd with `-O3` for any x86-64, where it picks some BMI2 code at run time. Built for x86-64-v3 too, libzstd 1.5.7 took 0.98 to 1.04
+times its time at levels 1 to 13, and 0.97, 0.93 and 0.89 at 16, 19 and 22. Against that build, `--exact=1.5.7` takes 0.75, 0.74 and 0.68 times the time at those three. This was a quick check on four files of Silesia, with one run each
+at 16 and above. The tables and plots have the usual build.
+
+**How it was measured.** One thread; each time is the least of several runs, and a corpus's is the sum over its files. Files of 1 MB or more are timed as whole processes, smaller ones in a warm process. Ratio is all bytes over all compressed
+bytes. The build from before the tuning was meant to run here too, and didn't. Canterbury's own site was down, so its archive came from the Internet Archive; the files have the published sizes. All tables, also of decompression and by level,
+are in [final.md](final.md); `tests/final.py` made them and `tests/plot.py` the plots.
+
+### Silesia
+
+| Level | Ours: ratio | MB/s | libzstd and `--exact=1.5.7`: ratio | `--exact=1.5.7`: MB/s | libzstd 1.5.7: MB/s | libzstd 1.6.0: MB/s |
+|---|---|---|---|---|---|---|
+| --fast=20 | – | – | 1.591 | 592 | 604 | 608 |
+| --fast=10 | – | – | 1.799 | 533 | 546 | 548 |
+| --fast=7 | – | – | 1.937 | 504 | 514 | 515 |
+| --fast=5 | – | – | 2.057 | 480 | 489 | 492 |
+| --fast=3 | – | – | 2.240 | 452 | 463 | 462 |
+| --fast=1 | – | – | 2.438 | 418 | 426 | 427 |
+| 1 | 2.986 | 378 | 2.894 | 380 | 400 | 402 |
+| 2 | 2.992 | 373 | 3.057 | 315 | 328 | 330 |
+| 3 | 3.155 | 278 | 3.205 | 227 | 244 | 246 |
+| 4 | 3.195 | 258 | 3.263 | 196 | 229 | 230 |
+| 5 | 3.454 | 98.1 | 3.377 | 126 | 129 | 131 |
+| 6 | 3.482 | 84.3 | 3.461 | 98.4 | 102 | 101 |
+| 7 | 3.539 | 78.4 | 3.517 | 75.1 | 77.6 | 77.9 |
+| 8 | 3.576 | 66.4 | 3.550 | 62.4 | 64.6 | 64.3 |
+| 9 | 3.603 | 54.7 | 3.587 | 49.2 | 52.9 | 52.3 |
+| 10 | 3.599 | 38.0 | 3.630 | 34.4 | 39.4 | 39.2 |
+| 11 | 3.660 | 32.1 | 3.656 | 27.2 | 27.9 | 27.8 |
+| 12 | 3.676 | 29.0 | 3.659 | 24.7 | 24.9 | 24.9 |
+| 13 | 3.705 | 26.5 | 3.673 | 11.0 | 10.4 | 10.4 |
+| 14 | 3.735 | 18.6 | 3.700 | 8.60 | 8.21 | 8.32 |
+| 15 | 3.766 | 16.8 | 3.726 | 6.39 | 6.21 | 6.23 |
+| 16 | – | – | 3.836 | 6.45 | 4.99 | 4.99 |
+| 17 | – | – | 3.910 | 4.55 | 3.84 | 3.86 |
+| 18 | – | – | 3.974 | 3.99 | 3.10 | 3.12 |
+| 19 | – | – | 4.007 | 3.37 | 2.46 | 2.46 |
+| 20 | – | – | 4.038 | 3.10 | 2.31 | 2.29 |
+| 21 | – | – | 4.047 | 2.97 | 2.09 | 2.09 |
+| 22 | – | – | 4.047 | 2.75 | 1.85 | 1.86 |
+
+### Canterbury
+
+| Level | Ours: ratio | MB/s | libzstd and `--exact=1.5.7`: ratio | `--exact=1.5.7`: MB/s | libzstd 1.5.7: MB/s | libzstd 1.6.0: MB/s |
+|---|---|---|---|---|---|---|
+| --fast=20 | – | – | 1.415 | 855 | 838 | 860 |
+| --fast=10 | – | – | 1.999 | 589 | 598 | 607 |
+| --fast=7 | – | – | 1.837 | 566 | 577 | 579 |
+| --fast=5 | – | – | 2.160 | 517 | 524 | 529 |
+| --fast=3 | – | – | 2.542 | 472 | 483 | 488 |
+| --fast=1 | – | – | 3.182 | 453 | 455 | 460 |
+| 1 | 4.185 | 427 | 4.093 | 423 | 433 | 436 |
+| 2 | 4.190 | 412 | 4.324 | 361 | 365 | 358 |
+| 3 | 4.372 | 332 | 4.430 | 287 | 291 | 292 |
+| 4 | 4.397 | 319 | 4.471 | 248 | 253 | 253 |
+| 5 | 4.678 | 118 | 4.551 | 150 | 161 | 160 |
+| 6 | 4.686 | 95.3 | 4.665 | 105 | 112 | 113 |
+| 7 | 4.702 | 89.6 | 4.701 | 86.8 | 93.5 | 93.2 |
+| 8 | 4.714 | 80.1 | 4.704 | 72.2 | 74.2 | 73.4 |
+| 9 | 4.727 | 63.4 | 4.710 | 60.1 | 63.1 | 61.6 |
+| 10 | 4.643 | 38.6 | 4.730 | 52.1 | 52.9 | 53.0 |
+| 11 | 4.673 | 34.7 | 4.744 | 38.6 | 37.9 | 37.8 |
+| 12 | 4.655 | 31.2 | 4.745 | 38.5 | 37.5 | 37.6 |
+| 13 | 4.672 | 28.5 | 4.788 | 22.8 | 22.7 | 22.6 |
+| 14 | 4.717 | 22.7 | 4.802 | 19.5 | 19.6 | 19.7 |
+| 15 | 4.717 | 22.2 | 4.802 | 17.8 | 17.8 | 18.0 |
+| 16 | – | – | 4.875 | 12.6 | 10.3 | 10.3 |
+| 17 | – | – | 4.891 | 11.3 | 9.54 | 9.62 |
+| 18 | – | – | 5.389 | 7.84 | 6.66 | 6.63 |
+| 19 | – | – | 5.443 | 4.89 | 4.07 | 4.07 |
+| 20 | – | – | 5.444 | 4.97 | 4.06 | 4.05 |
+| 21 | – | – | 5.444 | 4.88 | 3.96 | 3.95 |
+| 22 | – | – | 5.445 | 2.90 | 2.76 | 2.73 |
 
 ## Layout
 
@@ -35,46 +145,51 @@ against it.
 - `encoder/` — the compressor, `encoder::compress : &[u8] → Vec<u8>` and `compress_level`, one
   frame with the data's size (and, since stage 8, no checksum, as libzstd's `ZSTD_compress`).
   `lib.rt` (the frame and its blocks: compressed if that is shorter, else raw), `levels.rt` (each
-  level's search and libzstd's parameters for it), `fast.rt` (libzstd's fast and double-fast
-  searches, levels 1–4), `lazy.rt` (its lazy searches, on hash chains and binary trees, levels
-  5–15), `matches.rt` (the Offset_Value of each match, a repeat offset where it can be; and our own
+  level's search and its parameters, libzstd's and ours), `fast.rt` (libzstd's fast and double-fast
+  searches, levels 1–4), `lazy.rt` (its lazy searches, on hash chains, levels
+  5–10 up to 256 KB, and with binary trees for the exact mode), `rows.rt` (rows of positions with a tag, and the lazy searches
+  on them, levels 5–9 over 256 KB), `cheapest.rt` (our own search for the cheapest way to write the
+  next bytes, on rows, levels 11–15, and 10 over 256 KB), `fresh.rt` (new tables), `matches.rt` (the Offset_Value of each match, a repeat offset where it can be; and our own
   search, with a recent offset tried first, then hash chains and lazy matching, now only for levels
   1–4 of inputs of 4 GiB or more), `codes.rt` (the codes of literals lengths, match lengths and offsets),
-  `states.rt` (FSE encoding with a `format::Table`, and `Coder`, the unproved hint that finds a
-  state fast), `sequences.rt` (the Sequences_Section: each sequence's codes found once
-  (`codings`), then its bitstream written a word at a time from the last sequence back, each state
-  checked by one subtraction (`encode`)), `custom.rt` (the FSE table descriptions of the block's
+  `states.rt` (the FSE tables of the encoder, made from the distribution alone, with the proof that
+  they lead from each state to the right one), `sequences.rt` (the Sequences_Section: each sequence's codes found once
+  (`codings`), then its bitstream written a word at a time from the last sequence back
+  (`encode`)), `custom.rt` (the FSE table descriptions of the block's
   own, unproved, which `sequences.rt` reads once with format's proved `description`), `literals.rt` (the Literals_Section,
-  Huffman-coded or raw, its streams written with each code checked), `huffman.rt` (the Huffman
-  tree and codes of the block's own, unproved), `writer.rt` (the proved word writer), `bits.rt`
-  (writing bits, and packing them into bytes). `exact.rt`, `exact_huf.rt` and `exact_fse.rt` are the
-  byte-exact mode (stage 11).
+  Huffman-coded or raw, with the codes from the tree's weights (`codebook`)), `huffman.rt` (the
+  choice of the Huffman tree, unproved), `writer.rt` (the proved word writer). `exact.rt`, `exact_huf.rt` and `exact_fse.rt` are the
+  byte-exact mode (stage 11), with `fast157.rt`, `lazy157.rt`, `opt157.rt`, `ldm157.rt` and `replay.rt` for libzstd 1.5.7's searches, `presplit.rt` and `postsplit.rt` for its shorter blocks, and `renumber.rt` for what it does from 3500 MiB on.
   - `encoder/specs/` — what the functions promise, in terms of format's twins: `Step` (a block),
     `Blocks`, `Executes` and `Ran` (sequences and literals), `Rep` and `recent` (the three recent
     offsets), `Repeats` (a match), `Leads` (an FSE state), `Info` and `Infos` (a state and its
-    entry in a word), `Decodes` and `Encodes` (the bitstream), `Prefix`, `Codebook` and `Coded`
+    entry in a word), `Placed` (from every state, the tables find the one that leads to it), `Counted`
+    and `Covered` (every code of a block has states), `Decodes` and `Encodes` (the bitstream), `Prefix`, `Codebook` and `Coded`
     (Huffman codes and streams), `Coding` and `Codings` (a sequence's codes in two words), and
     `Bitstream.antt` (`lsb`, `pack`, `bits`, `written`).
   - `encoder/proofs/` — the answers, by source file (`Frame`, `Matches`, `Sequences`, `Literals`,
-    `Codes`, `Bitstream`), and lemmas about format's twins: `Reading` (the decoder reads what
+    `Codes`, `States`), and lemmas about format's twins: `Reading` (the decoder reads what
     `put_bits` and `pack` write), `Decoding` (a step of the backward pass), `Section` (also
     `free`: a section that describes its three tables reads none of the blocks before),
     `Compressed` (also `literals-free`: a Compressed_Literals_Block reads no tree of the blocks
-    before), `Blocks`, `Stream` (the frame), `Loops`, `Takes`, `Bytes`, `Bits`, `Fast` and
-    `Levels` (stage 8's searches), `Writer` (the word writer's laws), `Encode` (stage 9's
-    sequences pass), `Stable` (a parse reads the same whatever follows: the literals' tree and the
+    before), `Blocks`, `Stream` (the frame), `Loops`, `Takes`, `Bytes`, `Bits`, `Fast`, `Earlier` (tables hold only earlier positions) and
+    `Levels` (stage 8's searches), `Lazy`, `Rows`, `Cheapest`, `Writer` (the word writer's laws), `Encode` (stage 9's
+    sequences pass), `Slots` (lists written into the first of many slots), `Out` (sections that are written straight into the output), `Placing` (where the FSE states of a symbol lie), `Stable` (a parse reads the same whatever follows: the literals' tree and the
     FSE descriptions).
 - `compress/` — the program `compress`, from standard input to standard output, by
-  `encoder::compress_level` and, with `--exact`, `encoder::exact`. `specs/` says what the arguments
+  `encoder::compress_level` and, with `--exact=VERSION`, `encoder::exact`. `specs/` says what the arguments
   mean and what may be warned of (stage 11). `proofs/Guarantee.antt` pins what its verdict claims.
+  `profile.txt` guides the optimizer (phase 3) and changes no result; `tests/profile/make.sh` remakes it.
 - `reference/` — decodes many length-prefixed streams in one process, for the tests. It reads and
   writes through the zlib example's proved `cli` crate, and builds with proofs, like the rest.
 - `tests/against_libzstd.py` — the tests, through libzstd 1.4.8 (`libzstd.so.1`) and `ctypes`.
 - `tests/bench.py` — speed and ratio at each level beside libzstd's, both as processes pinned to
-  one core (libzstd through `tests/zfilter.c`), a profile of `compress` by function (with the
+  one core (libzstd through `tests/zprocess.c`), a profile of `compress` by function (with the
   sampler `tests/sample.c`), and a byte-for-byte check of its output against a saved folder
   (stage 6).
-- `tests/exact.py` — the byte-exact mode's tests (stage 11), which `against_libzstd.py` also runs.
+- `tests/exact.py` — the byte-exact mode's tests (stage 11), which `against_libzstd.py` also runs; `tests/large.py` is its `--large`.
+- `tests/whole.py` — the time and size of builds by kind of data, as whole processes, with their page faults and slowest files; `tune.py` hides these in its means and its warm loop.
+- `tests/renumber.py` — `renumber.rt` against a copy of libzstd 1.5.7 whose limit is lowered, so that small inputs get there.
 
 ## Running
 
@@ -84,10 +199,12 @@ From `crates/`:
     ../bin/bazel run //zstd/format:format.dev -- --only frame   # fast check, lists open goals
     ../bin/bazel build //zstd/...                    # everything, with proofs
     ./bazel-bin/zstd/decompress/decompress < file.zst > file
-    ./bazel-bin/zstd/compress/compress < file > file.zst     # or -1 to -15; -0 and none mean 3; and --exact
+    ./bazel-bin/zstd/compress/compress < file > file.zst     # or -1 to -15; -0 and none mean 3; and --exact=1.4.8 or =1.5.7
     python3 zstd/tests/against_libzstd.py            # --quick, --seed N, --corruptions N, --save DIR
-    python3 zstd/tests/exact.py                      # --fuzz N --seed S, --big, --levels 1,3
+    python3 zstd/tests/exact.py                      # --fuzz N --seed S, --big, --huge, --large, --levels 1,3
+    python3 zstd/tests/renumber.py                   # --inputs N --seed S, --often, --wide
     python3 zstd/tests/bench.py                      # --decompress, --profile, --hot FUNCTION, --check DIR
+    python3 zstd/tests/final.py                      # the final test; tests/plot.py draws its results
 
 The test compresses ~20 inputs (empty to 3 MB; text, binary, random, runs, skewed bytes) with ~20
 settings each (levels −5 to 22, checksums, no content size, windows of 2^10 and 2^12, long-distance
@@ -249,7 +366,7 @@ pub fn compress(data: &[u8]) -> Vec<u8>
 block, the bytes, and the checksum (which stage 8 no longer writes). There is no `requires`. `bazel build //zstd/encoder` proves
 both, with no `unproved` and no axioms.
 
-The frame has Frame_Content_Size (4 bytes, or 8 from 2^32), a window of 2^23 bytes and, until
+The frame has Frame_Content_Size (4 bytes, or 8 from 2^32; since phase 9 of the tuning 2 for 256 to 65791 bytes of data), a window of 2^23 bytes and, until
 stage 8, the checksum. Each block of up to 128 KiB is proved a `Step`: whatever the state that the blocks
 before it leave (Huffman tree, FSE tables, recent offsets), it takes the frame's output from the
 data's first `start` bytes to its first `end`. `blocks` chains the steps through the twin's `loop`.
@@ -671,7 +788,8 @@ Every candidate is compared byte by byte before it is taken (`same4`, `same8`, `
 libzstd's `ZSTD_count` does, so `Repeats` holds whatever the tables hold, by short local proofs
 (`proofs/Fast.antt`). Two differences are allowed and kept: the encoder follows the decoder's three
 recent offsets, where libzstd keeps two, and a match from a table at a recent offset is written as
-that repeat offset, where libzstd writes it as its offset plus 3. `levels.rt` holds
+that repeat offset, where libzstd writes it as its offset plus 3. (Phase 4 ended both differences, and
+bounded what the tables hold.) `levels.rt` holds
 `ZSTD_defaultCParameters` for levels 1 to 4 and adjusts them to the input's size as
 `ZSTD_adjustCParams_internal` does.
 
@@ -709,8 +827,10 @@ The output is the same bytes as before these changes, but for the 4 bytes of the
 
 ### Speed and ratio
 
-`bench.py` runs both as processes, pinned to one core: ours, and `tests/zfilter.c`, which calls
-libzstd 1.4.8's `ZSTD_compress` at the level. Best of 15:
+`bench.py` ran both as processes, pinned to one core: ours, and `tests/zfilter.c`, which calls
+libzstd 1.4.8's `ZSTD_compress` at the level. That filter reads its input more slowly than our
+program, so libzstd's speeds here are too low and the ratios of time [too
+favourable](#a-correction-to-the-speeds-of-stages-6-to-11), by about 6% at level 1 and 4% at level 3. Best of 15:
 
 | Input | Level | Ours | libzstd | Time, ours / libzstd |
 |---|---|---|---|---|
@@ -778,8 +898,9 @@ of the sections) 1.1 ms against 0.1.
 ## Stage 9: closing the gap at levels 1–4
 
 The target was at most 1.10× libzstd's time at levels 1 and 3, on both inputs, as processes,
-with the same output at every level and no contract changed. The text and the binary's level 1
-are there; the binary's level 3 is at 1.13×. Every contract is as it was, the output of all 148
+with the same output at every level and no contract changed. **It was not met**: this section said that the
+text and the binary's level 1 were there, but the filter that ran libzstd read its input too slowly. Read
+alike, this stage's levels take 1.13–1.21× libzstd's time (the table's last column). Every contract is as it was, the output of all 148
 check inputs is the same at levels 1–9, and `bazel build //zstd/...` proves it all.
 
 ### Before and after
@@ -787,18 +908,21 @@ check inputs is the same at levels 1–9, and `bazel build //zstd/...` proves it
 Like for like: our `compress` and the scratchpad's `zcat` filter (libzstd 1.4.8's
 `ZSTD_compress`), run in turn, pinned to one core, best of 20; the ranges are two runs.
 
-| Input | Level | libzstd | Before | After |
-|---|---|---|---|---|
-| 8 MB of text | 1 | 25.6–26.0 ms | 30.5–31.1 ms, 1.19–1.20× | 27.8–28.3 ms, **1.09×** |
-| | 2 | 29.2–29.5 ms | 35.5–35.9 ms, 1.21–1.23× | 32.5–33.1 ms, 1.11–1.12× |
-| | 3 | 35.0–36.4 ms | 42.3–43.0 ms, 1.18–1.21× | 38.7–39.6 ms, **1.09–1.11×** |
-| | 4 | 37.4–39.5 ms | 44.6–46.1 ms, 1.17–1.19× | 40.5–42.9 ms, 1.09× |
-| 3 MB of a binary | 1 | 10.0–10.7 ms | 12.3–12.9 ms, 1.21–1.23× | 11.0–11.9 ms, **1.10–1.12×** |
-| | 2 | 11.3–12.2 ms | 13.5–14.3 ms, 1.17–1.19× | 12.4–13.1 ms, 1.07–1.10× |
-| | 3 | 15.1–15.9 ms | 18.5–19.1 ms, 1.20–1.22× | 17.1–18.0 ms, **1.13×** |
-| | 4 | 17.8–18.7 ms | 21.0–22.0 ms, 1.18× | 19.7–20.6 ms, 1.11× |
+| Input | Level | libzstd | Before | After | After, read alike |
+|---|---|---|---|---|---|
+| 8 MB of text | 1 | 25.6–26.0 ms | 30.5–31.1 ms, 1.19–1.20× | 27.8–28.3 ms, 1.09× | **1.16–1.17×** |
+| | 2 | 29.2–29.5 ms | 35.5–35.9 ms, 1.21–1.23× | 32.5–33.1 ms, 1.11–1.12× | 1.15× |
+| | 3 | 35.0–36.4 ms | 42.3–43.0 ms, 1.18–1.21× | 38.7–39.6 ms, 1.09–1.11× | **1.13–1.14×** |
+| | 4 | 37.4–39.5 ms | 44.6–46.1 ms, 1.17–1.19× | 40.5–42.9 ms, 1.09× | 1.12× |
+| 3 MB of a binary | 1 | 10.0–10.7 ms | 12.3–12.9 ms, 1.21–1.23× | 11.0–11.9 ms, 1.10–1.12× | **1.18–1.19×** |
+| | 2 | 11.3–12.2 ms | 13.5–14.3 ms, 1.17–1.19× | 12.4–13.1 ms, 1.07–1.10× | 1.17–1.19× |
+| | 3 | 15.1–15.9 ms | 18.5–19.1 ms, 1.20–1.22× | 17.1–18.0 ms, 1.13× | **1.19–1.21×** |
+| | 4 | 17.8–18.7 ms | 21.0–22.0 ms, 1.18× | 19.7–20.6 ms, 1.11× | 1.15× |
 
-`bench.py --reps 15` after: text 266 against 289 MB/s at level 1 (1.09×) and 194 against 209 at
+The last column is from 2026-12-23: the same levels in the build `phase1-start` (whose encoder is stage
+11's), by the corrected `bench.py`, two runs of best of 21. The other columns' ratios are too favourable.
+
+`bench.py --reps 15` after, with the slow filter: text 266 against 289 MB/s at level 1 (1.09×) and 194 against 209 at
 level 3 (1.08×); the binary 260 against 285 (1.09×) and 176 against 204 (1.16×). The ratios are
 stage 8's. The compression alone, timed in one process (best of 25): text level 1 22.5 → 20.1–20.5
 ms against libzstd's 16.4; level 3 32.9 → 29.9 against 25.4; the binary 7.4 → 6.8 against 5.5,
@@ -859,9 +983,14 @@ Compression alone, sampled in one process:
 
 As processes, the binary at level 1 still takes 790 faults in user mode against libzstd's 438.
 128 of them are `cli::read_input` copying the input through a buffer of its own (zlib's `cli`
-crate, under `rattle/`); each output takes about 300 pages in both.
+crate, under `rattle/`); each output takes about 300 pages in both. (Since phase 4 `compress` has a
+`read_input` of its own, whose buffer is large from the start.)
 
 ### What is left, and what only the compiler can fix
+
+(Phase 1 tested this list. What it says of the register allocator is wrong: gcc makes our loop no faster
+than the Rattle compiler does, [TUNING.md](TUNING.md). The checks of `Coder` are now proved away, and since
+phase 4 so are the three checks of the search.)
 
 - **The double-fast search on the binary**, 8.6 ms against 7.4, is the gap at level 3. Per
   position, its no-match path is about 45 instructions, 8 of them reloads from the stack (both
@@ -901,6 +1030,9 @@ changed, and levels 1–4 write the same bytes as before on all 148 check inputs
 | Up to 128 KB | 5 | 6 | 7–10 | 11, 12 | 13–15 (12's) |
 | Up to 16 KB | | 5 | 6–8 | 9, 10 | 11–15 (10's) |
 
+(Phase 2 changed levels 5 to 15 of `compress_level`; this stage's searches and parameters are now those of the
+exact mode, and of levels 8 to 10.)
+
 Three things aren't libzstd's: the last column; level 4 of inputs of up to 16 KB, and of 128 to 256
 KB, which stays double fast, not greedy, since levels 1–4 were to keep their output; and inputs of
 4 GiB or more, where levels 1–4 use our own hash chains, as before, and 13–15 use lazy2, since the
@@ -917,7 +1049,8 @@ differ, and there the output is up to 5.3% longer than libzstd's (13–15 on inp
 ### Ratio and speed
 
 Ratio in % of the input, on `bench.py`'s two inputs. Time as processes, pinned to one core,
-interleaved, libzstd's through the same kind of filter; best of 21 for the text up to level 11 and the
+interleaved, libzstd's through the same kind of filter, which read its input about 1.6 to 2 ms too slowly on
+the text and 0.6 to 0.8 ms on the binary (3–4% at level 5, under 1% from level 9 on the text); best of 21 for the text up to level 11 and the
 binary up to level 10, else of 15. Repeats differ by a few percent, and by more at level 11: 1.02,
 1.09, 1.11 and 1.20× on the text, and 1.03 to 1.17× on the binary.
 
@@ -941,7 +1074,7 @@ level 6 is now; no level uses them for that, since the levels are to be libzstd'
 
 ### The proofs
 
-As in `fast.rt`, nothing is proved of what the tables hold: a candidate from a table is checked at
+As in `fast.rt` until phase 4, nothing is proved of what the tables hold: a candidate from a table is checked at
 run time to be before the position, and a match's length comes from counting its bytes, so `Repeats`
 follows (`proofs/Lazy.antt`). The table lengths are a ghost invariant of `Tables`. In a tree,
 libzstd doesn't compare the bytes that the tree's order says are the same, and that order isn't
@@ -979,66 +1112,70 @@ outside the loop (slower), and touching the tables' pages in order first.
 
 ## Stage 11: a byte-exact mode
 
-`encoder::exact(data, level)` gives the frame that libzstd 1.4.8's one-shot `ZSTD_compress(dst, cap,
+`encoder::exact(data, level, version)` gives the frame that this version of libzstd's one-shot `ZSTD_compress(dst, cap,
 src, n, level)` writes, for a `cap` of at least `ZSTD_compressBound(n)`, or says why there is none.
 That the frame decodes to the data, and how long it is at most, is proved. That it is libzstd's is
 only tested. `compress_exact` gives the same frame, or `compress_level`'s where there is none, with
-`compress_level`'s contract; `compress --exact` writes that, and warns if it isn't libzstd's.
+`compress_level`'s contract; `compress --exact=1.4.8` or `=1.5.7` writes that, and warns if it isn't libzstd's.
 
 ### Where it is exact
+
+For 1.5.7 this was so until it got [the other levels](#levels-16-to-22-and-below-0), whose table is there. For 1.4.8 it still is:
 
 | Input | Levels |
 |---|---|
 | Over 256 KB, below 3.5 GiB (3,758,096,384 bytes) | 0–15 |
-| Up to 256 KB | 0–12 |
+| Over 16 KB, up to 256 KB | 0–12 |
 | Up to 16 KB | 0–10 |
 
-Above these levels libzstd uses its optimal parsers (btopt and up), which aren't ported. From 3.5 GiB
-on it renumbers its tables (`ZSTD_window_correctOverflow`), which isn't ported either. Exact means that
+What follows was written for 1.4.8; [phase 6](#phase-6-libzstd-157) has what differs for 1.5.7.
+
+Above these levels libzstd 1.4.8 uses its optimal parsers (btopt and up), which are only ported from 1.5.7. From 3.5 GiB
+on it renumbers its tables (`ZSTD_window_correctOverflow`), which is only ported from 1.5.7 too. Exact means that
 version and that call: other versions, the streaming API and the `zstd` command write other bytes.
 
 ### When it isn't reached
 
 - **In the library**, `exact` returns `Err(NotPorted)` for the levels and sizes above, and
-  `Err(Failed)` if the frame fails its check, which would be a bug. `covers(level, size)` answers the
+  `Err(Failed)` if a check of a section fails (since phase 5; before, of the whole frame), which would be a bug. `covers(level, size, version)` answers the
   first question beforehand.
 - **From the program**, a warning on standard error. The output is still `compress_level`'s frame, and
   the exit status 0. For a level and size that aren't covered, it is
 
-      compress: warning: --exact doesn't cover level 14 for an input of 3 bytes. The output is a valid frame, but not libzstd's.
+      compress: warning: --exact=1.4.8 doesn't cover level 14 for an input of 3 bytes. The output is a valid frame, but not libzstd's.
 
-  and if the frame failed its check, it says that this is a bug in `compress`. The warning is written
+  if a check failed, it says that this is a bug in `compress`, and for `--exact` without a version or with another one, it names the two that are
+  supported. If two arguments ask for a version, the second counts. The warning is written
   once all of the output is, and only if that went well. If it can't be written, as when standard error
   is closed or full, the output and the status stay the same. As for any program, if standard error is
   a pipe that is full and that nobody reads, the program waits.
 - **From the frame**: `compress_level`'s frames always have a Window_Descriptor of 2^23
   (fifth byte with bit 5 clear, sixth byte 0x68). libzstd's have at most 2^22 at the levels covered, or
-  none. `encoder::is_fallback` checks this, and the tests count such a frame as a failure wherever
-  `covers` holds.
+  none. `encoder::is_fallback` checks this. But since levels 16 to 22 were added it is no proof for 1.5.7, whose levels 17 to 19 write that Window_Descriptor too for inputs over 8 MiB; the tests go by the warning.
 
 ### What the program guarantees
 
 Without `--exact`, what it did before: `compress/proofs/Guarantee.antt` has the claim, and
-`without_exact` there shows that the exception below can't occur. With `--exact`, the last system call
+`without_exact` there shows that the exception below can't occur. With `--exact` or `--exact=...`, the last system call
 may be a single write to standard error, and then all of the old claim (what it reads and writes, that
 it never panics, its status) is of the calls before that one. The claim reads the program's arguments
 (`asks_for_exact` in `compress/specs/`), of which only the two after its path count.
 
-It is proved that a warning which begins with `compress: warning: --exact doesn't cover level ` appears
-only for a level and size outside of the table above (`is_covered`). The table is written out again in
-`compress`, since `encoder::covers` has no contract; if `exact` refused a level or size that the table
+It is proved that a warning which begins with `compress: warning: --exact=1.4.8 doesn't cover level ` appears
+only if the arguments ask for `1.4.8`, and for a level and size outside of the table above (`is_covered_at_1_4_8`); and so for `1.5.7`. The level is as the arguments name it, by `-LEVEL` or `--fast=N`, the last of them (`level_in`, `fast_in`). The table is written out again in
+`compress`, since `encoder::covers` and `covers_fast` have no contract; if `exact` refused a level or size that the table
 covers, the warning would be the one about a bug. The rest isn't proved: that there is a warning
 whenever the frame isn't libzstd's, or what else it says.
 
 `compress` has its own `write_output`, with the code of the one in zlib's `cli` crate and most of its
 proof. The contract of `cli`'s doesn't say, once it has returned, that its calls were only reads and
-writes, which the claim about the calls before the warning needs.
+writes, which the claim about the calls before the warning needs. Since phase 4 it also has its own
+`read_input`, with the contract of `cli`'s and nearly its proof, and a larger first buffer.
 
 ### How it is made
 
-`exact.rt` builds the frame with unproved code, decodes it with format's proved `decode`, compares the
-result with the data and checks the length. The contract follows from these checks alone. The frame
-comes from:
+Until phase 5 `exact.rt` built the frame with unproved code, decoded it with format's proved `decode` and compared.
+Now the contract follows from what each writer promises (phase 5, below). The frame comes from:
 
 - **the searches** of stages 8 and 10, still proved, with one difference. `compress_level` writes a
   match from the table as a repeat when its offset is a recent one; libzstd writes it as a new
@@ -1049,7 +1186,7 @@ comes from:
 - **`exact_huf.rt`**: the Literals_Section, from `zstd_compress_literals.c` and `huf_compress.c`;
 - **`exact_fse.rt`**: the Sequences_Section, from `zstd_compress_sequences.c` and `fse_compress.c`.
 
-The new proofs are small: `value_of`'s contract, the loops' measures and the bounds of the unproved code.
+The proofs were small then: `value_of`'s contract, the loops' measures and the bounds of the unproved code.
 
 ### Tests
 
@@ -1075,25 +1212,382 @@ All of these gave libzstd's bytes, without a fallback:
 
 ### Speed
 
-Best process times against libzstd's, as in stage 10. Without the check, level 1 took 1.06×; the rest
-is the decoding pass, about 17 ms for the text and 8 for the binary.
+Best process times against libzstd's, measured again on 2026-12-23 with the build `phase1-start` and
+`tests/zprocess.c`; phase 5 (below) has since removed the difference. (The figures here before, 1.77× and 1.84× at level 1 and 1.57× and 1.61× at level 3,
+used a filter that read libzstd's input too slowly.) Most of the difference is the decoding pass, about
+17 ms for the text and 8 for the binary.
 
 | Level | Text: `--exact` / libzstd | Binary: `--exact` / libzstd |
 |---|---|---|
-| 1 | 45.1 / 25.4 ms, 1.77× | 18.9 / 10.3 ms, 1.84× |
-| 3 | 54.6 / 34.8 ms, 1.57× | 25.4 / 15.7 ms, 1.61× |
-| 5 | 69.3 / 51.4 ms, 1.35× | 38.1 / 29.5 ms, 1.29× |
-| 7 | 104.7 / 84.9 ms, 1.23× | 50.2 / 41.9 ms, 1.20× |
-| 9 | 178.3 / 161.6 ms, 1.10× | 66.4 / 60.4 ms, 1.10× |
-| 12 | 491.3 / 453.2 ms, 1.08× | 136.0 / 122.0 ms, 1.12× |
-| 14 | 783.0 / 766.0 ms, 1.02× | 205.1 / 198.2 ms, 1.04× |
+| 1 | 47.7 / 25.7 ms, 1.86× | 18.2 / 9.3 ms, 1.96× |
+| 3 | 55.9 / 35.8 ms, 1.56× | 23.7 / 14.2 ms, 1.67× |
+| 5 | 72.3 / 53.4 ms, 1.35× | 36.6 / 27.9 ms, 1.31× |
+| 7 | 115.9 / 92.5 ms, 1.25× | 49.0 / 40.1 ms, 1.22× |
+| 9 | 207.1 / 186.1 ms, 1.11× | 65.5 / 58.1 ms, 1.13× |
+| 12 | 549.9 / 509.2 ms, 1.08× | 119.5 / 106.7 ms, 1.12× |
+| 14 | 908.9 / 898.7 ms, 1.01× | 205.4 / 188.0 ms, 1.09× |
 
 `compress_level` writes the same bytes as before at every level, and its times are within noise.
 
 ### What is left
 
 - The optimal parsers (`zstd_opt.c`), and inputs of 3.5 GiB or more.
-- Proving the frame's sections instead of decoding it, which would remove most of the gap.
+- Proving the frame's sections instead of decoding it: done in phase 5.
+
+## A correction to the speeds of stages 6 to 11
+
+`bench.py`, and the filters used beside it, ran libzstd through a small program that read its input into a
+buffer that it doubled. That took it 1.6 ms more on the text and 0.6 ms more on the binary than
+reading as our `compress` does, which has nothing to do with compressing. So the comparisons with libzstd
+were too favourable to us, by 6% (text) and 7% (binary) at level 1, 4–5% at level 3, 3–4% at level 5, and little
+above. Since 2026-12-23 `bench.py` uses `tests/zprocess.c`, which reads and writes as `compress` does.
+Stages 9 to 11 were timed again and corrected in place. The builds of stages 6 to 8 are gone, so
+their ratios stand as they were measured, and are too low by about that much. Our own times
+were right all along.
+
+## Phase 1: the same output in less time
+
+[TUNING.md](TUNING.md) has the rules, every idea tried with its figures, and what is left. In short, at the
+same level and over the ten kinds of development files:
+
+| Level | Time over libzstd 1.4.8's, before | After |
+|---|---|---|
+| 1 | 1.33 | 1.10 |
+| 3 | 1.31 | 1.11 |
+| 5 | 1.18 | 1.08 |
+| 7 | 1.12 | 1.06 |
+| 9 | 1.07 | 1.03 |
+
+For files up to 20 KB, level 1 went from 1.87 to 1.13.
+
+On `bench.py`'s inputs (two runs, best of 21): the text went from 1.16–1.17× to 1.09× at level 1 and
+from 1.13–1.14× to 1.08× at level 3, the binary from 1.18–1.19× to 1.12–1.14× and from 1.19–1.21× to 1.15×.
+
+- **No decoder's tables in the encoder.** format's `spread` and `tree_weights` are enough: `states.rt`
+  makes the FSE words from the distribution, and `codebook` the Huffman codes from the weights, both
+  proved against the twins. The predefined tables are made only for the first block that uses them.
+- **No check of an FSE state.** `Placed` (`proofs/Placing.antt`) proves that from each next state the tables
+  find a state of the symbol that leads to it. What is left to check is made once a block: that each code
+  that the block uses has states (`covered`).
+- **The unproved builders** (`custom.rt`, `huffman.rt`) work on fixed arrays, and their results are still
+  read back by proved code.
+- **Small things:** literals copied 16 bytes at a time, tables of codes for short lengths, one branch
+  less in `offset_value`.
+
+## Phase 2: another output at levels 5 to 15
+
+The rules, every idea tried with its figures, and the looks at validation are in [TUNING.md](TUNING.md). The levels of
+`compress_level` after it ([phase 6](#phase-6-libzstd-157) changed levels 1 to 4 since, and [phase 7](#phase-7-levels-5-to-15-on-rows) 5 to 15):
+
+| Level | Search | Parameters |
+|---|---|---|
+| 1, 2 | libzstd's fast | libzstd's |
+| 3 (default), 4 | libzstd's double fast | libzstd's |
+| 5, 6, 7, inputs over 256 KB | libzstd's lazy, lazy2, lazy2 | ours: tables of 2^18 entries, and 4, 4 and 8 tries |
+| 5 to 7, smaller inputs, and 8 to 10 | libzstd's greedy, lazy or lazy2 | libzstd's |
+| 11 to 15 | ours, `cheapest.rt` | ours: tables of 2^20 entries at most, and 4, 8, 16, 32 and 128 tries |
+
+The window is never larger than libzstd's at the level. Inputs of 4 GiB or more have the levels that they had.
+
+- **The cheapest way** (`cheapest.rt`). Going forward, it keeps the cheapest way to reach each of the next bytes (up
+  to 4,096), by the estimated bits of literals, lengths and offsets from what was written before, plus 4 bits a
+  sequence for the decoder's time. At a byte it tries the three recent offsets, the last position with the same
+  4 bytes, and a chain of those with the same 7. The idea is libzstd's optimal parsers', but it isn't a port. Only
+  bounds and termination are proved of all that; `cheapest` counts each match again before it writes it, which
+  is all that the proof of `Executes` needs (`proofs/Cheapest.antt`).
+- **Positions ahead** (`lazy.rt`). Unless `EXACT` (with it too since phase 5), `find` puts up to 128 positions in the tables at once, so that the
+  processor loads their entries side by side. Levels 5–10 write the same bytes for that but for a few links that
+  are overwritten sooner (0.03% at most in a kind), in 6–9% less time.
+
+Time over libzstd 1.4.8's same level, and size over phase 1's (development files, by kind and then overall):
+
+| Level | Time before | Time after | Size over before |
+|---|---|---|---|
+| 5 | 1.080 | 1.081 | 0.982 |
+| 6 | 1.071 | 1.032 | 0.984 |
+| 7 | 1.058 | 0.985 | 0.995 |
+| 8 | 1.033 | 0.941 | 1.000 |
+| 9 | 1.033 | 0.951 | 1.000 |
+| 10 | 1.046 | 0.968 | 1.000 |
+| 11 | 0.966 | 1.048 | 0.989 |
+| 12 | 0.928 | 0.898 | 0.984 |
+| 13 | 0.771 | 0.665 | 0.988 |
+| 14 | 0.663 | 0.595 | 0.986 |
+| 15 | 0.593 | 0.626 | 0.982 |
+
+These are averages: logs take 1.5 to 2.2 times as long as before at levels 11 to 15 (one file 3.3 times at level 11), for 2.5–4% less output, and one 64 KB
+piece of a SQLite file is 8–10% larger. Decompression is 1–3% slower at levels 11–15 on
+average, and 6–9% on databases, numbers and x86 code, and faster at levels 5 to 7.
+
+## Phase 3: levels 1 to 4 in less time
+
+The output is the same byte for byte. [TUNING.md](TUNING.md) has the figures, a table that accounts for the gap, and
+every idea tried.
+
+- **The searches write into `Slots`** (`fast.rt`): room for a whole block, not initialized, so that no write tests for room or
+  moves a length in memory. `proofs/Slots.antt` and `Kept` (`proofs/Invariants.antt`) say that the first slots hold what was written.
+- **Nothing is copied on the way out** (`lib.rt`): a block appends itself to the output, and its bitstreams are made in one buffer,
+  `room`, that is cleared once for the whole input.
+- **A profile** (`compress/profile.txt`): how often each block of code ran, which decides what the compiler
+  keeps in registers. It needs `whole_program = True`, since the functions have other shapes without it. Neither
+  touches the theorem. When `encoder/src` changes much, remake it:
+  `zstd/tests/profile/make.sh NEW`, and then `zstd/tests/profile/merge.py zstd/compress/profile.txt NEW`, which keeps the old counts of what hasn't changed. A stale one costs only speed.
+
+## Phase 4: levels 1 to 4, with less work at run time
+
+[TUNING.md](TUNING.md) has the figures, every idea tried and what is left.
+
+- **What the tables hold is proved** (`specs.Below`, `proofs/Earlier.antt`): every entry of `fast`'s and `double_fast`'s tables is 0 or
+  below the position searched. Until then the test `m < ip` was itself the proof that a candidate can be read, and one that failed it would
+  have been passed over. Now no candidate is tested for that, and its bytes are compared before anything is known of it, which leaves one branch where there were two or three. Most
+  of the gain comes from this order. The test `m > lowest` stays: it says which matches libzstd takes, and has nothing to do with safety.
+- **Two recent offsets in place of three** (`fast.rt`, `specs.Known`): the searches of levels 1 to 4 write a match from a table as a new offset, even
+  if it is at a recent one, as libzstd does. Then their two offsets are the decoder's first two, and the third only appears in the proof: whatever it is before, there
+  is one after. `levels::search`, `compressed` and `block` say so for every triple `real` of which `rep` is what is known. This changes the output of levels 1 to 4.
+- **Sections go straight into the output** (`literals.rt`, `sequences.rt`, `lib.rt`), after 3 bytes for the Block_Header, which is filled in last. If the block turns out to be too long the output is cut back.
+- **Short lengths' codes** are a word each in a table (`codes.rt`), with their extra bits.
+- **The program** (`compress/src/main.rt`) reads into a buffer of 256 MB of address space, of which only what is used is ever touched, and leaves the input to the system at its end.
+
+## Phase 5: `--exact`, without decoding what it wrote
+
+[TUNING.md](TUNING.md) has the figures. `exact` decoded each frame that it made, with format's proved `decode`, and compared; that was nearly
+all of its extra time. Now each writer promises what the decoder makes of its bytes, and `proofs/Exact.antt` puts that together.
+What is chosen (the table modes, Huffman lengths, costs) is still unproved, and so is that it is libzstd's choice.
+
+- **What the decoder holds goes from block to block.** A block may use the tree or a table of an earlier one (Treeless_Literals_Block,
+  Repeat_Mode). `Entropy` in `exact.rt` has what the encoder knows of them, `none` for nothing (`specs.Held`, `HeldTables`), and
+  `specs.ExactStep` says what a block makes of a decoder's state of which that is true. Raw and RLE blocks, and a block that is
+  given up, leave it as it is.
+- **`exact_fse.rt` and `exact_huf.rt`** write their bitstreams with the proved `sequences::encode` and `literals::stream`. A description of a table
+  or tree is still read back once, by format's `description` or `tree_weights`; that is the only check at run time of what was written.
+- **The smaller frames of libzstd** (`proofs/Room.antt`, `Open.antt`): a frame that is one segment of less than 128 KiB has a smaller
+  Block_Maximum_Size, so what runs with 128 KiB of room is shown to run with less if it fits. Each kind of header has a lemma.
+- **Positions ahead for `EXACT` too** (`lazy.rt`). `find` keeps the links that the positions ahead took the place of (`lost`, 128 of them),
+  follows them where libzstd's chain still has them, and `skip` takes the positions back that libzstd never puts in.
+  So the candidates are the same ones. That is tested, not proved, as for the rest of the search.
+
+`Inexact::Failed` is still there, for the checks above (and for sizes that libzstd would refuse). No input is known that reaches it, but that none
+does isn't proved.
+
+## Phase 6: libzstd 1.5.7
+
+1.5.7 writes other bytes than 1.4.8 (only 3 to 23 of our 62 development files come out the same, by level), so `--exact` takes the version. [TUNING.md](TUNING.md) has the
+measurements of the other half of the phase, `compress_level` against 1.5.7.
+
+### `--exact=1.5.7`
+
+What differs from 1.4.8, and where it is ported to (the searches of [levels 5 to 15](#levels-5-to-15) came later):
+
+- **The searches** (`fast157.rt`): `ZSTD_compressBlock_fast_noDict_generic` and `ZSTD_compressBlock_doubleFast_noDict_generic`. Their contracts are those of `fast.rt`'s
+  searches, and proved: the sequences give the bytes back, whatever the tables hold.
+- **Blocks shorter than 128 KiB** (`presplit.rt`, from `zstd_preSplit.c`). A full block may end early if at least 3 bytes were saved so far. `fast` compares
+  the bytes' counts at the borders and in the middle (32, 64 or 96 KiB); the others compare each 8 KiB with those before, by a sample: double fast of each
+  43rd byte, greedy and lazy of each 11th pair of bytes, lazy2 and btlazy2 of each 5th.
+  Of the place it is proved only that it is within the block. The frame's bound (`specs.stored_size`, 3 bytes for each 128 KiB) still holds, since the header of the block
+  that is added is paid for by the savings: that is the frame's invariant in `proofs/Exact.antt`.
+- **Literals** (`exact_huf.rt`): a look at the first and last 4 KiB before 40,960 or more of them are counted, where there are 20 for each sequence;
+  and `HUF_sort` puts bytes that are as frequent as each other in another order, which quicksort leaves where a bucket has more than 8.
+- **Sequences** (`exact_fse.rt`): the rule against sections that decoders up to 1.3.4 misread counts fewer bytes.
+- **Parameters** (`LIBZSTD_157` in `levels.rt`): level 4 is greedy up to 16 KB and for 128 to 256 KB.
+
+As before, what is written is proved to decode, and that it is libzstd's is only tested. `tests/exact.py` has inputs for the new branches (`splits`), found with gcov on
+a build of 1.5.7. The raw block that the last rule makes of a section under 4 bytes is reached by lazy searches only (`last_repeats` in `tests/exact.py`): when all sequences
+are repeats and the literal lengths are 1, 1, …, 1, 0. In 1.4.8, which counts more bytes, it would take a match of 3 bytes, which none of its ported searches finds.
+
+### Levels 5 to 15
+
+`lazy157.rt` is `ZSTD_compressBlock_lazy_generic` with the three ways to find a match, one `Finder` for all; `lazy::<N>` is compiled for each of its widths:
+
+- **Rows** (`in_rows`, widths 16, 32, 64 by the search log; greedy, lazy and lazy2 over 16 KB). The hash gives a row and a tag of 8 bits. A row is a circle that is filled
+  downwards; its place 0 holds no position, and that place's tag is where the circle's newest entry is. `hits` compares all tags at once, and the mask, turned to start at the newest, is followed
+  up to `tries` entries. The hash has 1.5.7's salt of a context's first frame.
+- **Hash chains** (`in_chains`, width 1): the same up to 16 KB.
+- **Trees** (width 2, btlazy2): 1.4.8's, in `lazy.rt`. One difference: its mark for "unsorted" is also the index of position 0 in 1.4.8, but of none in 1.5.7 (`Tables::unsorted`).
+
+Lazy skipping: a search that found nothing for so long that it steps by more than 8 stops putting the positions between in the tables (`skipping`). And after a
+match of more than 384 bytes only its first 96 and last 32 positions go in the rows; at the start of a block, at most the last 192 of those far behind (`start`).
+libzstd's cache of hashes changes no output and isn't ported. In place of its prefetch, `fetch` writes a 0 to the unused place of the row 8 positions ahead. (Phase 8, below, has a real one for large tables.)
+
+**What the proofs rest on.** The `Finder`'s invariant is that its tables have the sizes that its logs say, and that each entry is a position plus 1 that is at most `next`
+(`specs.Below`), with `next` at most the position searched. So a candidate lies before it, and its bytes are read without a test. Nothing is claimed of tags and hashes: they are hints, and `count_first` counts
+each match in the data. That `next` isn't past the block's start is tested once for each block (`search` in `levels.rt`). Of the split it is proved only that it is a block's size. The rest
+(skipping, tie-breaks, parameters, salt) could be wrong and the frame would still decode: only the tests say that it is libzstd's.
+
+An `as` that narrows is an obligation, and the build without proofs assumes that it holds: `h as u8` for `h % 256` gave wrong frames there until the proofs were run.
+
+### Levels 16 to 22 and below 0
+
+btopt, btultra and btultra2 start at level 16 over 256 KB, at 13 from 16 KB on, and at 11 up to 16 KB. The search gives Offset_Values and lengths, and nothing of it is trusted:
+
+- **The parser** (`opt157.rt`): `ZSTD_compressBlock_opt_generic` with its statistics (`Stats`, kept from block to block) and prices in 1/256 bit. `plan` is one
+  turn of its loop, over at most 4,096 bytes, and `way_back` reads its sequences off. btultra2 looks at its first block twice, the first time for the statistics only.
+  In libzstd's code, `if (lastStretch.litlen > 0) {…} {…}` has no `else` between the blocks, and so does the port. Prices are looked up in tables for short lengths, which changes no choice.
+- **The trees** (`update`, `all_matches`): each position's matches, each longer than the one before; and for a minimum of 3 bytes, a table with the last position of each hash of 3 bytes.
+- **Long-distance matches** (`ldm157.rt`), for a window log of 27, which is level 22 for inputs of more than 2^26 bytes, and nothing else: `ZSTD_ldm_generateSequences` makes them for each block before its search,
+  and the parser gets the one that covers a position among its candidates. `ZSTD_ldm_gear_reset` computes a hash and doesn't keep it, so 1.5.7 starts each jump with the old one; and the splits that were
+  found in the batch before a jump, but lie in it, are dropped. The port does both.
+- **Blocks split after the search** (`postsplit.rt`), for a window of 2^17 bytes or more, so inputs of more than 64 KiB: 300 sequences or more are halved, and the halves again, as long as the estimated sizes
+  (`guess` in `exact_huf.rt` and `exact_fse.rt`) say that it is worth it. A part may be written raw, though it had sequences. Then the decoder's recent offsets aren't the search's any more, and a repeat in a later part may have to be written as a new offset.
+  `replay` follows both.
+- **Parameters**: `LIBZSTD_157`, all 22 rows for the 4 size classes, adjusted to the size: the window log is at most that of the size (rounded up), the hash log at most 1 more, the tree's log too.
+- **Negative levels** (`exact_fast`, `--fast=N`): the fast search with row 0 of the size's class and a first step of N + 1, and literals always raw. Below -131072 they are that one. `fast157::fast::<LEAPS>` is compiled apart for them, since a step that isn't a
+  constant cost levels 1 and 2 of `--exact=1.5.7` 2 to 3% of their time.
+
+**What the proofs rest on.** `replay` (`replay.rt`, `proofs/Replay.antt`) goes over the sequences: it finds each offset, counts the match in the data, and gives the sequences and literals with the proof that they give the bytes back from the decoder's
+recent offsets (`Executes`). If one weren't a match it would return none, and `exact` fails (`Inexact::Failed`). So of `opt157.rt`, `ldm157.rt` and `postsplit.rt` it is proved only that they end and stay in bounds: their tables keep their sizes, and no index leaves them. The rest is as at the other levels: the writers' promises, block by block (`exact-part-run-requires`, `exact-parsed-blocks-*` in `proofs/Exact.antt`).
+
+**The size.** libzstd's rule for early ends of blocks (3 bytes saved before) covers `presplit.rt`'s blocks, but `postsplit.rt`'s are split by estimate alone, so nothing there says that their headers are paid for. `parsed` in `exact.rt` compares the frame's size with
+`stored_size` at the end, once, and fails if it is larger. No input is known that is.
+
+**`sequences.rt`** is shared with `compress_level`. A window of 2^25 bytes and more has Offset_Codes 25 to 27, so `of_code` goes to 2^28, and `specs.Coding`, an internal contract, says at most 27 where it said 24.
+Where the extra bits don't fit in the word, `encode` now empties it twice, in a function of its own (`spill`), without which blocks took 1% longer at the old levels.
+
+**Coverage** of `--exact=1.5.7` (`is_covered_at_1_5_7` in `compress/specs`):
+
+| Levels | Inputs |
+|---|---|
+| below 0 (`--fast=N`), 0 to 22 | all |
+| 23 to 99 | none, though libzstd takes them for 22 |
+
+### `compress_level`
+
+Levels 1 to 4 keep our form of 1.4.8's searches, which was faster than 1.5.7's, but have parameters of our own (`FASTER` in `levels.rt`), put two more positions in
+double fast's long table (`EXACT` turns that off for 1.4.8), and leave literals raw that promise little (`quick` in `literals.rt`). Levels 5 to 15 write the bytes they did.
+
+### Tests
+
+| `tests/exact.py`, all with libzstd's bytes, after levels 5 to 15 | 1.4.8 | 1.5.7 |
+|---|---|---|
+| Fixed inputs | 5,796 frames | 5,796 |
+| Made up, 2 seeds of 3,000 inputs | 14,335 | 14,335 |
+| Larger than the window | 30 | 30 |
+
+After all levels of 1.5.7 (`exact157-full`), again with no difference: `--exact=1.5.7` at -131072, -300, -20, -3 to 22 for 19,520 frames of the fixed inputs, 29,032 made up ones of seed 90210,
+56 larger than the window, and 15 of 64 to 150 MB (`--huge`), of which 7 are at level 22, on both sides of 2^26 bytes; and the 62 development files at 29 levels.
+By hand, the largest inputs covered (zeros, then 30 MB of text and programs), at levels 19 and 22, and 18 and -1, are the same too.
+gcov on a build of 1.5.7, with these inputs, says what of the code ported here they don't reach. All of it looks unreachable from `ZSTD_compress`, by reading:
+
+- `zstd_opt.c`: the literals or the match of a long-distance sequence that go past the block's end (969–972, 983–984), as each block has sequences of its own; a last stretch without a match (1423–1424); a full list of matches (the last test in 1011).
+- `zstd_ldm.c`: a candidate whose hash and 32 more bits agree but that is shorter than 32 bytes (449), which would take a collision in XXH64; a full list of sequences (479).
+- `zstd_compress.c`: errors, dictionaries (`FSE_repeat_valid`), and the index reduction, which [`tests/renumber.py`](#inputs-of-any-size) reaches. If `HUF_writeCTable` failed in an estimate of a part's size, libzstd would fail; `guess` says "don't split". That is a difference, though no input is known that gets there.
+
+The repeats that are written out after a raw part (4087–4088) were not reached by any input until `raw_parts` in `tests/exact.py` was made for them.
+
+## Inputs of any size
+
+libzstd's tables hold indexes of 32 bits. So before a block whose end has an index over 3500 MiB (`ZSTD_CURRENT_MAX`), libzstd 1.5.7 lowers them all. `--exact=1.5.7` does the same since the build `exact157-large`.
+
+**What libzstd does.** `ZSTD_overflowCorrectIfNeeded` runs once for each block, after its size is chosen.
+
+- An index is the position plus 2, and at btultra2's levels plus the length of the first block too, as that is gone over twice.
+- The new index of the block's start is `(index mod 2^cycleLog) + (max(2^cycleLog, 2) if that is below 2) + max(2^windowLog, 2^cycleLog)`, where cycleLog is the chain log, less 1 from btlazy2 on. All indexes fall by the difference.
+- `ZSTD_reduceIndex` takes it from the hash table, the chain table or trees (not for `fast`, nor with rows, which have none) and the table for 3 bytes: an entry below the difference plus 2 becomes 0. btlazy2 keeps its mark for "unsorted". `nextToUpdate` falls too, to 0 at least.
+- The long-distance table has a window of its own, which `ZSTD_ldm_generateSequences` corrects by chunks of 1 MiB, of which each block is one, with a cycleLog of 0; there an entry below the difference becomes 0.
+- Hash chains of greedy to lazy2, which libzstd uses for windows up to 2^14 bytes only, never get there, since such a window means an input that small. `Finder::lower` lowers them all the same, and no test can compare that.
+- Nothing else depends on such a size: `ZSTD_compress` gives the whole input to one call. The header has 8 bytes for the size from 2^32 - 1 on, as it had here. `ZSTD_MAX_INPUT_SIZE` is over 2^63, more than a slice can have.
+
+**Here** (`renumber.rt`, `Matcher::renumber`, `Far::find`) the tables' positions are counted from `Matcher::from`, which moves up as libzstd's `base` does. The searches get the input from that byte on, up to the block's end. So they are
+the same code with the same contracts as before, they never see a position of 2^32, and the only cost below the limit is a comparison for each block. Our entries are 1 or 2 less than libzstd's indexes, so an ordinary subtraction that stops at 0 clears those that libzstd
+clears, or one that is out of the window anyway. The limit, the largest window and the one that turns long-distance matching on are parameters (`Limits`) of `exact_limited`, for the tests; `exact` and `exact_fast` give libzstd's own (`LIMITS`), and what is proved is proved for any.
+
+**Proved** (`proofs/Renumber.antt`): that lowered tables hold only earlier positions (`Below`), and that sequences which give a block from the part of the input after `from` give it from the whole input too (`executes-in`). With these, `decodes` and `short` hold with no
+bound on the size, and the public contracts are as they were. `levels::search_exact` has `search`'s contract. That the frames are libzstd's is tested, not proved, as before. `renumber` leaves everything as it is where its arithmetic would not work out (a limit lower than the window
+and two blocks); with `LIMITS` that can't happen, which isn't proved.
+
+**Tests.** `tests/renumber.py` builds a copy of 1.5.7 with those three constants in variables, and lowers them, so that inputs of some MB are corrected many times. `--often` compares with libzstd's own test build, `ZSTD_WINDOW_OVERFLOW_CORRECT_FREQUENTLY`, too, which corrects at other moments. libzstd's
+frames are the same with it: a correction isn't meant to show in the output. So these tests say that ours loses nothing, but they would hardly notice one that comes a block early or late. `tests/exact.py --large` has the real limits.
+
+| All with libzstd's bytes | Frames | Corrections |
+|---|---|---|
+| `renumber.py`, 26 levels of all strategies, seed 2 (12 inputs a level) and 101 (25), with `--often` | 324 + 675 | 2,171 + 4,130, and 142 + 277 in the long-distance table |
+| `renumber.py --wide`, seed 9: libzstd's own windows | 11 | 47, and 5 there |
+| `exact.py --large`: levels -100, -1 and 1 to 22 past the limit; 1, 3, 7, 9, 13, 16, 18, 19 and 22 at the last size without a correction and the first with one; 1 and 3 from 2^32 - 2 to 2^32 bytes; 9, 15, 17 and 22 past 2^32; 1, 3, 5 and 9 at 7.4 GB, which is corrected twice | 60 | 1 in each past the limit, 2 at 7.4 GB (by the formula, not counted) |
+
+Each of the large frames was decoded by our `decompress` and by libzstd 1.4.8, and compared with the input. Of 14 breaks of the port, made one at a time (a table left as it is, a wrong cycle or window, an entry lowered by 1 too much), `renumber.py` noticed 13. The other was
+the chain of `Finder::lower`, which can't get there.
+
+**Time.** Below the limit there is no difference from `exact157-full` that is larger than the noise, with a new `profile.txt`; with the old one, `--exact=1.5.7` took up to 1% longer.
+
+On varied data, as processes from a file to a file, the better of 2 runs, and the peak of memory:
+
+| Input | Level | `exact157-large` | libzstd 1.5.7 |
+|---|---|---|---|
+| 3.6 GB (no correction) | 1 | 13.5 s, 5.3 GB (`exact157-full`: 12.7 s; in 8 more rounds in turn, both 12.2 s) | 11.3 s, 4.6 GB |
+| 4.5 GB | 1 | 18.0 s, 9.7 GB | 13.9 s, 5.8 GB |
+| 7.4 GB | 1 | 27.4 s, 10.6 GB | 23.1 s, 9.5 GB |
+| 4.5 GB | 3 | 23.3 s, 9.5 GB | 18.8 s, 5.6 GB |
+| 7.4 GB | 3 | 35.8 s, 10.3 GB | 30.6 s, 9.1 GB |
+
+What we take more for 4.5 GB is the reading: the buffer of zlib's `cli` crate is copied when it grows, and there is a moment with two of 4 GB. `exact157-full` without `--exact` has the same peak there.
+
+`exact.py --large` takes 75 minutes, a third of them for level 15 at 2^32 bytes, and 20 GB of disk.
+
+## Phase 7: levels 5 to 15 on rows
+
+[TUNING.md](TUNING.md) has the figures, every idea tried and what is left. The levels from 5 on, whatever the input's size up to 2^64:
+
+| Level | Up to 256 KB | Over 256 KB |
+|---|---|---|
+| 5, 6, 7 | libzstd's greedy, lazy or lazy2 on chains, its parameters | lazy, lazy2, lazy2 on rows: 2^18, 2^18 and 2^19 positions, 16 to a row, 16 tried |
+| 8, 9 | the same | lazy2 on rows: 2^20 positions, 16 and then 32 to a row, all tried |
+| 10 | the same | the cheapest way: 2^19 positions, 16 to a row, 8 tried, `skip` 4 bits |
+| 11, 12 | the cheapest way: 2^20 positions at most, 16 to a row, all tried, `skip` 4 and 2 bits | the same |
+| 13, 14, 15 | the cheapest way: 2^20, 2^20 and 2^21 positions at most, 32 to a row, all tried, `skip` 2, 0 and 0 bits | the same |
+
+The window is at most 2^22 bytes. `skip` is how much dearer the next byte has to be than this one for matches to be looked for here.
+
+- **Rows** (`rows.rt`). Where a chain leads from candidate to candidate, each a wait for memory, a row has the last 8, 16 or 32 positions with a hash side by side, each with 8 more bits of its hash, in a word of 32 bits. One
+  subtraction of vectors gives how far back they all are, and which have the tag. The word holds 24 bits of the position, more than the window has, so inputs of 4 GiB and more need nothing special. In place of a prefetch, the place of the oldest
+  position is cleared as soon as the hash is known, 32 positions ahead (and since phase 8 the first line of a row of 32 positions is asked for too).
+- **What is proved.** Of the rows only that they keep their size. A distance from them is tested to be at least 1 and within the input and the window, which is all that reading the bytes needs, and each match is counted from its first byte
+  (`rows::find`; its contract is `lazy::find`'s). `rows::lazy` is then proved like `lazy::lazy` (`proofs/Rows.antt`), and `cheapest` as before. So `compress_level` has the contract that it had: the frame decodes to the data, and is no longer than `stored_size`.
+  Which match is chosen, that the levels are ordered, and the speed are measured, not proved.
+- **Early ends of blocks** (`presplit.rt`, `Matcher::splits`). From level 5, a full block may end at a multiple of 8 KiB where the bytes change, by 1.5.7's sampling for double fast. The header of the block that is split off must fit in what was saved so far
+  (`out.len() + 3 <= start`), so the bound on the size holds as it did.
+- **`least`** (`lazy.rt`): once a match is found, the next search looks only for those long enough to replace it. The same bytes, a little sooner, in `--exact=1.4.8` too.
+
+## Phase 8: a prefetch in assembly
+
+The same bytes at every level, in less time where the tables are larger than the processor's caches. [TUNING.md](TUNING.md) has the figures and all that was tried. Rattle's only prefetch is an instruction of an `asm fn`, which is
+never inlined, and whose stack arguments are copied once more; so each of these does the work of a whole loop or of three prefetches, and takes many numbers in one array:
+
+- **`ahead`** (`rows.rt`, rows of 32 positions: levels 9 and 13 to 15 over 256 KB, 13 to 15 below): the loop that hashes the next positions and clears the last place of each one's row, with a prefetch of the row's first line. (Since phase 9 it clears nothing, and asks for both lines.)
+- **`advance`** (`lazy157.rt`, tables of more than 2^19 entries): puts the positions before the one searched in the rows, and asks for the row 8 positions after each. The const generic `FAR` chooses between it and the old `fill` and `fetch`, once for each block: a test inside the search cost small inputs 2 to 5%.
+- **`ask`** (`lazy.rt`, tables of more than 2^19 entries): for the binary trees of btlazy2 (`lazy.rt`) and of the optimal parsers (`opt157.rt`), the hash table's entry for the position 8 later, and for the one 4 later the first node and the first bytes. It changes nothing.
+
+Also `push8` (`rows.rt`): in a gap of 16 positions or more, 8 positions side by side with the same hash go in their row at once, as in a run of one byte.
+
+**What is proved.** Of `ahead` and `advance`, that the machine code makes exactly what their contracts say, which is what the loops before did; it stays in the tables and the data, and keeps the caller's registers (`proofs/Ahead.antt`, `proofs/Advance.antt`). Of `ask`, that it reads
+only what is there and writes nothing (`proofs/Ask.antt`). A prefetch itself needs no proof: in Rattle's model of the processor it does nothing at any address. This adds nothing to trust beyond that model. An `asm fn` with `shrx` is for
+`x86-64-v3`, which the compressor needed before too. That the output is the same as before is tested, not proved; that it decodes to the data is proved as before.
+
+An unproved build runs an `asm fn`'s Rust-like body instead of its machine code, so `tests/loop` is a proved build now, or its times would be of something else.
+
+## Phase 9: the key by the price of a literal
+
+The searches of levels 1 to 9 find candidates by a hash of the next few bytes, and how many bytes is a choice: a hash of 4 finds more, a hash of 7 finds long matches sooner. Which is better depends on the data, and one number tells it well: what a literal has cost so far, in bits. Over 256 KB, `Matcher::priced`
+(`levels.rt`) works it out after each block from the size of its literals section, in a mean that forgets, and chooses the next block's key (`key_at`); before the first block, `Matcher::sample` counts the values in 2 KB of the data.
+
+| A literal costs | Level 1 | Level 2 | Levels 3 and 4 (short hash) | Levels 5 to 9 |
+|---|---|---|---|---|
+| over 6.5 bits: machine code, pictures, most numbers and databases | 6 bytes | 6 | 4 | 4 |
+| in between | 7 | 6 (7 below 5.2 bits) | 5 (6 below 5.2 bits) | 6 |
+| under 4.3 bits: logs, tables, DNA | 8 | 7 | 7 | 7 |
+
+- **When the key changes**, the rows get their last 128 KiB of positions again (`Rows::rekey`). The tables of the fast searches stay as they are: what they hold is still before the block, which is all that is proved of them, and a candidate is compared before it is used.
+- **`ahead`** (phase 8) takes the key as an argument, and asks for both lines of a row of 32 positions in place of clearing its last place. Its contract is now about the hashes only.
+- **What is proved** is what was: the contracts of `compress_level` and of the searches are the same. That the key is a good one is measured, in [TUNING.md](TUNING.md).
+- `--exact` doesn't adapt, and writes the same bytes as before.
+
+## Phase 10: fewer page faults
+
+The kernel gives a page of a new table at the first access to it. If that is a store, it is one fault. If it is a load, the page is a shared one of zeros, and the first store to it is a second fault, some 0.7 µs each here. A search loads from its tables before it stores, so each table cost two
+faults for every 4 KB. `fresh::zeros` (`encoder/src/fresh.rt`) makes a table of zeros and stores a 0 in each of its pages; its contract is that the table is `replicate n 0`, as before, which `proofs/Fresh.antt` proves. The tables of the fast searches, of the chains and trees (`lazy.rt`), of
+1.5.7's rows and chains (`lazy157.rt`), and the rows of 32 positions (levels 9 and 13 to 15) are made so. Rows of 8 and 16 aren't: `look` stores in them first.
+
+- **What was slow**: phase 9 had taken out the 0 that `ahead` wrote to each row, and with it the store that came first: 1000 faults more at level 9, 0.7 ms, or 11 to 12% of the time on average on files of 256 KB to 4 MB that gained nothing by phase 9.
+- **What it costs**: inputs that touch few pages of their tables, such as one byte repeated, pay for all: up to 2 ms at level 9 and above, up to 0.4 ms below.
+- The bytes are the same at every level and mode.
 
 ## Notes for later stages
 

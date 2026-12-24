@@ -13,7 +13,7 @@
    when a write fails.
 5. The same at each level, `compress -0` to `compress -15`; the sizes are printed beside libzstd's
    at the same level.
-6. `compress --exact`: byte for byte what libzstd's `ZSTD_compress` writes at the same level, wherever
+6. `compress --exact=VERSION`, for 1.4.8 and 1.5.7: byte for byte what that `ZSTD_compress` writes at the same level, wherever
    `encoder::covers` says so, and a warning on standard error elsewhere, which may fail to be written.
    Without `--exact`, no warning. The inputs, and more ways to run them, are in `exact.py`.
 
@@ -403,13 +403,12 @@ def main():
     failures += wrong
 
     # ---- the byte-exact mode
-    assert exact.z.ZSTD_versionNumber() == 10408, "the exact mode is that of libzstd 1.4.8"
     if args.quick:
-        failures += exact.run(COMPRESS, exact.fuzz(args.seed, 300), f"--exact, made-up inputs of seed {args.seed}")
+        failures += sum(exact.run(COMPRESS, exact.fuzz(args.seed, 300, v), f"--exact, made-up inputs of seed {args.seed}", v) for v in exact.VERSIONS)
     else:
-        failures += exact.run(COMPRESS, exact.fixed(), "--exact, fixed inputs")
-        failures += exact.run(COMPRESS, exact.fuzz(args.seed, 1000), f"--exact, made-up inputs of seed {args.seed}")
-        failures += exact.run(COMPRESS, exact.big(), "--exact, inputs larger than the window")
+        failures += sum(exact.run(COMPRESS, exact.fixed(v), "--exact, fixed inputs", v) for v in exact.VERSIONS)
+        failures += sum(exact.run(COMPRESS, exact.fuzz(args.seed, 1000, v), f"--exact, made-up inputs of seed {args.seed}", v) for v in exact.VERSIONS)
+        failures += sum(exact.run(COMPRESS, exact.big(v), "--exact, inputs larger than the window", v) for v in exact.VERSIONS)
     failures += exact.options(COMPRESS) + exact.warnings(COMPRESS)
 
     print("FAILED" if failures else "PASSED")

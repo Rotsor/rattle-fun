@@ -9,19 +9,27 @@
 //! plus 1, and 0 marks an empty entry of a table), and `prefixStartIndex` is `lowest + 1` here, so
 //! that `matchIndex > prefixStartIndex` is `m > lowest`. The tables hold positions as `u32`.
 //!
-//! Nothing is proved of the tables: each candidate is checked, to be after `lowest` and before the
-//! position, and to have the same first 4 or 8 bytes (`same4`, `same8`), and each match is counted
-//! a word at a time (`count`), so that `Repeats` holds whatever the tables hold. libzstd checks the
+//! Of the tables it is proved that an entry other than 0 is below the position searched
+//! (`specs.Below`, the clauses named `earlier`), and of the two repeat offsets that they are at most
+//! the position, and of the first that it isn't 0. So no test asks for that, and a candidate's bytes can
+//! be read before anything is known of it: `same8(data, il, ip) && il > lowest` has the test that decides nearly always first. The test
+//! after it stays, since it isn't about safety: an entry of 0 is an empty one, or the first position,
+//! which libzstd doesn't use either. Which position with its hash an entry holds isn't proved, nor needed:
+//! the candidate has the same first 4 or 8 bytes (`same4`, `same8`), and each match is counted a word at
+//! a time (`count`), so that `Repeats` holds whatever the tables hold. libzstd compares the
 //! same bytes. Its two repeat offsets, `offset_1` and `offset_2`, are kept as it keeps them and
-//! carried from block to block by the caller; the Offset_Value of each match comes from the
-//! decoder's three recent offsets (`offset_value`), which differ from libzstd's two once a match
-//! from a table is at a recent offset, as libzstd writes it as a new offset. With `EXACT`, for
-//! `exact.rt`, the Offset_Values are libzstd's too (`value_of`).
+//! carried from block to block by the caller. The Offset_Values are libzstd's too (`coded`): a match from
+//! a table is written as a new offset, even if it is at a recent one, and one at a repeat offset as a
+//! repeat. So the two are always the decoder's Repeated_Offset1 and 2, except that the second is 0 here
+//! while it reaches back too far. No sequence uses Repeated_Offset3, so the code doesn't follow it: the
+//! clauses say that whatever it is before, there is some value that it has after.
 
-use core::slice::copy_chunk_at;
-use crate::matches::value_of;
+use core::slice::{chunk_at_mut, copy_chunk_at};
+use std::slot::{from_array, Slot, Slots};
 
 ghost { from Rattle.core.specs.Numbers.Bits use little_endian };
+ghost { from Rattle.core.specs.Unsafe.Slot use filled };
+ghost { from native.List use drop, take };
 
 /// libzstd's primes for the hashes of 4 to 8 bytes (`prime4bytes` to `prime8bytes`), each times
 /// 2^(64 - 8 · bytes) modulo 2^64, so that the high bits of the 8 bytes at a position times it are
@@ -71,7 +79,7 @@ pub fn same4(data: &[u8], c: usize, p: usize) -> bool
 
 /// Whether the 8 bytes at `p` are those at `c`
 #[inline(always)]
-fn same8(data: &[u8], c: usize, p: usize) -> bool
+pub fn same8(data: &[u8], c: usize, p: usize) -> bool
     requires { (c ≤ p) × (p + 8 ≤ length data.now) }
     ensures { result ≡ true → specs.Repeats data.now p (p - c) 8 }
 {
@@ -131,6 +139,59 @@ pub fn catch_up(data: &[u8], p: usize, c: usize, m: usize, anchor: usize, lowest
     (q, s, n)
 }
 
+/// Appends the bytes from `from` to `to`. Few of them are copied as 16, whatever their number, so that
+/// there is no branch on it.
+#[inline(always)]
+pub fn append(lits: &mut Vec<u8>, data: &[u8], from: usize, to: usize)
+    requires { (from ≤ to) × (to ≤ length data.now) }
+    ensures { lits.new ≡ lits.old ++ drop from (take to data.now) }
+{
+    let n = to - from;
+    if n <= 16 && data.len() - from >= 16 {
+        let len = lits.len();
+        lits.extend_from_slice(&data[from..from + 16]);
+        lits.truncate(len + n);
+    } else {
+        lits.extend_from_slice(&data[from..to]);
+    }
+}
+
+/// Writes the bytes from `from` to `to` at `at`, 16 at a time if the data goes on far enough, and
+/// so up to 16 more after them; gives the place after the last
+#[inline(always)]
+pub fn place(lits: &mut Slots<u8>, at: usize, data: &[u8], from: usize, to: usize) -> usize
+    requires { (from ≤ to) × (to ≤ length data.now) × (at + (to - from) + 16 ≤ length lits.old) × (at ≤ 131072) }
+    ensures next { result ≡ at + (to - from) }
+    ensures size { length lits.new ≡ length lits.old }
+    ensures bytes { take result lits.new ≡ take at lits.old ++ filled (drop from (take to data.now)) }
+{
+    let n = to - from;
+    if to + 16 <= data.len() {
+        put16(lits, at, copy_chunk_at(data, from));
+        if n > 16 {
+            let mut i = 16;
+            'chunks: while i < n {
+                put16(lits, at + i, copy_chunk_at(data, from + i));
+                i += 16;
+            }
+        }
+    } else {
+        for i in 0..n {
+            lits.put(at + i, data[from + i]);
+        }
+    }
+    at + n
+}
+
+/// Writes 16 bytes at `at`
+#[inline(always)]
+fn put16(lits: &mut Slots<u8>, at: usize, bytes: [u8; 16])
+    requires { at + 16 ≤ length lits.old }
+    ensures { lits.new ≡ take at lits.old ++ filled bytes ++ drop (at + 16) lits.old }
+{
+    *chunk_at_mut::<Slot<u8>, 16>(lits.as_mut_slice(), at) = from_array(bytes);
+}
+
 /// What the fast search finds at `ip0`, `m0` and `m1` being the tables' entries for `ip0` and
 /// `ip0 + 1`: Repeated_Offset1 at `ip0 + 2`, or a byte before; else the entry for `ip0`; else the
 /// one for `ip0 + 1`; each from the table caught up. Where it starts, where from, how many bytes
@@ -146,25 +207,27 @@ fn fast_match(
     lowest: usize,
 ) -> (usize, usize, usize, bool)
     requires { (anchor ≤ ip0) × (ip0 + 10 ≤ length data.now) }
+    requires earlier { (1 ≤ off1) × (off1 ≤ ip0) × (0 < m0 → m0 < ip0) × (0 < m1 → m1 < ip0) }
     ensures {
         0 < result.2 → (result.1 < result.0) × (anchor ≤ result.0) × (4 ≤ result.2)
             × (ip0 + 4 ≤ result.0 + result.2) × (result.0 + result.2 ≤ ip0 + 6)
             × specs.Repeats data.now result.0 (result.0 - result.1) result.2
     }
+    ensures repeat { 0 < result.2 → result.3 ≡ false → (anchor < result.0) × (result.0 - result.1 ≡ off1) }
 {
     let ip1 = ip0 + 1;
     let ip2 = ip0 + 2;
-    if off1 > 0 && off1 < ip2 && same4(data, ip2 - off1, ip2) {
+    if same4(data, ip2 - off1, ip2) {
         if data[ip1] == data[ip1 - off1] {
             return (ip1, ip1 - off1, 5, false);
         }
         return (ip2, ip2 - off1, 4, false);
     }
-    if m0 > lowest && m0 < ip0 && same4(data, m0, ip0) {
+    if same4(data, m0, ip0) && m0 > lowest {
         let (p, c, m) = catch_up(data, ip0, m0, 4, anchor, lowest);
         return (p, c, m, true);
     }
-    if m1 > lowest && m1 < ip1 && same4(data, m1, ip1) {
+    if same4(data, m1, ip1) && m1 > lowest {
         let (p, c, m) = catch_up(data, ip1, m1, 4, anchor, lowest);
         return (p, c, m, true);
     }
@@ -174,7 +237,7 @@ fn fast_match(
 /// The lowest position, less 1, that a match may start from in the block that ends at `end`, for
 /// a window of `window` bytes: libzstd's `prefixStartIndex` less 1
 #[inline(always)]
-fn lowest_of(end: usize, window: usize) -> usize {
+pub fn lowest_of(end: usize, window: usize) -> usize {
     if end > window { end - window } else { 0 }
 }
 
@@ -204,12 +267,32 @@ pub fn kept(off1: usize, off2: usize, saved: usize) -> (usize, usize) {
     (if off1 > 0 { off1 } else { saved }, if off2 > 0 { off2 } else { saved })
 }
 
-/// The literals and sequences of the bytes from `start` to `end`, the decoder's recent offsets
-/// after them from `rep` before, and libzstd's two repeat offsets after them from `offsets`
-/// before: ZSTD_compressBlock_fast with a table of 2^hlog entries, the hash of `key`, and a window
+/// The second of libzstd's two repeat offsets at a block's start, and the one that it puts aside: an
+/// offset that reaches back past the window or the input is 0 in the search, until another takes its place
+#[inline(always)]
+pub fn second_of(ip: usize, window: usize, offset: usize) -> (usize, usize)
+    ensures { (result.0 ≤ ip) × (specs.other result.0 result.1 ≡ offset) }
+{
+    let max_rep = if ip > window { window } else { ip };
+    if offset > max_rep { (0, offset) } else { (offset, 0) }
+}
+
+/// The Offset_Value of a match `d` back: a new offset from a table, else Repeated_Offset1 after some
+/// literals or Repeated_Offset2 after none
+#[inline(always)]
+pub fn coded(d: usize, from_table: bool) -> usize
+    requires { d < 2 ^ 32 }
+    ensures { result ≡ cond from_table (d + 3) 1 }
+{
+    if from_table { d + 3 } else { 1 }
+}
+
+/// The literals and sequences of the bytes from `start` to `end`, and the decoder's two most recent
+/// offsets after them, from `offsets` before. They are libzstd's two repeat offsets too. Of the third,
+/// which no sequence uses, only the proof knows that there is one: ZSTD_compressBlock_fast with a table of 2^hlog entries, the hash of `key`, and a window
 /// of 2^wlog bytes.
 #[inline(never)]
-pub fn fast<const EXACT: bool>(
+pub fn fast(
     data: &[u8],
     start: usize,
     end: usize,
@@ -218,24 +301,31 @@ pub fn fast<const EXACT: bool>(
     key: u64,
     wlog: usize,
     offsets: (usize, usize),
-    rep: (usize, usize, usize),
-) -> (Vec<u8>, Vec<(usize, usize, usize)>, (usize, usize, usize), (usize, usize))
+) -> (Vec<u8>, Vec<(usize, usize, usize)>, (usize, usize))
     requires {
         (start ≤ end) × (end ≤ length data.now) × (end - start ≤ 131072) × (length data.now < 2 ^ 32)
         × (1 ≤ hlog) × (hlog ≤ 32) × (length table.old ≡ 2 ^ hlog) × (wlog ≤ 32)
     }
-    ensures { specs.Executes data.now start end rep result.2 result.0 result.1 }
+    requires earlier { specs.Below table.old start }
+    requires offsets { (1 ≤ offsets.0) × ((offsets.0 ≤ start) ⊎ (offsets.0 ≡ 1)) }
+    ensures earlier { specs.Below table.new end }
+    ensures {
+        (third : ℕ) → (after : ℕ)
+            × specs.Executes data.now start end (offsets.0, offsets.1, third) (result.2.0, result.2.1, after) result.0 result.1
+    }
 {
-    // room for most blocks: the literals are at most the bytes, and a sequence seldom covers fewer
-    // than 8
-    let mut lits = Vec::with_capacity(131072);
-    let mut seqs = Vec::with_capacity(16384);
-    let mut reps = rep;
+    // room for every block: the literals are at most the bytes, with 32 more for `place`, and a
+    // sequence covers at least 4
+    let mut lits: Slots<u8> = Slots::with_capacity(131104);
+    let mut nl = 0;
+    let mut seqs: Slots<(usize, usize, usize)> = Slots::with_capacity(32769);
+    let mut ns = 0;
     let mut anchor = start;
     let window = 1usize << wlog;
     let lowest = lowest_of(end, window);
-    let mut ip0 = if start == lowest { start + 1 } else { start };
-    let (mut off1, mut off2, saved) = checked(ip0, window, offsets);
+    let mut ip0 = if start == lowest || start == 0 { start + 1 } else { start };
+    let mut off1 = offsets.0;
+    let (mut off2, saved) = second_of(ip0, window, offsets.1);
     'search: while ip0 + 9 < end {
         let current0 = ip0;
         let h0 = hash(data, ip0, key, hlog);
@@ -255,40 +345,39 @@ pub fn fast<const EXACT: bool>(
             off1 = p - c;
         }
         let ml = extend(data, p, c, m, end);
-        lits.extend_from_slice(&data[anchor..p]);
-        let (ov, after) = value_of::<EXACT>(p - c, p - anchor, reps, from_table);
-        seqs.push((p - anchor, ov, ml));
-        reps = after;
+        nl = place(&mut lits, nl, data, anchor, p);
+        seqs.put(ns, (p - anchor, coded(p - c, from_table), ml));
+        ns += 1;
         ip0 = p + ml;
         anchor = ip0;
         if ip0 + 8 <= end {
             table[hash(data, current0 + 2, key, hlog)] = (current0 + 2) as u32;
             table[hash(data, ip0 - 2, key, hlog)] = (ip0 - 2) as u32;
             // Repeated_Offset2 right after the match, as long as it goes on
-            'again: while ip0 + 8 <= end && off2 > 0 && off2 <= ip0 && same4(data, ip0 - off2, ip0) {
+            'again: while ip0 + 8 <= end && same4(data, ip0 - off2, ip0) && off2 > 0 {
                 let r = extend(data, ip0, ip0 - off2, 4, end);
                 let swapped = off2;
                 off2 = off1;
                 off1 = swapped;
                 table[hash(data, ip0, key, hlog)] = ip0 as u32;
-                let (ov, after) = value_of::<EXACT>(off1, 0, reps, false);
-                seqs.push((0, ov, r));
-                reps = after;
+                seqs.put(ns, (0, 1, r));
+                ns += 1;
                 ip0 += r;
                 anchor = ip0;
             }
         }
     }
-    lits.extend_from_slice(&data[anchor..end]);
-    (lits, seqs, reps, kept(off1, off2, saved))
+    nl = place(&mut lits, nl, data, anchor, end);
+    (lits.into_vec(nl), seqs.into_vec(ns), (off1, if off2 > 0 { off2 } else { saved }))
 }
 
 /// What the double fast search finds at `ip`, `il` and `is` being the long and the small tables'
 /// entries for `ip`: Repeated_Offset1 at `ip + 1`; else the long table's entry; else, if the small
 /// table's entry has the same 4 bytes, the long table's entry for `ip + 1` (which this puts there)
-/// or else the small one's; each from a table caught up. As `fast_match`.
+/// or else the small one's; each from a table caught up. As `fast_match`. Without `EXACT`, the long table gets
+/// `ip + 1` for a match from it too, as in libzstd 1.5.7.
 #[inline(always)]
-fn double_match(
+fn double_match<const EXACT: bool>(
     data: &[u8],
     ip: usize,
     il: usize,
@@ -303,25 +392,31 @@ fn double_match(
         (anchor ≤ ip) × (ip + 9 ≤ length data.now) × (length data.now < 2 ^ 32) × (1 ≤ hlog) × (hlog ≤ 32)
         × (length long.old ≡ 2 ^ hlog)
     }
+    requires earlier { (1 ≤ off1) × (off1 ≤ ip) × (0 < il → il < ip) × (0 < is → is < ip) × specs.Below long.old (ip + 1) }
     ensures { length long.new ≡ 2 ^ hlog }
+    ensures earlier { (result.2 ≡ 0 → specs.Below long.new (ip + 1)) × specs.Below long.new (ip + 2) }
     ensures {
         0 < result.2 → (result.1 < result.0) × (anchor ≤ result.0) × (4 ≤ result.2)
             × (ip + 4 ≤ result.0 + result.2) × (result.0 + result.2 ≤ ip + 9)
             × specs.Repeats data.now result.0 (result.0 - result.1) result.2
     }
+    ensures repeat { 0 < result.2 → result.3 ≡ false → (anchor < result.0) × (result.0 - result.1 ≡ off1) }
 {
-    if off1 > 0 && off1 <= ip + 1 && same4(data, ip + 1 - off1, ip + 1) {
+    if same4(data, ip + 1 - off1, ip + 1) {
         return (ip + 1, ip + 1 - off1, 4, false);
     }
-    if il > lowest && il < ip && same8(data, il, ip) {
+    if same8(data, il, ip) && il > lowest {
+        if !EXACT {
+            long[hash(data, ip + 1, KEY8, hlog)] = (ip + 1) as u32;
+        }
         let (p, c, m) = catch_up(data, ip, il, 8, anchor, lowest);
         return (p, c, m, true);
     }
-    if is > lowest && is < ip && same4(data, is, ip) {
+    if same4(data, is, ip) && is > lowest {
         let h = hash(data, ip + 1, KEY8, hlog);
         let il3 = long[h] as usize;
         long[h] = (ip + 1) as u32;
-        if il3 > lowest && il3 < ip + 1 && same8(data, il3, ip + 1) {
+        if same8(data, il3, ip + 1) && il3 > lowest {
             let (p, c, m) = catch_up(data, ip + 1, il3, 8, anchor, lowest);
             return (p, c, m, true);
         }
@@ -332,7 +427,8 @@ fn double_match(
 }
 
 /// The same as `fast` by ZSTD_compressBlock_doubleFast, with a long table of 2^hlog entries for
-/// hashes of 8 bytes, and a small one of 2^slog for hashes of `key`
+/// hashes of 8 bytes, and a small one of 2^slog for hashes of `key`. Without `EXACT`, more positions go into the
+/// long table: before a match from it, and the match's last.
 #[inline(never)]
 pub fn double_fast<const EXACT: bool>(
     data: &[u8],
@@ -345,23 +441,30 @@ pub fn double_fast<const EXACT: bool>(
     key: u64,
     wlog: usize,
     offsets: (usize, usize),
-    rep: (usize, usize, usize),
-) -> (Vec<u8>, Vec<(usize, usize, usize)>, (usize, usize, usize), (usize, usize))
+) -> (Vec<u8>, Vec<(usize, usize, usize)>, (usize, usize))
     requires {
         (start ≤ end) × (end ≤ length data.now) × (end - start ≤ 131072) × (length data.now < 2 ^ 32)
         × (1 ≤ hlog) × (hlog ≤ 32) × (length long.old ≡ 2 ^ hlog)
         × (1 ≤ slog) × (slog ≤ 32) × (length small.old ≡ 2 ^ slog) × (wlog ≤ 32)
     }
-    ensures { specs.Executes data.now start end rep result.2 result.0 result.1 }
+    requires earlier { specs.Below long.old start × specs.Below small.old start }
+    requires offsets { (1 ≤ offsets.0) × ((offsets.0 ≤ start) ⊎ (offsets.0 ≡ 1)) }
+    ensures earlier { specs.Below long.new end × specs.Below small.new end }
+    ensures {
+        (third : ℕ) → (after : ℕ)
+            × specs.Executes data.now start end (offsets.0, offsets.1, third) (result.2.0, result.2.1, after) result.0 result.1
+    }
 {
-    let mut lits = Vec::with_capacity(131072);
-    let mut seqs = Vec::with_capacity(16384);
-    let mut reps = rep;
+    let mut lits: Slots<u8> = Slots::with_capacity(131104);
+    let mut nl = 0;
+    let mut seqs: Slots<(usize, usize, usize)> = Slots::with_capacity(32769);
+    let mut ns = 0;
     let mut anchor = start;
     let window = 1usize << wlog;
     let lowest = lowest_of(end, window);
-    let mut ip = if start == lowest { start + 1 } else { start };
-    let (mut off1, mut off2, saved) = checked(ip, window, offsets);
+    let mut ip = if start == lowest || start == 0 { start + 1 } else { start };
+    let mut off1 = offsets.0;
+    let (mut off2, saved) = second_of(ip, window, offsets.1);
     'search: while ip + 8 < end {
         let curr = ip;
         let hl = hash(data, ip, KEY8, hlog);
@@ -370,7 +473,7 @@ pub fn double_fast<const EXACT: bool>(
         let is = small[hs] as usize;
         long[hl] = ip as u32;
         small[hs] = ip as u32;
-        let (p, c, m, from_table) = double_match(data, ip, il, is, long, hlog, off1, anchor, lowest);
+        let (p, c, m, from_table) = double_match::<EXACT>(data, ip, il, is, long, hlog, off1, anchor, lowest);
         if m == 0 {
             ip += ((ip - anchor) >> 8) + 1;
             continue 'search;
@@ -380,10 +483,9 @@ pub fn double_fast<const EXACT: bool>(
             off1 = p - c;
         }
         let ml = extend(data, p, c, m, end);
-        lits.extend_from_slice(&data[anchor..p]);
-        let (ov, after) = value_of::<EXACT>(p - c, p - anchor, reps, from_table);
-        seqs.push((p - anchor, ov, ml));
-        reps = after;
+        nl = place(&mut lits, nl, data, anchor, p);
+        seqs.put(ns, (p - anchor, coded(p - c, from_table), ml));
+        ns += 1;
         ip = p + ml;
         anchor = ip;
         if ip + 8 <= end {
@@ -391,21 +493,23 @@ pub fn double_fast<const EXACT: bool>(
             long[hash(data, ip - 2, KEY8, hlog)] = (ip - 2) as u32;
             small[hash(data, curr + 2, key, slog)] = (curr + 2) as u32;
             small[hash(data, ip - 1, key, slog)] = (ip - 1) as u32;
-            'again: while ip + 8 <= end && off2 > 0 && off2 <= ip && same4(data, ip - off2, ip) {
+            if !EXACT {
+                long[hash(data, ip - 1, KEY8, hlog)] = (ip - 1) as u32;
+            }
+            'again: while ip + 8 <= end && same4(data, ip - off2, ip) && off2 > 0 {
                 let r = extend(data, ip, ip - off2, 4, end);
                 let swapped = off2;
                 off2 = off1;
                 off1 = swapped;
                 small[hash(data, ip, key, slog)] = ip as u32;
                 long[hash(data, ip, KEY8, hlog)] = ip as u32;
-                let (ov, after) = value_of::<EXACT>(off1, 0, reps, false);
-                seqs.push((0, ov, r));
-                reps = after;
+                seqs.put(ns, (0, 1, r));
+                ns += 1;
                 ip += r;
                 anchor = ip;
             }
         }
     }
-    lits.extend_from_slice(&data[anchor..end]);
-    (lits, seqs, reps, kept(off1, off2, saved))
+    nl = place(&mut lits, nl, data, anchor, end);
+    (lits.into_vec(nl), seqs.into_vec(ns), (off1, if off2 > 0 { off2 } else { saved }))
 }

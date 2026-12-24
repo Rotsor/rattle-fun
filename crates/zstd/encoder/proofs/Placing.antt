@@ -1,0 +1,266 @@
+-- Where the encoder finds a state: by a symbol's two numbers and the next state, the word that `table_infos`
+-- in `src/states.rt` put there.
+from RattleGenerated.Prelude use ThisTarget
+mod Placing {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.encoder.crate.invariants {𝓁} use Filled, delta_of
+from Rattle.encoder.specs use Leads, Placed, slot, states_of
+from Rattle.format.specs.Fse use Entry, Table, entry, points, start
+from Rattle.format.specs.Parser use if◌then◌else◌, ◌==◌, ◌≤?◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌, ◌≢◌
+from native.Bits use log2_self-le, lt-log2_self, two-pow-pos
+from native.Decide use ℕ_discrete
+from native.List use get_or, get_or-set-ne, get_or-set_same, length, length-set, set, take
+from native.Nat use mul-le-mul_right, mul-lt-mul_of_pos_right, pow-add, div-lt_iff_lt-mul, div-mul-le_self, le-div_iff_mul-le, lt-div-mul-add, pow-le-pow_right, pow-suc
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- where each symbol's words are
+
+pub points-suc : (s : ℕ) (vs : List ℕ) → points (take (suc s) vs) ≡ points (take s vs) + states_of (get_or vs s 1)
+unfolding if◌then◌else◌
+points-suc zero [] = refl
+points-suc (suc s) [] = refl
+points-suc zero (v ∷ vs) = omega
+points-suc (suc s) (v ∷ vs) = omega (points-suc s vs)
+
+pub points-upto : (s : ℕ) (vs : List ℕ) → points (take s vs) ≤ points vs
+unfolding if◌then◌else◌
+points-upto zero vs = omega
+points-upto (suc s) [] = omega
+points-upto (suc s) (v ∷ vs) = omega (points-upto s vs)
+
+points-below : (s d : ℕ) (vs : List ℕ) → points (take s vs) + states_of (get_or vs s 1) ≤ points (take (suc s + d) vs)
+points-below s zero vs = let at : suc s + 0 ≡ suc s = omega in rw at (omega (points-suc s vs))
+points-below s (suc d) vs =
+    let at : suc s + suc d ≡ suc (suc s + d) = omega in
+    rw at (omega (points-below s d vs, points-suc (suc s + d) vs))
+
+pub points-room : (s : ℕ) (vs : List ℕ) → points (take s vs) + states_of (get_or vs s 1) ≤ points vs
+points-room s vs = omega (points-suc s vs, points-upto (suc s) vs)
+
+-- the first number is the number of states, for a symbol that has some
+pub start-states : (v : ℕ) → (0 < states_of v → start v ≡ states_of v) × (states_of v ≡ 0 → start v ≡ 1) × (states_of v ≤ start v)
+unfolding if◌then◌else◌
+start-states zero = (λ _. refl, λ e. refl, omega)
+start-states (suc zero) = (λ e. absurd (omega e), λ e. refl, omega)
+start-states (suc (suc v)) =
+    let test : (suc (suc v) ≤? 1) ≡ false = grind in
+    let test0 : (suc (suc v) == 0) ≡ false = grind in
+    rw (test, test0) (λ _. refl, λ e. absurd (omega e), omega)
+
+-- two symbols' words, or two of a symbol's, are apart
+apart : (vs : List ℕ) (s m t n : ℕ) → states_of (get_or vs s 1) ≤ m → m < states_of (get_or vs s 1) + states_of (get_or vs s 1)
+    → states_of (get_or vs t 1) ≤ n → n < states_of (get_or vs t 1) + states_of (get_or vs t 1)
+    → ¬ ((s ≡ t) × (m ≡ n))
+    → points (take s vs) + (m - states_of (get_or vs s 1)) ≢ points (take t vs) + (n - states_of (get_or vs t 1))
+apart vs s m t n m1 m2 n1 n2 other same =
+    let cases : (s < t) ⊎ (t ≤ s) = omega in
+    elim cases [
+      | inl lt ↦
+          let at : suc s + (t - suc s) ≡ t = omega lt in
+          omega (rw at at (points-below s (t - suc s) vs), same, m1, m2, n1, n2)
+      | inr ge ↦
+          let more : (s ≡ t) ⊎ (t < s) = omega ge in
+          elim more [
+            | inl eq ↦
+                let same' : points (take t vs) + (m - states_of (get_or vs t 1)) ≡ points (take t vs) + (n - states_of (get_or vs t 1)) =
+                    rw eq at same in
+                other (eq, omega (same', rw eq at m1, n1))
+            | inr gt ↦
+                let at : suc t + (s - suc t) ≡ s = omega gt in
+                omega (rw at at (points-below t (s - suc t) vs), same, m1, m2, n1, n2)
+          ]
+    ]
+
+-- ---- one more word
+
+pub filled-step : (log : ℕ) (vs : List ℕ) (es : List Entry) (next words : List ℕ) (k s0 m0 x place : ℕ)
+    → length words ≡ 512 → length next ≡ 64 → length vs ≤ 64 → points vs ≤ 512 → s0 < length vs
+    → get_or next s0 0 ≡ m0 → k < 2 ^ log → x % 2 ^ 16 ≡ k + 2 ^ log
+    → get_or es k (0, 0, 0) ≡ (s0, log - log2 m0, m0 * 2 ^ (log - log2 m0) - 2 ^ log)
+    → place ≡ (m0 + (points (take s0 vs) + 2 ^ 64 - states_of (get_or vs s0 1)) % 2 ^ 64) % 2 ^ 64 % 512
+    → ((s : ℕ) → s < length vs → start (get_or vs s 1) ≤ get_or next s 0)
+    → Filled log vs es next words
+    → Filled log vs es (set next s0 (m0 + 1)) (set words place x)
+filled-step log vs es next words k s0 m0 x place wlen nlen vlen total in_vs n_is k_in x_is e_is place_is least old bound s m s_in m_lo m_hi =
+    let next' = set next s0 (m0 + 1) in
+    let same0 : get_or next' s0 0 ≡ m0 + 1 = get_or-set_same next s0 (m0 + 1) 0 (omega (in_vs, vlen, nlen)) in
+    let bound' : (t : ℕ) → t < length vs → get_or next t 0 ≤ start (get_or vs t 1) + states_of (get_or vs t 1) = λ t t_in.
+        elim (ℕ_discrete s0 t) [
+          | yes here ↦ rw (← here, n_is) (omega (rw (← here, same0) at (bound t t_in)))
+          | no other ↦ rw (get_or-set-ne next s0 t (m0 + 1) 0 other) at (bound t t_in)
+        ] in
+    let C0 = states_of (get_or vs s0 1) in
+    let b0 = rw same0 at (bound s0 in_vs) in
+    let l0 = rw n_is at (least s0 in_vs) in
+    let (st_some, st_none, st_le) = start-states (get_or vs s0 1) in
+    let some0 : 0 < C0 =
+        let cases : (C0 ≡ 0) ⊎ (0 < C0) = omega in
+        elim cases [ inl z ↦ absurd (omega (st_none z, z, b0, l0)) | inr p ↦ p ] in
+    let first0 = st_some some0 in
+    let room = points-room s0 vs in
+    let place_eq : place ≡ points (take s0 vs) + (m0 - C0) =
+        omega (place_is, first0, l0, b0, room, total) in
+    let place_in : place < length words = omega (place_eq, first0, l0, b0, room, total, wlen) in
+    let P = points (take s vs) + (m - states_of (get_or vs s 1)) in
+    elim (ℕ_discrete s0 s) [
+      | yes here ↦
+          elim (ℕ_discrete m0 m) [
+            | yes there ↦
+                let at : P ≡ place = rw (← here, ← there) (sym place_eq) in
+                let got : get_or (set words place x) P 0 ≡ x = rw at (get_or-set_same words place x 0 place_in) in
+                let i_is : x % 2 ^ 16 - 2 ^ log ≡ k = omega x_is in
+                rw (got, i_is, ← here, ← there) (k_in, e_is)
+            | no other ↦
+                let hi : m < get_or next s 0 =
+                    let up : m < m0 + 1 = rw (← here, same0) at m_hi in
+                    rw (← here, n_is) (omega (up, other)) in
+                let first : start (get_or vs s 1) ≡ states_of (get_or vs s 1) = rw (← here) first0 in
+                let b = bound' s s_in in
+                let far = apart vs s0 m0 s m (omega (l0, first0)) (omega (b0, first0)) (omega (m_lo, first)) (omega (hi, b, first))
+                    (λ e. other e.1) in
+                let got : get_or (set words place x) P 0 ≡ get_or words P 0 =
+                    get_or-set-ne words place P x 0 (λ e. far (sym place_eq ∙ e)) in
+                rw got (old bound' s m s_in m_lo hi)
+          ]
+      | no other ↦
+          let hi : m < get_or next s 0 = rw (get_or-set-ne next s0 s (m0 + 1) 0 other) at m_hi in
+          let b = bound' s s_in in
+          let (s_some, s_none, s_le) = start-states (get_or vs s 1) in
+          let some_s : 0 < states_of (get_or vs s 1) =
+              let cases : (states_of (get_or vs s 1) ≡ 0) ⊎ (0 < states_of (get_or vs s 1)) = omega in
+              elim cases [ inl z ↦ absurd (omega (s_none z, z, b, hi, m_lo)) | inr p ↦ p ] in
+          let first = s_some some_s in
+          let far = apart vs s0 m0 s m (omega (l0, first0)) (omega (b0, first0)) (omega (m_lo, first)) (omega (hi, b, first))
+              (λ e. other e.0) in
+          let got : get_or (set words place x) P 0 ≡ get_or words P 0 =
+              get_or-set-ne words place P x 0 (λ e. far (sym place_eq ∙ e)) in
+          rw got (old bound' s m s_in m_lo hi)
+    ]
+
+-- ---- from a next state to the number
+
+log2-is : (v k : ℕ) → 2 ^ k ≤ v → v < 2 * 2 ^ k → log2 v ≡ k
+log2-is v k low high =
+    let above = lt-log2_self v in
+    let below = log2_self-le v (omega (low, two-pow-pos k)) in
+    let one : (log2 v < k) ⊎ (k ≤ log2 v) = omega in
+    let two : (log2 v ≤ k) ⊎ (suc k ≤ log2 v) = omega in
+    elim one [
+      | inl it ↦ absurd (omega (pow-le-pow_right {n = 2} omega {i = suc (log2 v)} {j = k} it, above, low))
+      | inr ge ↦ elim two [
+          | inl le ↦ omega (ge, le)
+          | inr it ↦ absurd (omega (pow-le-pow_right {n = 2} omega {i = suc k} {j = log2 v} it, below, high, pow-suc 2 k))
+        ]
+    ]
+
+-- the number of y, for a symbol with c states
+abbrev pub bits_for : (delta y : ℕ) → ℕ
+bits_for delta y = (y + delta) % 2 ^ 64 / 2 ^ 16 % 64
+
+abbrev pub Number : (log c y b : ℕ) → Type 0
+Number log c y b = (c ≤ y / 2 ^ b) × (y / 2 ^ b < c + c) × (log - log2 (y / 2 ^ b) ≡ b) × (b ≤ log)
+
+-- y >> b is a number of the symbol, if b is right
+number-at : (log c y b h : ℕ) → 1 ≤ c → c * 2 ^ b ≤ y → y < 2 * (c * 2 ^ b) → 2 ^ h * 2 ^ b ≤ y → y < 2 * (2 ^ h * 2 ^ b) → h + b ≡ log
+    → Number log c y b
+number-at log c y b h c1 lo hi plo phi split =
+    let p = two-pow-pos b in
+    let up : y < (c + c) * 2 ^ b = grind hi in
+    let pup : y < (2 * 2 ^ h) * 2 ^ b = grind phi in
+    let l = log2-is (y / 2 ^ b) h ((le-div_iff_mul-le p).1 plo) ((div-lt_iff_lt-mul p).1 pup) in
+    ((le-div_iff_mul-le p).1 lo, (div-lt_iff_lt-mul p).1 up, omega (l, split), omega split)
+
+pub number-of : (log c y : ℕ) → log ≤ 9 → 1 ≤ c → c ≤ 2 ^ log → 2 ^ log ≤ y → y < 2 ^ log + 2 ^ log
+    → Number log c y (bits_for (delta_of log c) y)
+number-of log c y l9 c1 c_le ylo yhi =
+    let h = log2 c in
+    let T = log - h in
+    let L = 2 ^ h in
+    let low : L ≤ c = log2_self-le c c1 in
+    let high : c < 2 * L = omega (lt-log2_self c, pow-suc 2 h) in
+    let h_le : h ≤ log =
+        let cases : (h ≤ log) ⊎ (suc log ≤ h) = omega in
+        elim cases [
+          | inl it ↦ it
+          | inr it ↦ absurd (omega (pow-le-pow_right {n = 2} omega {i = suc log} {j = h} it, low, c_le, pow-suc 2 log, two-pow-pos log))
+        ] in
+    let p9 : 2 ^ log ≤ 2 ^ 9 = pow-le-pow_right {n = 2} omega {i = log} {j = 9} l9 in
+    let whole : L * 2 ^ T ≡ 2 ^ log = sym (pow-add 2 h T) ∙ ap (λ e. 2 ^ e) (omega h_le) in
+    let n_lo : L * 2 ^ T ≤ c * 2 ^ T = mul-le-mul_right (2 ^ T) low in
+    let n_hi : c * 2 ^ T < (2 * L) * 2 ^ T = mul-lt-mul_of_pos_right high (two-pow-pos T) in
+    let twice : (2 * L) * 2 ^ T ≡ 2 * (L * 2 ^ T) = grind in
+    let n_hi' : c * 2 ^ T < 2 * 2 ^ log = omega (n_hi, whole, twice) in
+    let cases : (c * 2 ^ T ≤ y) ⊎ (y < c * 2 ^ T) = omega in
+    elim cases [
+      | inl first ↦
+          let b_is : bits_for (delta_of log c) y ≡ T = omega (first, yhi, p9, n_hi', l9) in
+          rw b_is (number-at log c y T h c1 first (omega (yhi, n_lo, whole)) (omega (whole, ylo)) (omega (whole, yhi)) (omega h_le))
+      | inr second ↦
+          let positive : 0 < T =
+              let zeros : (T ≡ 0) ⊎ (0 < T) = omega in
+              elim zeros [
+                | inl z ↦ absurd (omega (rw z at second, rw z at whole, c_le, ylo))
+                | inr p ↦ p
+              ] in
+          let b_is : bits_for (delta_of log c) y ≡ T - 1 = omega (second, positive, ylo, p9, n_hi', l9) in
+          let half : 2 ^ T ≡ 2 * 2 ^ (T - 1) = ap (λ e. 2 ^ e) (omega positive) ∙ pow-suc 2 (T - 1) ∙ omega in
+          let hc : c * 2 ^ T ≡ 2 * (c * 2 ^ (T - 1)) = rw half grind in
+          let hL : L * 2 ^ T ≡ 2 ^ suc h * 2 ^ (T - 1) = rw (half, pow-suc 2 h) grind in
+          let below : c * 2 ^ (T - 1) ≤ y = omega (hc, n_hi', ylo) in
+          rw b_is (number-at log c y (T - 1) (suc h) c1 below (omega (second, hc)) (omega (hL, whole, ylo)) (omega (hL, whole, yhi))
+                     (omega (h_le, positive)))
+    ]
+
+-- the numbers of `log` bits after the highest, moved up
+pub moved : (n log : ℕ) → 0 < n → log2 n ≤ log
+    → (2 ^ log ≤ n * 2 ^ (log - log2 n)) × (n * 2 ^ (log - log2 n) < 2 ^ log + 2 ^ log)
+moved n log positive le =
+    let k = log - log2 n in
+    let split : 2 ^ log2 n * 2 ^ k ≡ 2 ^ log = sym (pow-add 2 (log2 n) k) ∙ ap (λ e. 2 ^ e) (omega le) in
+    let low : 2 ^ log2 n * 2 ^ k ≤ n * 2 ^ k = mul-le-mul_right (2 ^ k) (log2_self-le n positive) in
+    let up : n * 2 ^ k < 2 ^ suc (log2 n) * 2 ^ k = mul-lt-mul_of_pos_right (lt-log2_self n) (two-pow-pos k) in
+    let two : 2 ^ suc (log2 n) * 2 ^ k ≡ 2 * (2 ^ log2 n * 2 ^ k) = grind in
+    (omega (split, low), omega (split, up, two))
+
+-- a number below 2^(log + 1) has its highest bit at `log` at most
+pub log2-at_most : (n log : ℕ) → 0 < n → n < 2 ^ (log + 1) → log2 n ≤ log
+log2-at_most n log positive below =
+    let cases : (log2 n ≤ log) ⊎ (log + 1 ≤ log2 n) = omega in
+    elim cases [
+      | inl it ↦ it
+      | inr it ↦ absurd (omega (pow-le-pow_right {n = 2} omega {i = log + 1} {j = log2 n} it, log2_self-le n positive, below))
+    ]
+
+-- With every state's word there, each next state finds one that leads to it.
+pub placed : (log : ℕ) (vs : List ℕ) (es : List Entry) (next words : List ℕ) (s : ℕ)
+    → log ≤ 9 → points vs ≤ 2 ^ log
+    → ((t : ℕ) → t < length vs → get_or next t 0 ≡ start (get_or vs t 1) + states_of (get_or vs t 1))
+    → Filled log vs es next words → s < length vs → 0 < states_of (get_or vs s 1)
+    → Placed (log, es) words 0 (delta_of log (states_of (get_or vs s 1)))
+        ((points (take s vs) + 2 ^ 64 - states_of (get_or vs s 1)) % 2 ^ 64) s
+placed log vs es next words s l9 total ends filled s_in some y ylo yhi =
+    let c = states_of (get_or vs s 1) in
+    let D = delta_of log c in
+    let b = bits_for D y in
+    let m = y / 2 ^ b in
+    let p9 : 2 ^ log ≤ 2 ^ 9 = pow-le-pow_right {n = 2} omega {i = log} {j = 9} l9 in
+    let room = points-room s vs in
+    let first = (start-states (get_or vs s 1)).0 some in
+    let (m_lo, m_hi, b_is, b_le) = number-of log c y l9 some (omega (room, total)) ylo yhi in
+    let (i_in, e_is) = filled (λ t t_in. omega (ends t t_in)) s m s_in (omega (first, m_lo)) (omega (ends s s_in, first, m_hi)) in
+    let P = points (take s vs) + (m - c) in
+    let at : 0 + slot D ((points (take s vs) + 2 ^ 64 - c) % 2 ^ 64) y ≡ P = omega (m_lo, m_hi, room, total, p9) in
+    let e : entry (log, es) (get_or words P 0 % 2 ^ 16 - 2 ^ log) ≡ (s, b, m * 2 ^ b - 2 ^ log) = rw b_is at e_is in
+    let pb = two-pow-pos b in
+    let low : m * 2 ^ b ≤ y = div-mul-le_self y (2 ^ b) in
+    let high : y < m * 2 ^ b + 2 ^ b = lt-div-mul-add pb in
+    let m_pos : 0 < m = omega (m_lo, some) in
+    let l_le : log2 m ≤ log =
+        let q : m < 2 ^ (log + 1) = omega (m_hi, room, total) in
+        log2-at_most m log m_pos q in
+    let base : 2 ^ log ≤ m * 2 ^ b = rw b_is at (moved m log m_pos l_le).0 in
+    rw (at, e) (i_in, refl, omega (low, base), omega (high, base, ylo))

@@ -1,57 +1,107 @@
-//! `compress [-LEVEL] [--exact]`, in either order, from standard input to standard output: one zstd
-//! frame (RFC 8878). LEVEL is a number of one or two digits, from 1 to 15, one of libzstd's levels: 0
-//! or none is the default, 3, and more than 15 is 15.
+//! `compress [-LEVEL | --fast=N] [--exact=VERSION]`, in either order, from standard input to standard output: one zstd
+//! frame (RFC 8878). LEVEL is a number of one or two digits, from 1 (the fastest) to 15 (the
+//! smallest): 0 or none is the default, 3, and more than 15 is 15, but for `--exact=1.5.7`, which has levels to 22.
+//! `--fast=N`, with N below 1000000, is libzstd's level -N, which is only for `--exact=1.5.7`; without that it is level 1.
 //!
-//! With `--exact` the frame is, byte for byte, what libzstd 1.4.8's `ZSTD_compress` writes at the
+//! With `--exact=1.4.8` the frame is, byte for byte, what libzstd 1.4.8's `ZSTD_compress` writes at the
 //! level (tested, not proved), if `encoder::exact` has one: at levels up to 15 for inputs of more than
-//! 256 KB and less than 3.5 GiB, up to 12 for up to 256 KB, and up to 10 for up to 16 KB. Otherwise it
+//! 256 KB and less than 3.5 GiB, up to 12 for up to 256 KB, and up to 10 for up to 16 KB. With
+//! `--exact=1.5.7` it is libzstd 1.5.7's, at levels up to 22 and at the negative ones. Otherwise it
 //! is the frame without `--exact`, and once that is written, one line on standard error says so and why:
-//! the level isn't covered for the input's size, or the exact frame failed its check, which is a bug.
+//! the level isn't covered for the input's size, or a check of the exact frame failed, which is a bug.
+//! So too for `--exact` without a version, or with one that isn't supported.
 //!
 //! It exits with 0, or with 1 if a read or a write fails, but for the write of the warning. It may abort
 //! when memory runs out.
 
 #![never_panics]
 
-use encoder::{compress_level, exact, Inexact, DEFAULT_LEVEL};
+use encoder::{compress_level, exact, exact_fast, Inexact, Version, DEFAULT_LEVEL};
 use std::env::Args;
+use std::mem::ManuallyDrop;
 use std::io;
 
-ghost { from Rattle.cli.specs.Filter use Exits, OnCourse, OnlyTransfers, ReadAll };
+ghost { from Rattle.cli.specs.Filter use Exits, NoneFailed, OnCourse, OnlyTransfers, ReadAll };
 ghost { from Rattle.std.specs.System.Io use Own, all_calls, bytes_in };
+ghost { from Rattle.std.specs.System.Env use bytes_of };
 ghost { use Rattle.cli.specs as cli_specs };
 
 const DONE: u8 = 0;
 
+const INPUT: u32 = 0;
 const OUTPUT: u32 = 1;
 const ERRORS: u32 = 2;
 
-/// How the warning about the level begins. Only it begins so.
-const NOT_COVERED: [u8; 47] = *b"compress: warning: --exact doesn't cover level ";
-const FAILED: &[u8] = b"compress: warning: --exact made a frame that failed its check, which is a bug in compress. \
+/// Each read has so much room, since a pipe or a socket of packets drops what doesn't fit.
+const ROOM: usize = 1 << 18;
+/// The input's buffer begins with so much and grows by at least so much, since growing copies it. New
+/// pages take no memory until they are touched.
+const LEAST_GROWTH: usize = 1 << 28;
+
+const V1_4_8: &[u8] = b"1.4.8";
+const V1_5_7: &[u8] = b"1.5.7";
+
+/// How the warnings about the level begin. Only they begin so.
+const NOT_COVERED_1_4_8: [u8; 53] = *b"compress: warning: --exact=1.4.8 doesn't cover level ";
+const NOT_COVERED_1_5_7: [u8; 53] = *b"compress: warning: --exact=1.5.7 doesn't cover level ";
+const UNSUPPORTED: &[u8] = b"compress: warning: --exact needs a version of libzstd that is supported: \
+    --exact=1.4.8 or --exact=1.5.7. The output is a valid frame, but not libzstd's.\n";
+const FAILED: &[u8] = b"compress: warning: --exact made a frame that failed a check, which is a bug in compress. \
     The output is a valid frame, but not libzstd's.\n";
 
 fn main() -> u8
     always io { Own (specs.Always this-call.inputs.arguments) io.log }
     ensures io { specs.Ends this-call.inputs.arguments result (all_calls io.log) }
 {
-    let Some(input) = cli::read_input() else {
+    let Some(input) = read_input() else {
         return cli::CALL_FAILED
     };
-    let (level, wants_exact) = options(std::env::args());
-    if !wants_exact {
-        return write_output(&compress_level(&input, level));
-    }
-    let why = match exact(&input, level) {
-        Ok(frame) => return write_output(&frame),
-        Err(why) => why,
+    // the end of the program frees it, with less work than `munmap`
+    let kept = ManuallyDrop::new(input);
+    let input: &[u8] = &kept;
+    let (level, fast, asked) = options(std::env::args());
+    let ours = if fast > 0 { 1 } else { level };
+    let Some(asked) = asked else {
+        return write_output(&compress_level(input, ours));
     };
-    let status = write_output(&compress_level(&input, level));
+    let why = match version_of(asked) {
+        Some(version) => match if fast > 0 { exact_fast(input, fast, version) } else { exact(input, level, version) } {
+            Ok(frame) => return write_output(&frame),
+            Err(why) => Some(why),
+        },
+        None => None,
+    };
+    let status = write_output(&compress_level(input, ours));
     if status == DONE {
         // If this fails, there is nowhere left to say so.
-        let _ = io::write(ERRORS, &warning(why, level, input.len()));
+        let _ = io::write(ERRORS, &warning(asked, why, fast, level, input.len()));
     }
     status
+}
+
+/// `cli::read_input`, but for the size that the buffer begins with, there 512 KiB: a larger input was
+/// copied out of that, which took 1 to 2% of the time to compress a few megabytes at level 1.
+fn read_input() -> Option<Vec<u8>>
+    requires io { [] ≡ io.old }
+    always io { Own (OnCourse λ _ _. ⊥) io.log }
+    ensures io { elim result [ Some input ↦ cli_specs.Moved io.new input [] × ReadAll io.new | None ↦ ¬ NoneFailed io.new ] }
+{
+    let mut buffer = Vec::zeroed(LEAST_GROWTH);
+    let mut filled = 0;
+    loop {
+        if buffer.len() - filled < ROOM {
+            buffer.extend_zeroed(filled.max(LEAST_GROWTH));
+            continue;
+        }
+        let Ok(count) = io::read(INPUT, &mut buffer[filled..]) else {
+            return None
+        };
+        if count == 0 {
+            buffer.truncate(filled);
+            return Some(buffer);
+        }
+        filled += count;
+    }
 }
 
 /// `cli::write_output`, whose contract doesn't say of its calls, once it has returned, that they were
@@ -76,29 +126,46 @@ fn write_output(output: &[u8]) -> u8
 }
 
 /// The level that the first two arguments after the program's path name, `-0` to `-99`, else the
-/// default; and whether one of them is `--exact`
-fn options(mut arguments: Args) -> (usize, bool)
+/// default; N for `--fast=N`, unless a level is named after it, and else 0; and the version that they ask for with `--exact=`
+fn options(mut arguments: Args) -> (usize, usize, Option<&'static [u8]>)
     ensures level { result.0 ≡ specs.level_in arguments }
-    ensures exact { result.1 ≡ specs.asks_for_exact arguments }
+    ensures fast { result.1 ≡ specs.fast_in arguments }
+    ensures exact { bytes_of result.2 ≡ specs.asked_in arguments }
 {
     let _path = arguments.next_bytes();
     let (first, second) = (arguments.next_bytes(), arguments.next_bytes());
-    let (mut level, mut exact) = (DEFAULT_LEVEL, false);
+    let (mut level, mut fast, mut asked) = (DEFAULT_LEVEL, 0, None);
     if let Some(word) = first {
         level = level_after(level, word);
-        exact = is_exact(word);
+        fast = fast_after(fast, word);
+        asked = asked_after(asked, word);
     }
     if let Some(word) = second {
         level = level_after(level, word);
-        exact = exact || is_exact(word);
+        fast = fast_after(fast, word);
+        asked = asked_after(asked, word);
     }
-    (level, exact)
+    (level, fast, asked)
 }
 
-fn is_exact(word: &[u8]) -> bool
-    ensures { result ≡ specs.is_exact word.now }
+/// The version that the word asks for, or the one before
+fn asked_after(asked: Option<&'static [u8]>, word: &'static [u8]) -> Option<&'static [u8]>
+    ensures { bytes_of result ≡ specs.asked_after (bytes_of asked) word.now }
 {
-    word == b"--exact"
+    if word.len() >= 8 && &word[..8] == b"--exact=" {
+        return Some(&word[8..]);
+    }
+    if word == b"--exact" { Some(&[]) } else { asked }
+}
+
+fn version_of(asked: &[u8]) -> Option<Version> {
+    if asked == V1_4_8 {
+        Some(Version::V1_4_8)
+    } else if asked == V1_5_7 {
+        Some(Version::V1_5_7)
+    } else {
+        None
+    }
 }
 
 /// The level that the word names, or the one before
@@ -112,27 +179,120 @@ fn level_after(level: usize, word: &[u8]) -> usize
     }
 }
 
-/// The levels and sizes that `encoder::covers` should cover
-fn is_covered(level: usize, size: usize) -> bool
-    ensures { result ≡ specs.is_covered level size }
+/// N if the word is `--fast=N`, 0 if it names another level, or the one before
+fn fast_after(fast: usize, word: &[u8]) -> usize
+    ensures { result ≡ specs.fast_after fast word.now }
+{
+    if word.len() >= 7 && &word[..7] == b"--fast=" {
+        return match number(&word[7..]) {
+            Some(n) => n,
+            None => fast,
+        };
+    }
+    if names_level(word) { 0 } else { fast }
+}
+
+/// The number that the digits write, if it is below 1000000
+fn number(digits: &[u8]) -> Option<usize>
+    ensures { result ≡ specs.number 0 digits.now }
+{
+    let mut number = 0;
+    let mut rest = digits;
+    'digits: loop {
+        match rest {
+            &[] => return Some(number),
+            &[digit, ref more @ ..] => {
+                if digit < b'0' || digit > b'9' || number > 99999 {
+                    return None;
+                }
+                number = 10 * number + (digit - b'0') as usize;
+                rest = more;
+            }
+        }
+    }
+}
+
+/// Whether the word is `-0` to `-99`
+fn names_level(word: &[u8]) -> bool
+    ensures { result ≡ specs.names_level word.now }
+{
+    match word {
+        &[b'-', b'0'..=b'9'] => true,
+        &[b'-', b'0'..=b'9', b'0'..=b'9'] => true,
+        _ => false,
+    }
+}
+
+/// The levels and sizes that `encoder::covers` should cover, for 1.4.8
+fn is_covered_1_4_8(level: usize, size: usize) -> bool
+    ensures { result ≡ specs.is_covered_1_4_8 level size }
 {
     let most = if size <= 16 << 10 { 10 } else if size <= 256 << 10 { 12 } else { 15 };
     level <= most && size < 7 << 29
 }
 
-/// The line for standard error. A level that `exact` refuses though it should be covered is a bug too.
-fn warning(why: Inexact, level: usize, size: usize) -> Vec<u8>
-    ensures some { 0 < length result }
-    ensures honest { (rest : List ℕ) → result ≡ types.NOT_COVERED ++ rest → specs.is_covered level size ≡ false }
+/// The levels that `encoder::covers` should cover, for 1.5.7
+fn is_covered_1_5_7(level: usize) -> bool
+    ensures { result ≡ specs.is_covered_1_5_7 level }
 {
-    if why == Inexact::Failed || is_covered(level, size) {
+    level <= 22
+}
+
+/// The same for `fast`, which is N for the level -N, and 0 if it is `level`: `encoder::covers_fast`
+fn is_covered_at_1_4_8(fast: usize, level: usize, size: usize) -> bool
+    ensures { result ≡ specs.is_covered_at_1_4_8 fast level size }
+{
+    if fast == 0 { is_covered_1_4_8(level, size) } else { false }
+}
+
+fn is_covered_at_1_5_7(fast: usize, level: usize) -> bool
+    ensures { result ≡ specs.is_covered_at_1_5_7 fast level }
+{
+    if fast == 0 { is_covered_1_5_7(level) } else { true }
+}
+
+/// The line for standard error, `why` being none if the version isn't supported. A level that `exact` refuses
+/// though it should be covered is a bug too.
+fn warning(asked: &[u8], why: Option<Inexact>, fast: usize, level: usize, size: usize) -> Vec<u8>
+    ensures some { 0 < length result }
+    ensures honest {
+        (rest : List ℕ) → result ≡ types.NOT_COVERED_1_4_8 ++ rest
+            → (asked.now ≡ specs.name_1_4_8) × (specs.is_covered_at_1_4_8 fast level size ≡ false)
+    }
+    ensures honest_1_5_7 {
+        (rest : List ℕ) → result ≡ types.NOT_COVERED_1_5_7 ++ rest
+            → (asked.now ≡ specs.name_1_5_7) × (specs.is_covered_at_1_5_7 fast level ≡ false)
+    }
+{
+    let Some(why) = why else {
+        return UNSUPPORTED.to_vec();
+    };
+    if why == Inexact::Failed {
         return FAILED.to_vec();
     }
-    let mut text = NOT_COVERED.to_vec();
-    put_decimal(&mut text, level);
-    text.extend_from_slice(b" for an input of ");
-    put_decimal(&mut text, size);
-    text.extend_from_slice(b" bytes. The output is a valid frame, but not libzstd's.\n");
+    if asked == V1_4_8 && !is_covered_at_1_4_8(fast, level, size) {
+        return not_covered(&NOT_COVERED_1_4_8, fast, level, size);
+    }
+    if asked == V1_5_7 && !is_covered_at_1_5_7(fast, level) {
+        return not_covered(&NOT_COVERED_1_5_7, fast, level, size);
+    }
+    FAILED.to_vec()
+}
+
+/// The warning that begins so
+fn not_covered(beginning: &[u8; 53], fast: usize, level: usize, size: usize) -> Vec<u8>
+    ensures { (rest : List ℕ) × (result ≡ beginning.now ++ rest) }
+{
+    let mut rest = Vec::new();
+    if fast > 0 {
+        rest.push(b'-');
+    }
+    put_decimal(&mut rest, if fast > 0 { fast } else { level });
+    rest.extend_from_slice(b" for an input of ");
+    put_decimal(&mut rest, size);
+    rest.extend_from_slice(b" bytes. The output is a valid frame, but not libzstd's.\n");
+    let mut text = beginning.to_vec();
+    text.extend_from_slice(&rest);
     text
 }
 

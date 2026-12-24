@@ -71,12 +71,25 @@ same C built with gcc -O3, on 8 MB of text, pinned to one core.
   source, fixed-size tables held in locals instead of Vecs in a struct. Prefetch can't be reached
   from source, but libzstd 1.4.8 doesn't prefetch on x86.
 - **Result (done, README's stage 9):** with no contract changed and the same output at every
-  level, as processes, levels 1–4 now take 1.09× libzstd's time on the text at levels 1 and 3 (was
-  1.18–1.21×), 1.10–1.12× on the binary at level 1 and 1.13× at level 3 (was 1.20–1.23×). The
+  level, as processes, levels 1–4 took 1.16–1.17× libzstd's time on the text at level 1 and 1.13–1.14× at
+  level 3, 1.18–1.19× on the binary at level 1 and 1.19–1.21× at level 3. (The 1.09, 1.10–1.12 and
+  1.13× that stood here were too favourable: libzstd's input was read more slowly than ours.) The
   sequences section finds the codes once and checks each state with one subtraction, and reads its
   descriptions once (`description-append`); the per-block buffers keep one size, which saves
   300 page faults a run on the binary. What is left on the binary's level 3 is the double-fast
-  search's spills (13 registers, r14 and r15 reserved), which only the register allocator can fix.
+  search. (That only the register allocator could fix it was wrong: see TUNING.md, phase 1.)
+- **Phase 1 of the tuning (done, TUNING.md):** 1.33 → 1.10 times libzstd's time at level 1, 1.31 → 1.11 at level 3, 1.18 → 1.08 at level 5 and 1.12 → 1.06 at level 7, with every output byte the same and the public
+  contracts unchanged. Not level with libzstd: most of what is left at level 3 is the search.
+
+- **Phase 2 of the tuning (done, TUNING.md):** the score against libzstd 1.4.8's curve went from 1.012 to 1.004 on development
+  and from 1.017 to 1.003 on validation, by a search of our own at levels 11–15 (`cheapest.rt`), other
+  parameters at levels 5–7, and hash chains filled ahead of the search. Levels 1–4 are what was left above
+  1: their search is libzstd's and takes 1.05–1.11 times as long.
+- **Phase 3 of the tuning (done, TUNING.md):** levels 1–4 went from 1.05–1.11 to 1.00–1.05 times libzstd's time, with the same output and
+  public contracts. What was left then is the recent offsets that the search tracks for the proof, tests that safety needed,
+  counting and checking the sequences' codes, and clearing buffers.
+- **Phase 4 of the tuning (done, TUNING.md):** levels 1–4 went from 1.00–1.05 to 0.88–0.92 times libzstd's time on development files, 1.01–1.08 to 0.89–0.94 on validation, by
+  proofs in place of tests and of the third recent offset. The output of levels 1–4 is 0.04–0.07% larger; public contracts are the same.
 
 ## Part 1: measure, and cut the cost around the match search
 
@@ -139,8 +152,8 @@ same C built with gcc -O3, on 8 MB of text, pinned to one core.
 - **Result (done, README's stage 8):** levels 1–4 are libzstd's fast and double-fast searches,
   proved, and give libzstd's very sequences on the text and the binary; the ratio is within 0.04%
   of libzstd's at levels 1–4. As processes, ours takes 1.18–1.20× libzstd's time on the text at
-  levels 1 and 3, and 1.22–1.24× on the binary: the target is met on the text and missed by 2–4%
-  on the binary. The search is within 5% of libzstd's; the gap is the sequences section (about
+  levels 1 and 3, and 1.22–1.24× on the binary, by a comparison that was 4–7% too favourable (README,
+  "A correction"): so the target was missed on both. The search is within 5% of libzstd's; the gap is the sequences section (about
   2× libzstd's time) and the per-block work. The read-backs are gone: proved writers (`writer.rt`,
   `sequences::coded`, `literals::stream`) check each FSE state and Huffman code instead, and the
   frame has no checksum, as `ZSTD_compress`'s.
@@ -150,7 +163,7 @@ same C built with gcc -O3, on 8 MB of text, pinned to one core.
 - **Result (done, README's stage 10):** libzstd's greedy, lazy, lazy2 and btlazy2 searches, proved,
   with libzstd's very sequences wherever its strategy is one of these. The ratio is within 0.07 points
   of libzstd's on the text and the binary, and the time within
-  10% of libzstd's, but for level 11, which varies from run to run (1.02–1.20×). Of the searches, part 4 (stage 11) still needs
+  11% of libzstd's (corrected; it was given as within 10%, but for level 11). Of the searches, part 4 (stage 11) still needs
   greedy at level 4 for inputs up to 16 KB and of 128 to 256 KB, and `zstd_opt.c` for the highest
   levels.
 
@@ -158,7 +171,7 @@ same C built with gcc -O3, on 8 MB of text, pinned to one core.
 
 **Done (stage 11, README), with the first way of checking below,** for every level whose search is
 ported: to 15, to 12 for inputs up to 256 KB, to 10 up to 16 KB. No mismatch is known. The decoding
-pass makes it 1.5–1.8× libzstd's time at levels 1–4. Left: levels 16 to 22, inputs of 3.5 GiB or more,
+pass makes it 1.6–2.0× libzstd's time at levels 1 and 3 (corrected from 1.5–1.8×). Left: levels 16 to 22, inputs of 3.5 GiB or more,
 and the second way of checking.
 
 `compress_exact(data, level)` gives the bytes that libzstd 1.4.8's `ZSTD_compress(data, level)`

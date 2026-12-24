@@ -1,7 +1,8 @@
-// `zprocess LEVEL < input > output`: libzstd's ZSTD_compress as a process, for `tune.py`. It reads and
+// `zprocess LEVEL < input > output`: libzstd's ZSTD_compress as a process, for `tune.py` and
+// `bench.py`. It reads and
 // writes just as our `compress` does (zlib's `cli` crate): into pages of its own, which grow by 256 MB
 // that aren't touched until they are filled, with a read of all the room at once, and one write.
-// `zfilter.c`, which `bench.py` uses, reads into a buffer from `malloc` that it doubles. That takes 2 ms
+// `zfilter.c`, which `bench.py` used before, reads into a buffer from `malloc` that it doubles. That takes 2 ms
 // more on 8 MB of input than our program's reading, mostly since the kernel copies more slowly to an
 // address that isn't a page's start, and that has nothing to do with compressing.
 #define _GNU_SOURCE

@@ -1,0 +1,97 @@
+-- The headers of the byte-exact mode's frames, as the decoder's twin reads them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use min
+from Rattle.encoder.crate.proofs.Bytes use number-little_endian, number-zero
+from Rattle.encoder.crate.proofs.Loops use loop-done
+from Rattle.encoder.specs use Opens, little_endian, most
+from Rattle.format.specs.Block use State, first_state
+from Rattle.format.specs.Bytes use number
+from Rattle.format.specs.Frame use block, content_size, decode, ended, field_size, frame, frame_end, frames, room, window
+from Rattle.format.specs.Parser use
+    Parser, and_then, done, loop, next, pure, require, with, if◌then◌else◌, ◌<?◌, ◌==◌, ◌>>=◌, ◌>>◌, ◌≤?◌
+from Rattle.format.types use frame-MAGIC_NUMBER
+from native.List use get_or, length
+from native.Nat use pow-le-pow_right
+from std.Bool use Bool, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ where
+  unfolding and_then if◌then◌else◌ with next
+
+  -- the window's size, from the descriptor's flag
+  abbrev windowed : ℕ → Parser ℕ
+  windowed d = if d / 2 ^ 5 % 2 == 0 then (next >>= λ w. pure (window w)) else pure 0
+
+  -- A frame with no reserved bit, no Dictionary_ID, a Frame_Content_Size of k bytes, which hold v, and no
+  -- Content_Checksum. `w` are the bytes of its Window_Descriptor, if any.
+  opens : (n d k v window_size : ℕ) (w : List ℕ)
+      → (d / 2 ^ 3 % 2 == 0) ≡ true
+      → get_or {A = ℕ} (0 ∷ 1 ∷ 2 ∷ 4 ∷ []) (d % 4) 0 ≡ 0
+      → field_size d ≡ k
+      → (0 <? k) ≡ true
+      → (d / 2 ^ 2 % 2 == 1) ≡ false
+      → v < 256 ^ k
+      → content_size d v ≡ n
+      → ((rest : List ℕ) → windowed d (w ++ rest) ≡ some (window_size, rest))
+      → room d window_size v ≡ most n
+      → Opens n (little_endian 4 4247762216 ++ (d ∷ (w ++ little_endian k v)))
+  opens n d k v window_size w reserved no_id sized some_size unchecked fits content win roomy source blocks len all =
+      let (t, looped) = all [] in
+      let ends : blocks ++ [] ≡ blocks = append-nil blocks in
+      let full : ℕ = v + (if k == 2 then 256 else 0) in
+      let content' : full ≡ n = rw sized at content in
+      let roomy' : min (if d / 2 ^ 5 % 2 == 1 then full else window_size) (128 * 2 ^ 10) ≡ most n = rw sized at roomy in
+      let looped' : loop (block (min (if d / 2 ^ 5 % 2 == 1 then full else window_size) (128 * 2 ^ 10))) (first_state, []) blocks
+          ≡ some ((t, source), []) = rw (roomy') (rw ends at looped) in
+      let none_id = number-zero (little_endian k v ++ blocks) in
+      let size = number-little_endian k v blocks fits in
+      let same : (length source == n) ≡ true = grind len in
+      let no_dictionary : (0 == 0) ≡ true = refl in
+      let body : frame (d ∷ (w ++ (little_endian k v ++ blocks))) ≡ some (source, []) =
+          rw (reserved, win (little_endian k v ++ blocks), no_id, none_id, sized, size, looped', some_size,
+              content', same, unchecked) refl in
+      let shape : (little_endian 4 4247762216 ++ (d ∷ (w ++ little_endian k v))) ++ blocks
+          ≡ little_endian 4 4247762216 ++ (d ∷ (w ++ (little_endian k v ++ blocks))) =
+          rw (append_assoc, append_assoc) refl in
+      let magic = number-little_endian 4 4247762216 (d ∷ (w ++ (little_endian k v ++ blocks))) omega in
+      let only : frames [] (little_endian 4 4247762216 ++ (d ∷ (w ++ (little_endian k v ++ blocks)))) ≡ some (done source, []) =
+          rw (magic, body) refl in
+      rw (shape, loop-done frames only) refl
+
+  -- Single_Segment_Flag: no Window_Descriptor, and Block_Maximum_Size is at most the content's size.
+  pub single-1 : (n : ℕ) → n < 256 → Opens n (little_endian 4 4247762216 ++ (32 ∷ ([] ++ little_endian 1 n)))
+  single-1 n small = opens n 32 1 n 0 [] refl refl refl refl refl (omega small) omega (λ rest. refl)
+      (let e : n + 0 ≡ n = omega in rw e refl)
+
+  pub single-2 : (n : ℕ) → 256 ≤ n → n < 65792 → Opens n (little_endian 4 4247762216 ++ (96 ∷ ([] ++ little_endian 2 (n - 256))))
+  single-2 n big small = let e : n - 256 + 256 ≡ n = omega big in
+      opens n 96 2 (n - 256) 0 [] refl refl refl refl refl (omega small) e (λ rest. refl) (rw e refl)
+
+  pub single-4 : (n : ℕ) → n < 2 ^ 32 → Opens n (little_endian 4 4247762216 ++ (160 ∷ ([] ++ little_endian 4 n)))
+  single-4 n small = opens n 160 4 n 0 [] refl refl refl refl refl (omega small) omega (λ rest. refl)
+      (let e : n + 0 ≡ n = omega in rw e refl)
+
+  pub single-8 : (n : ℕ) → n < 2 ^ 64 → Opens n (little_endian 4 4247762216 ++ (224 ∷ ([] ++ little_endian 8 n)))
+  single-8 n small = opens n 224 8 n 0 [] refl refl refl refl refl (omega small) omega (λ rest. refl)
+      (let e : n + 0 ≡ n = omega in rw e refl)
+
+  -- A window of 2^log bytes, at least 128 KiB, for a content that is larger
+  windowed-room : (n log : ℕ) → 17 ≤ log → 2 ^ log < n → min (window ((log - 10) * 8)) (128 * 2 ^ 10) ≡ most n
+  windowed-room n log enough more =
+      let flat : ((log - 10) * 8) % 8 ≡ 0 = omega in
+      let whole : 10 + (log - 10) * 8 / 2 ^ 3 ≡ log = omega enough in
+      let large : 2 ^ 17 ≤ 2 ^ log = pow-le-pow_right {n = 2} omega {i = 17} {j = log} enough in
+      rw (flat, whole) (omega (large, more))
+
+  pub windowed-4 : (n log : ℕ) → n < 2 ^ 32 → 17 ≤ log → 2 ^ log < n
+      → Opens n (little_endian 4 4247762216 ++ (128 ∷ ([ (log - 10) * 8 ] ++ little_endian 4 n)))
+  windowed-4 n log small enough more = opens n 128 4 n (window ((log - 10) * 8)) [ (log - 10) * 8 ] refl refl refl refl refl (omega small) omega
+      (λ rest. refl) (windowed-room n log enough more)
+
+  pub windowed-8 : (n log : ℕ) → n < 2 ^ 64 → 17 ≤ log → 2 ^ log < n
+      → Opens n (little_endian 4 4247762216 ++ (192 ∷ ([ (log - 10) * 8 ] ++ little_endian 8 n)))
+  windowed-8 n log small enough more = opens n 192 8 n (window ((log - 10) * 8)) [ (log - 10) * 8 ] refl refl refl refl refl (omega small) omega
+      (λ rest. refl) (windowed-room n log enough more)

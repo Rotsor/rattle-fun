@@ -1,0 +1,42 @@
+-- `ask` of `src/lazy.rt`: its machine code reads only what is there, and changes nothing.
+from RattleGenerated.Prelude use ThisTarget
+mod Ask {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.encoder.crate.assembly {𝓁} as assembly
+from RattleAssembly.Proofs.Running use begin, within
+from RattleAssembly.State use joined, size8
+from native.Bits use two-pow-pos
+from native.List use get_or, length
+from native.Nat use div-lt_iff_lt-mul, pow-add
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A hash is less than the table is long.
+hashed-lt : (x shift long : ℕ) → x < 2 ^ 64 → shift < 64 → 2 ^ (64 - shift) ≤ long → x / 2 ^ shift < long
+hashed-lt x shift long low few enough =
+    let sums : 64 - shift + shift ≡ 64 = omega in
+    let whole : 2 ^ (64 - shift) * 2 ^ shift ≡ 2 ^ 64 = sym (pow-add 2 (64 - shift) shift) ∙ ap (λ e. 2 ^ e) sums in
+    let small : x / 2 ^ shift < 2 ^ (64 - shift) = (div-lt_iff_lt-mul {k = 2 ^ shift} (two-pow-pos shift)).1 (rw whole low) in
+    omega (small, enough)
+
+pub lazy-ask-asm-by_hand : assembly.lazy-ask
+lazy-ask-asm-by_hand this-call source table tree words valid known = record {
+  result = tt;
+  left = tt;
+  is_valid = (tt, tt);
+  is_allowed = tt;
+  is_only = λ _ _ _ _. (refl, refl);
+  computes = begin omega λ entry entered.
+      let passes = entered.passes in
+      let p = get_or words.now 0 0 in
+      let shift = get_or words.now 1 0 in
+      let key = get_or words.now 2 0 in
+      let near = joined size8 8 (λ k. get_or source.now (p + 4 + k) 0) * key % 2 ^ 64 / 2 ^ (shift % 64) in
+      let inside : near < length table.now =
+        let amount : shift % 64 ≡ shift = omega known.1 in
+        rw amount (hashed-lt (joined size8 8 (λ k. get_or source.now (p + 4 + k) 0) * key % 2 ^ 64) shift (length table.now)
+          omega known.1 known.2) in
+      within 5 0 omega (within 3 0 omega (within 3 1 omega (within 3 2 omega (
+        within 0 (p + 8) omega (within 0 (p + 4) omega (within 1 near (omega (inside, passes), omega inside, refl) (
+          within 3 3 omega (within 3 4 omega (refl, tt, tt)))))))));
+}

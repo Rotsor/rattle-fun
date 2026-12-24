@@ -1,23 +1,36 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.encoder.crate.given {𝓁} use
-    bits-pack-given, bits-put_bits-given, blocks-given, codes-code-given, codes-offset_code-given, literals-agrees-given, literals-checked-given, literals-stream-given, put-given,
-    matches-find-given, matches-insert_all-given, sequences-encode-given, sequences-table_infos-given, sequences-codings-given, matches-match_length-given, matches-matches-given, sequences-bitstream-given, states-encoding-given,
-    fast-count-given, fast-catch_up-given, fast-fast-given, fast-double_fast-given,
-    exact-frame-given, exact_fse-encode-given, exact_fse-weights_stream-given, exact_huf-count-given, exact_huf-stream-given,
-    lazy-find-given, lazy-sort-given, lazy-find_in_tree-given, lazy-better-given, lazy-lazy-given
-from Rattle.encoder.specs use Bits, Coded, Coding, Decodes, Found, Info, Prefix, Ran, Repeats, little_endian, lsb, pack, recent, room, value, written
+    blocks-given, literals-stream-given, literals-codebook-given, put-given, huffman-count-given, custom-points-given, states-starts-given, states-table_infos-given,
+    matches-find-given, matches-insert_all-given, sequences-encode-given, sequences-codings-given, sequences-covered-given, matches-match_length-given, matches-matches-given,
+    fast-count-given, fast-catch_up-given, fast-place-given, fast-fast-given, fast-double_fast-given,
+    fresh-zeros-given, fast157-double_fast-given, fast157-double_fly-given, fast157-fast-given, fast157-fly-given,
+    exact-frame-given, exact-parsed-given, exact_fse-weights_stream-given, exact_huf-all_same-given, exact_huf-insertion-given, exact_huf-quicksort-given, exact_huf-unsort-given,
+    lazy-impl-Tables-skip-given, lazy-find-given, lazy-sort-given, lazy-find_in_tree-given, lazy-better-given, lazy-lazy-given,
+    lazy157-advance-given, lazy157-fill-given, lazy157-in_rows-given, lazy157-in_chains-given, lazy157-better-given, lazy157-lazy-given, presplit-sample-given,
+    rows-ahead-given, rows-push-given, rows-push8-given, rows-hits-given, rows-refill-given, rows-look-given, rows-find-given, rows-better-given, rows-lazy-given,
+    cheapest-candidates-given, cheapest-open-given, cheapest-relax-given, cheapest-matches_at-given,
+    cheapest-plan-given, cheapest-way_back-given, cheapest-cheapest-given,
+    opt157-open-given, opt157-relax-given, opt157-relax_all-given, opt157-update-given, opt157-all_matches-given, opt157-plan-given,
+    opt157-way_back-given, opt157-parse-given, replay-replay-given, ldm157-impl-Far-skip-given, ldm157-impl-Far-find_in-given, ldm157-impl-Far-lower-given, renumber-reduce-given
+from Rattle.core.specs.Numbers.Bits use of_little_endian
+from Rattle.core.specs.Unsafe.Slot use filled
+from Rattle.encoder.specs use Held, HeldTables, Known, Opens, Rep, most, is_fast, states_of, Below, Bits, Codebook, Counted, Coded, Coding, Decodes, Found, Info, Prefix, Ran, Repeats, TableInfos, little_endian, lsb, other, pack, recent, room, value, written
 from Rattle.format.specs.Block use State, first_state
 from Rattle.format.specs.Frame use block
-from Rattle.format.specs.Huffman use Code
+from Rattle.format.specs.Fse use Entry, entries, points, spread, start
+from Rattle.format.specs.Huffman use Code, codes, of_weight
 from Rattle.format.specs.Parser use loop
 from Rattle.format.specs.Sequences use Tables
-from native.List use drop, get_or, length, take
-from std.List use List, [], ◌++◌, ◌∷◌
+from native.List use drop, get_or, length, replicate, set, take
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Bool use false
 from std.Option use Option
+from RattleGenerated.Prelude use bit_and, bit_xor, cond, ltb, ⊤, ◌⊎◌
 from std.Path use ◌≡◌
+from std.Logic use ◌≢◌
 
 abbrev pub put : put-given
 put = record {
@@ -26,46 +39,21 @@ put = record {
 }
 
 -- The blocks so far, written after the bytes that `out` began with, take the frame's output to the
--- data's first `start` bytes, and the recent offsets to `rep`.
+-- data's first `start` bytes, and the recent offsets to those of which `rep` says what is known.
 abbrev pub blocks : blocks-given
 blocks = record {
   blocks = λ now. (now.start ≤ length now.data.now)
       × (length now.out ≤ length now.args.out + 3 * (now.start / 131072) + now.start)
       × ((written : List ℕ) × (now.out ≡ now.args.out ++ written) × (code : Option Code) × (tables : Tables)
+          × (real : Rep) × Known (is_fast now.found.strategy) now.rep real
           × ((rest : List ℕ) → loop (block room) (first_state, []) (written ++ rest)
-              ≡ loop (block room) ((code, tables, recent now.rep), take now.start now.data.now) rest));
+              ≡ loop (block room) ((code, tables, recent real), take now.start now.data.now) rest));
   blocks-measure = λ now. length now.data - now.start;
 }
 
-abbrev pub bits-put_bits : bits-put_bits-given
-bits-put_bits = record {
-  bits = λ now. (now.bits.old ≡ now.args.bits.old ++ lsb now.bits-counter now.args.value)
-      × (now.rest ≡ now.args.value / 2 ^ now.bits-counter);
-}
 
--- The bytes so far, then those of the bits left, are those of all the bits.
-abbrev pub bits-pack : bits-pack-given
-bits-pack = record {
-  bytes = λ now. (now.out ++ pack now.rest.now ≡ pack now.args.bits.now) × Bits now.rest.now;
-  bytes-measure = λ now. length now.rest;
-  last = λ now. (now.out ++ pack now.rest.now ≡ pack now.args.bits.now) × Bits now.rest.now
-      × (length now.rest.now < 8) × (now.i ≤ length now.rest.now)
-      × (now.last ≡ value (drop now.i now.rest.now ++ [ 1 ]))
-      × (now.last < 2 ^ (length now.rest.now - now.i + 1));
-  last-measure = λ now. now.i;
-}
 
-abbrev pub codes-code : codes-code-given
-codes-code = record {
-  codes = λ now. now.c ≤ length now.baselines.now;
-  codes-measure = λ now. length now.baselines - now.c;
-}
 
-abbrev pub codes-offset_code : codes-offset_code-given
-codes-offset_code = record {
-  codes = λ now. now.c ≤ 32;
-  codes-measure = λ now. 32 - now.c;
-}
 
 abbrev pub matches-match_length : matches-match_length-given
 matches-match_length = record {
@@ -108,64 +96,111 @@ sequences-encode = record {
       let ot = now.of.now in
       let mt = now.ml.now in
       (now.i ≤ length now.seqs.now) × (length now.recs.now ≡ length now.seqs.now)
-      × (length now.buffer ≡ length now.seqs.now * 12 + 16) × (8 * now.at + now.count ≤ 83 * (length now.seqs.now - now.i))
+      × (length now.seqs.now * 12 + 16 ≤ length now.buffer.old) × (8 * now.at + now.count ≤ 86 * (length now.seqs.now - now.i))
       × (now.count < 8) × (now.word < 2 ^ now.count)
       × (2 ^ lt.0 ≤ now.yl) × (now.yl < 2 ^ lt.0 + 2 ^ lt.0)
       × (2 ^ ot.0 ≤ now.yo) × (now.yo < 2 ^ ot.0 + 2 ^ ot.0)
       × (2 ^ mt.0 ≤ now.ym) × (now.ym < 2 ^ mt.0 + 2 ^ mt.0)
-      × ((length now.seqs.now ≤ now.i) → written now.buffer now.at now.word now.count ≡ [])
+      × ((length now.seqs.now ≤ now.i) → written now.buffer.old now.at now.word now.count ≡ [])
       × Decodes lt ot mt now.seqs.now now.i (now.yl - 2 ^ lt.0, now.yo - 2 ^ ot.0, now.ym - 2 ^ mt.0)
-          (written now.buffer now.at now.word now.count);
+          (written now.buffer.old now.at now.word now.count);
   seqs-measure = λ now. now.i;
 }
 
--- Each word so far gives a state and its entry.
-abbrev pub sequences-table_infos : sequences-table_infos-given
-sequences-table_infos = record {
-  states = λ now. (length now.info ≡ now.at) × ((j : ℕ) → j < now.at → Info now.table.now (get_or now.info j 0));
+
+-- Each symbol so far has its first number.
+abbrev pub states-starts : states-starts-given
+states-starts = record {
+  loop-symbol = λ now.
+      (now.total ≡ points (take now.symbol now.values.now))
+      × ((s : ℕ) → get_or now.next s 0 ≡ get_or (map start (take now.symbol now.values.now)) s 0)
+      × ((s : ℕ) → s < now.symbol
+          → get_or now.base s 0
+              ≡ (points (take s now.values.now) + 2 ^ 64 - states_of (get_or now.values.now s 1)) % 2 ^ 64);
+}
+
+-- The entries left are those that the symbols' next numbers give, and each word is a state's.
+-- If no symbol's next number is past its last one, then each number before its next one has its state, whose
+-- word is where the symbol's words are, at the number less the first.
+abbrev pub Filled : (log : ℕ) (values : List ℕ) (es : List Entry) (next words : List ℕ) → Type 0
+Filled log values es next words =
+    ((s : ℕ) → s < length values → get_or next s 0 ≤ start (get_or values s 1) + states_of (get_or values s 1))
+    → (s m : ℕ) → s < length values → start (get_or values s 1) ≤ m → m < get_or next s 0
+    → let i = get_or words (points (take s values) + (m - states_of (get_or values s 1))) 0 % 2 ^ 16 - 2 ^ log in
+      (i < 2 ^ log) × (get_or es i (0, 0, 0) ≡ (s, log - log2 m, m * 2 ^ (log - log2 m) - 2 ^ log))
+
+-- the states' entries
+abbrev pub entries_of : (log : ℕ) (values : List ℕ) → List Entry
+entries_of log values = entries log (spread values (2 ^ log)) (map start values)
+
+-- a symbol's first number for `lead`
+abbrev pub delta_of : (log c : ℕ) → ℕ
+delta_of log c = ((log - log2 c) * 2 ^ 16 + 2 ^ 64 - c * 2 ^ (log - log2 c)) % 2 ^ 64
+
+abbrev pub states-table_infos : states-table_infos-given
+states-table_infos = record {
+  states = λ now.
+      let E = entries_of now.log now.fields_of-table.values in
+      (now.state ≤ now.size)
+      × ((s : ℕ) → s < length now.fields_of-table.values
+          → start (get_or now.fields_of-table.values s 1) ≤ get_or now.next s 0)
+      × ((words : List ℕ) × (now.info.old ≡ now.args.info.old ++ words) × TableInfos (now.log, E) words
+          × Filled now.log now.fields_of-table.values E now.next words)
+      × ((next : List ℕ) × ((s : ℕ) → get_or now.next s 0 ≡ get_or next s 0)
+          × (drop now.state E ≡ entries now.log (drop now.state now.symbols) next));
+  states-measure = λ now. now.size - now.state;
+  symbols = λ now.
+      let c = λ (s : ℕ). states_of (get_or now.fields_of-table.values s 1) in
+      ((s : ℕ) → s < now.s → get_or now.next s 0 ≡ start (get_or now.fields_of-table.values s 1) + c s)
+      × ((s : ℕ) → s < 64 → 0 < get_or now.hints.old (now.t + s) 0
+          → (s < now.s) × (0 < c s) × (get_or now.hints.old (now.t + s) 0 ≡ delta_of now.log (c s))
+            × (get_or now.hints.old (192 + now.t + s) 0 ≡ get_or now.base s 0))
+      × ((j : ℕ) → (j < now.t) ⊎ (now.t + 64 ≤ j) → (j < 192 + now.t) ⊎ (192 + now.t + 64 ≤ j)
+          → get_or now.hints.old j 0 ≡ get_or now.args.hints.old j 0);
 }
 
 -- The codes of the sequences so far
 abbrev pub sequences-codings : sequences-codings-given
 sequences-codings = record {
   seqs = λ now. (length now.recs ≡ now.i)
-      × ((j : ℕ) → j < now.i → Coding (get_or now.seqs.now j (0, 0, 0)) (get_or now.recs j (0, 0)));
+      × ((j : ℕ) → j < now.i → Coding (get_or now.seqs.now j (0, 0, 0)) (get_or now.recs j (0, 0)))
+      × ((j : ℕ) → get_or now.counts.old j 0 ≤ 3 * now.i) × Counted now.recs now.counts.old;
 }
 
--- The table gives the symbol for the numbers so far.
-abbrev pub literals-agrees : literals-agrees-given
-literals-agrees = record {
-  numbers = λ now. (j : ℕ) → j < now.r → get_or now.code.now.2 (now.first + j) 0 ≡ now.symbol;
+-- the codes so far that occur have states
+abbrev pub sequences-covered : sequences-covered-given
+sequences-covered = record {
+  codes = λ now. (j : ℕ) → j < now.j → 0 < get_or now.counts.now j 0 → 0 < get_or now.info.now (1536 + j) 0;
 }
 
--- Each code so far is the symbol's, or none.
-abbrev pub literals-checked : literals-checked-given
-literals-checked = record {
-  symbols = λ now. (length now.codes ≡ now.s)
-      × ((j : ℕ) → j < now.s → 0 < get_or now.codes j 0 / 2 ^ 32
-          → Prefix now.code.now j (get_or now.codes j 0 % 2 ^ 32) (get_or now.codes j 0 / 2 ^ 32));
-}
+
 
 -- The bits so far code the bytes from the i-th.
+-- how many numbers the symbols of each weight begin; where the next of each weight begins; and the codes of
+-- the symbols so far
+abbrev pub literals-codebook : literals-codebook-given
+literals-codebook = record {
+  counts = λ now. (w : ℕ) → 1 ≤ w → w < 16
+      → get_or now.count w 0 ≡ length (of_weight w 0 (take now.s now.weights.now));
+  weights = λ now. (now.first ≡ length (codes 1 (now.w - 1) now.weights.now))
+      × ((w : ℕ) → 1 ≤ w → w < now.w → get_or now.next w 0 ≡ length (codes 1 (w - 1) now.weights.now));
+  symbols = λ now.
+      ((w : ℕ) → 1 ≤ w → w ≤ now.max_bits
+        → get_or now.next w 0
+            ≡ length (codes 1 (w - 1) now.weights.now) + length (of_weight w 0 (take now.s now.weights.now)))
+      × Codebook (now.max_bits, now.weights.now, codes 1 now.max_bits now.weights.now) now.codes;
+}
+
 abbrev pub literals-stream : literals-stream-given
 literals-stream = record {
-  fours = λ now. (now.i ≤ length now.part.now) × (now.at ≤ length now.buffer) × (now.count < 8) × (now.word < 2 ^ now.count)
-      × Coded now.code.now (drop now.i now.part.now) (written now.buffer now.at now.word now.count);
+  fours = λ now. (now.i ≤ length now.part.now) × (now.at ≤ length now.buffer.old) × (now.count < 8) × (now.word < 2 ^ now.count)
+      × Coded now.codes.now (drop now.i now.part.now) (written now.buffer.old now.at now.word now.count);
   fours-measure = λ now. now.i;
-  ones = λ now. (now.i ≤ length now.part.now) × (now.at ≤ length now.buffer) × (now.count < 8) × (now.word < 2 ^ now.count)
-      × Coded now.code.now (drop now.i now.part.now) (written now.buffer now.at now.word now.count);
+  ones = λ now. (now.i ≤ length now.part.now) × (now.at ≤ length now.buffer.old) × (now.count < 8) × (now.word < 2 ^ now.count)
+      × Coded now.codes.now (drop now.i now.part.now) (written now.buffer.old now.at now.word now.count);
   ones-measure = λ now. now.i;
 }
 
--- The bits so far give the sequences from the i-th, from the states.
-abbrev pub sequences-bitstream : sequences-bitstream-given
-sequences-bitstream = record {
-  seqs = λ now. (now.i ≤ length now.seqs.now) × Bits now.bits
-      × (now.sl < 2 ^ now.ll.now.0) × (now.so < 2 ^ now.of.now.0) × (now.sm < 2 ^ now.ml.now.0)
-      × ((length now.seqs.now ≤ now.i) → now.bits ≡ [])
-      × Decodes now.ll.now now.of.now now.ml.now now.seqs.now now.i (now.sl, now.so, now.sm) now.bits;
-  seqs-measure = λ now. now.i;
-}
 
 -- ---- fast.rt
 
@@ -189,19 +224,42 @@ fast-catch_up = record {
   back-measure = λ now. now.q;
 }
 
--- The sequences so far, with the literals before them, give the source up to the anchor, and take
--- the recent offsets from `rep` to `reps`.
-abbrev pub fast-fast : (g : _) → fast-fast-given g
-fast-fast g = record {
+-- The slots before `at` as they were, then the data's bytes so far (in chunks, some past the last)
+abbrev pub fast-place : fast-place-given
+fast-place = record {
+  chunks = λ now. (16 ≤ now.i) × (now.i < now.n + 16) × (length now.lits.old ≡ length now.args.lits.old)
+      × (take (now.at + now.i) now.lits.old
+          ≡ take now.at now.args.lits.old ++ filled (take now.i (drop now.from now.data.now)));
+  chunks-measure = λ now. now.n + 16 - now.i;
+  loop-i = λ now. (now.i ≤ now.n) × (now.i-end ≡ now.n) × (length now.lits.old ≡ length now.args.lits.old)
+      × (take (now.at + now.i) now.lits.old
+          ≡ take now.at now.args.lits.old ++ filled (take now.i (drop now.from now.data.now)));
+}
+
+-- The sequences so far, with the literals before them, give the source up to the anchor, and take the
+-- two most recent offsets from `offsets` to `one` and `two`, and the third, whichever it was, to some
+-- other (`Ran`). They are in the first slots. Each sequence covers at least 4 bytes, so there is room.
+abbrev pub Kept : (source : List ℕ) (start anchor : ℕ) (offsets : ℕ × ℕ) (one two : ℕ) (nl ns : ℕ) (lits : List (Option ℕ))
+    (seqs : List (Option (ℕ × ℕ × ℕ))) → Type 0
+Kept source start anchor offsets one two nl ns lits seqs =
+    (nl + start ≤ anchor) × (4 * ns + start ≤ anchor) × (length lits ≡ 131104) × (length seqs ≡ 32769)
+    × (bytes : List ℕ) × (sequences : List (ℕ × ℕ × ℕ)) × (take nl lits ≡ filled bytes)
+    × (take ns seqs ≡ filled sequences)
+    × ((third : ℕ) → (after : ℕ) × Ran source start anchor (offsets.0, offsets.1, third) (one, two, after) sequences bytes)
+
+abbrev pub fast-fast : fast-fast-given
+fast-fast = record {
   search = λ now. (now.start ≤ now.anchor) × (now.anchor ≤ now.ip0) × (now.ip0 < 2 ^ 33) × (now.anchor ≤ now.end)
       × (now.end ≤ length now.data.now) × (now.end - now.start ≤ 131072) × (length now.data.now < 2 ^ 32)
       × (1 ≤ now.hlog) × (now.hlog ≤ 32) × (length now.table.old ≡ 2 ^ now.hlog)
-      × Ran now.data.now now.start now.anchor now.rep now.reps now.seqs now.lits;
+      × ((1 ≤ now.off1) × (now.off1 ≤ now.ip0) × (now.off2 ≤ now.ip0) × Below now.table.old now.ip0 × Below now.table.old now.end)
+      × Kept now.data.now now.start now.anchor now.offsets now.off1 (other now.off2 now.saved) now.nl now.ns now.lits now.seqs;
   search-measure = λ now. now.end - now.ip0;
   again = λ now. (now.start ≤ now.anchor) × (now.anchor ≡ now.ip0) × (now.current0 < now.ip0) × (now.anchor ≤ now.end)
       × (now.end ≤ length now.data.now) × (now.end - now.start ≤ 131072) × (length now.data.now < 2 ^ 32)
       × (1 ≤ now.hlog) × (now.hlog ≤ 32) × (length now.table.old ≡ 2 ^ now.hlog)
-      × Ran now.data.now now.start now.anchor now.rep now.reps now.seqs now.lits;
+      × ((1 ≤ now.off1) × (now.off1 ≤ now.ip0) × (now.off2 ≤ now.ip0) × Below now.table.old now.ip0 × Below now.table.old now.end)
+      × Kept now.data.now now.start now.anchor now.offsets now.off1 (other now.off2 now.saved) now.nl now.ns now.lits now.seqs;
   again-measure = λ now. now.end - now.ip0;
 }
 
@@ -211,28 +269,98 @@ fast-double_fast g = record {
       × (now.end ≤ length now.data.now) × (now.end - now.start ≤ 131072) × (length now.data.now < 2 ^ 32)
       × (1 ≤ now.hlog) × (now.hlog ≤ 32) × (length now.long.old ≡ 2 ^ now.hlog)
       × (1 ≤ now.slog) × (now.slog ≤ 32) × (length now.small.old ≡ 2 ^ now.slog)
-      × Ran now.data.now now.start now.anchor now.rep now.reps now.seqs now.lits;
+      × ((1 ≤ now.off1) × (now.off1 ≤ now.ip) × (now.off2 ≤ now.ip) × Below now.long.old now.ip × Below now.long.old now.end
+          × Below now.small.old now.ip × Below now.small.old now.end)
+      × Kept now.data.now now.start now.anchor now.offsets now.off1 (other now.off2 now.saved) now.nl now.ns now.lits now.seqs;
   search-measure = λ now. now.end - now.ip;
   again = λ now. (now.start ≤ now.anchor) × (now.anchor ≡ now.ip) × (now.curr < now.ip) × (now.anchor ≤ now.end)
       × (now.end ≤ length now.data.now) × (now.end - now.start ≤ 131072) × (length now.data.now < 2 ^ 32)
       × (1 ≤ now.hlog) × (now.hlog ≤ 32) × (length now.long.old ≡ 2 ^ now.hlog)
       × (1 ≤ now.slog) × (now.slog ≤ 32) × (length now.small.old ≡ 2 ^ now.slog)
-      × Ran now.data.now now.start now.anchor now.rep now.reps now.seqs now.lits;
+      × ((1 ≤ now.off1) × (now.off1 ≤ now.ip) × (now.off2 ≤ now.ip) × Below now.long.old now.ip × Below now.long.old now.end
+          × Below now.small.old now.ip × Below now.small.old now.end)
+      × Kept now.data.now now.start now.anchor now.offsets now.off1 (other now.off2 now.saved) now.nl now.ns now.lits now.seqs;
+  again-measure = λ now. now.end - now.ip;
+}
+
+-- ---- fast157.rt
+
+-- On the way to a match: `ip0`, with the hashes of it and the next position, and what the table held for it
+abbrev pub fast157-fly : (g : _) → fast157-fly-given g
+fast157-fly g = record {
+  ahead = λ now. (now.anchor ≤ now.from) × (now.from ≤ now.ip0) × (now.ip0 < 2 ^ 34) × (now.ip0 + 2 ≤ now.ip2) × (now.ip2 < 2 ^ 36)
+      × (2 ≤ now.step) × (now.step ≤ now.ip0 + now.begin) × (now.begin ≤ 131073) × (now.ip2 ≤ now.ip0 + now.step) × (now.end ≤ length now.data.now) × (length now.data.now < 2 ^ 32) × (1 ≤ now.hlog)
+      × (now.hlog ≤ 32) × (length now.table.old ≡ 2 ^ now.hlog) × (now.h0 < 2 ^ now.hlog) × (now.h1 < 2 ^ now.hlog)
+      × ((1 ≤ now.off1) × (now.off1 ≤ now.from) × (0 < now.m0 → now.m0 < now.ip0)
+          × Below now.table.old now.ip0 × Below now.table.old now.end);
+  ahead-measure = λ now. now.end - now.ip0;
+}
+
+abbrev pub fast157-double_fly : fast157-double_fly-given
+fast157-double_fly = record {
+  ahead = λ now. (now.anchor ≤ now.from) × (now.from ≤ now.ip) × (now.ip < 2 ^ 34) × (now.ip1 ≡ now.ip + now.step)
+      × (1 ≤ now.step) × (now.step ≤ now.ip + 1) × (now.end ≤ length now.data.now) × (length now.data.now < 2 ^ 32) × (1 ≤ now.hlog)
+      × (now.hlog ≤ 32) × (length now.long.old ≡ 2 ^ now.hlog) × (1 ≤ now.slog) × (now.slog ≤ 32)
+      × (length now.small.old ≡ 2 ^ now.slog) × (now.hl0 < 2 ^ now.hlog)
+      × ((1 ≤ now.off1) × (now.off1 ≤ now.from) × (0 < now.il0 → now.il0 < now.ip)
+          × Below now.long.old now.ip × Below now.long.old now.end × Below now.small.old now.ip × Below now.small.old now.end);
+  ahead-measure = λ now. now.end - now.ip;
+}
+
+abbrev pub fast157-fast : (g : _) → fast157-fast-given g
+fast157-fast g = record {
+  search = λ now. (now.start ≤ now.anchor) × (now.anchor ≤ now.ip0) × (now.ip0 < 2 ^ 33) × (now.anchor ≤ now.end)
+      × (now.end ≤ length now.data.now) × (now.end - now.start ≤ 131072) × (length now.data.now < 2 ^ 32)
+      × (1 ≤ now.hlog) × (now.hlog ≤ 32) × (length now.table.old ≡ 2 ^ now.hlog)
+      × ((1 ≤ now.off1) × (now.off1 ≤ now.ip0) × (now.off2 ≤ now.ip0) × Below now.table.old now.ip0 × Below now.table.old now.end)
+      × Kept now.data.now now.start now.anchor now.offsets now.off1 (other now.off2 now.saved) now.nl now.ns now.lits now.seqs;
+  search-measure = λ now. now.end - now.ip0;
+  again = λ now. (now.start ≤ now.anchor) × (now.anchor ≡ now.ip0) × (now.current0 < now.ip0) × (now.anchor ≤ now.end)
+      × (now.end ≤ length now.data.now) × (now.end - now.start ≤ 131072) × (length now.data.now < 2 ^ 32)
+      × (1 ≤ now.hlog) × (now.hlog ≤ 32) × (length now.table.old ≡ 2 ^ now.hlog)
+      × ((1 ≤ now.off1) × (now.off1 ≤ now.ip0) × (now.off2 ≤ now.ip0) × Below now.table.old now.ip0 × Below now.table.old now.end)
+      × Kept now.data.now now.start now.anchor now.offsets now.off1 (other now.off2 now.saved) now.nl now.ns now.lits now.seqs;
+  again-measure = λ now. now.end - now.ip0;
+}
+
+abbrev pub fast157-double_fast : fast157-double_fast-given
+fast157-double_fast = record {
+  search = λ now. (now.start ≤ now.anchor) × (now.anchor ≤ now.ip) × (now.ip < 2 ^ 33) × (now.anchor ≤ now.end)
+      × (now.end ≤ length now.data.now) × (now.end - now.start ≤ 131072) × (length now.data.now < 2 ^ 32)
+      × (1 ≤ now.hlog) × (now.hlog ≤ 32) × (length now.long.old ≡ 2 ^ now.hlog)
+      × (1 ≤ now.slog) × (now.slog ≤ 32) × (length now.small.old ≡ 2 ^ now.slog)
+      × ((1 ≤ now.off1) × (now.off1 ≤ now.ip) × (now.off2 ≤ now.ip) × Below now.long.old now.ip × Below now.long.old now.end
+          × Below now.small.old now.ip × Below now.small.old now.end)
+      × Kept now.data.now now.start now.anchor now.offsets now.off1 (other now.off2 now.saved) now.nl now.ns now.lits now.seqs;
+  search-measure = λ now. now.end - now.ip;
+  again = λ now. (now.start ≤ now.anchor) × (now.anchor ≡ now.ip) × (now.curr < now.ip) × (now.anchor ≤ now.end)
+      × (now.end ≤ length now.data.now) × (now.end - now.start ≤ 131072) × (length now.data.now < 2 ^ 32)
+      × (1 ≤ now.hlog) × (now.hlog ≤ 32) × (length now.long.old ≡ 2 ^ now.hlog)
+      × (1 ≤ now.slog) × (now.slog ≤ 32) × (length now.small.old ≡ 2 ^ now.slog)
+      × ((1 ≤ now.off1) × (now.off1 ≤ now.ip) × (now.off2 ≤ now.ip) × Below now.long.old now.ip × Below now.long.old now.end
+          × Below now.small.old now.ip × Below now.small.old now.end)
+      × Kept now.data.now now.start now.anchor now.offsets now.off1 (other now.off2 now.saved) now.nl now.ns now.lits now.seqs;
   again-measure = λ now. now.end - now.ip;
 }
 
 -- ---- lazy.rt
 
--- The best match among the candidates tried so far, and where a longer one's last 4 bytes are for
+abbrev pub lazy-impl-Tables-skip : lazy-impl-Tables-skip-given
+lazy-impl-Tables-skip = record {
+  back = λ now. (1 ≤ now.self.old.hlog) × (now.self.old.hlog ≤ 32) × (length now.self.old.table ≡ 2 ^ now.self.old.hlog)
+      × (now.mask < length now.self.old.chain) × (now.mask % 2 ≡ 1) × (now.mask < 2 ^ 32) × (now.self.old.window < 2 ^ 31);
+  back-measure = λ now. now.filled;
+}
+
+-- The best match among the candidates tried so far, if there is one, and where a longer one's last 4 bytes are for
 -- the candidate of index 1
-abbrev pub lazy-find : lazy-find-given
-lazy-find = record {
+abbrev pub lazy-find : (g : _) → lazy-find-given g
+lazy-find g = record {
   insert = λ now. (1 ≤ now.hlog) × (now.hlog ≤ 32) × (length now.table.old ≡ 2 ^ now.hlog)
       × (now.mask < length now.chain.old);
-  insert-measure = λ now. now.p - now.next;
+  insert-measure = λ now. now.to - now.next;
   chain = λ now. (3 ≤ now.best) × (now.at + now.curr ≡ now.p + now.best - 2) × (now.p + now.best < now.end)
-      × (3 < now.best → (1 ≤ now.far) × (now.far ≤ now.p) × (now.far < 2 ^ 32)
-          × Repeats now.data.now now.p now.far now.best);
+      × (0 < now.far → (now.far ≤ now.p) × (now.far < 2 ^ 32) × Repeats now.data.now now.p now.far now.best);
   chain-measure = λ now. now.left;
 }
 
@@ -283,38 +411,448 @@ lazy-lazy g = record {
   again-measure = λ now. now.end - now.ip;
 }
 
--- ---- exact.rt, exact_fse.rt and exact_huf.rt: only that they end and stay in bounds
+-- ---- lazy157.rt
 
+-- The positions before `p` are in the rows.
+-- `advance` of `lazy157.rt`: a position's hash, the place that its row's first tag gives, and the tables after `m` positions
+abbrev pub salted_at : (source : List ℕ) (key salt shift k : ℕ) → ℕ
+salted_at source key salt shift k = bit_xor (of_little_endian (take 8 (drop k source)) * key % 2 ^ 64) salt / 2 ^ shift
+
+abbrev pub head_of : (hash : ℕ → ℕ) (n : ℕ) → List ℕ → ℕ → ℕ
+head_of hash n all k = let first = get_or all (hash k / 256 * n) 0 % n in cond (ltb 1 first) (first - 1) (n - 1)
+
+abbrev pub Two : Type 0
+Two = List ℕ × List ℕ
+
+abbrev pub tables_after : (hash : ℕ → ℕ) (n from : ℕ) (table tags : List ℕ) → ℕ → Two
+tables_after hash n from table tags = elim [
+  | zero ↦ (table, tags)
+  | suc (m → before) ↦
+      (set before.0 (hash (from + m) / 256 * n + head_of hash n before.1 (from + m)) ((from + m + 1) % 2 ^ 32),
+       set (set before.1 (hash (from + m) / 256 * n) (head_of hash n before.1 (from + m)))
+         (hash (from + m) / 256 * n + head_of hash n before.1 (from + m)) (hash (from + m) % 256))
+]
+
+abbrev pub lazy157-advance : lazy157-advance-given
+lazy157-advance = record {
+  positions = λ now. let word : ℕ → ℕ = λ k. get_or now.words.now k 0 in
+      (word 0 ≤ now.p) × (now.p ≤ word 1) × (now.n ≡ word 5)
+      × (length now.table.old ≡ 2 ^ (56 - word 4) * word 5) × (length now.tags.old ≡ 2 ^ (56 - word 4) * word 5)
+      × (let all = tables_after (salted_at now.data.now (word 2) (word 3) (word 4)) (word 5) (word 0) now.args.table.old
+             now.args.tags.old (now.p - word 0) in
+          (now.table.old ≡ all.0) × (now.tags.old ≡ all.1));
+  positions-measure = λ now. get_or now.words 1 0 - now.p;
+}
+
+abbrev pub lazy157-fill : (g : _) → lazy157-fill-given g
+lazy157-fill g = record {
+  positions = λ now. (now.p ≤ now.to) × (now.from ≤ now.p) × (length now.table.old ≡ 2 ^ now.hlog * g.N) × (length now.tags.old ≡ 2 ^ now.hlog * g.N)
+      × Below now.table.old (now.p + 1);
+  positions-measure = λ now. now.to - now.p;
+}
+
+abbrev pub lazy157-in_rows : (g : _) → lazy157-in_rows-given g
+lazy157-in_rows g = record {
+  hits = λ now. Below now.table.old (now.p + 1) × (3 ≤ now.best) × (now.p + now.best < now.end)
+      × (3 < now.best → (1 ≤ now.far) × (now.far ≤ now.p) × (now.far < 2 ^ 32)
+          × Repeats now.data.now now.p now.far now.best);
+  hits-measure = λ now. now.left;
+}
+
+abbrev pub lazy157-in_chains : lazy157-in_chains-given
+lazy157-in_chains = record {
+  insert = λ now. (now.next ≤ now.p) × (1 ≤ now.hlog) × (now.hlog ≤ 30) × (length now.table.old ≡ 2 ^ now.hlog)
+      × (now.mask < length now.chain.old) × Below now.table.old (now.next + 1) × Below now.chain.old (now.next + 1);
+  insert-measure = λ now. now.p - now.next;
+  chain = λ now. Below now.chain.old (now.p + 1) × (now.c < now.p + 1) × (3 ≤ now.best) × (now.p + now.best < now.end)
+      × (3 < now.best → (1 ≤ now.far) × (now.far ≤ now.p) × (now.far < 2 ^ 32)
+          × Repeats now.data.now now.p now.far now.best);
+  chain-measure = λ now. now.left;
+}
+
+-- The search has been at most up to the position after `ip`, which is before the end of what is found.
+abbrev pub lazy157-better : (g : _) → lazy157-better-given g
+lazy157-better g = record {
+  deeper = λ now. (now.ip0 ≤ now.ip) × (now.ip ≤ now.end) × (now.ip ≤ now.found.0) × (now.t.old.next ≤ now.ip + 1)
+      × (now.t.old.width ≡ g.N) × Found now.data.now now.ip0 now.end now.found;
+  deeper-measure = λ now. now.end - now.ip;
+}
+
+-- `lazy.rt`'s, and what the tables hold is before `ip`
+abbrev pub lazy157-lazy : (g : _) → lazy157-lazy-given g
+lazy157-lazy g = record {
+  search = λ now. ((now.t.old.width ≡ g.N) × (now.t.old.next ≤ now.ip))
+      × (now.start ≤ now.anchor) × (now.anchor ≤ now.ip) × (now.ip ≤ now.end + 1024) × (now.anchor ≤ now.end)
+      × (now.end ≤ length now.data.now) × (now.end - now.start ≤ 131072)
+      × (now.off1 ≤ now.ip) × (now.off1 < 2 ^ 32) × (now.off2 ≤ now.ip) × (now.off2 < 2 ^ 32)
+      × Ran now.data.now now.start now.anchor now.rep now.reps now.seqs now.lits;
+  search-measure = λ now. now.end - now.ip;
+  again = λ now. ((now.t.old.width ≡ g.N) × (now.t.old.next ≤ now.ip))
+      × (now.start ≤ now.anchor) × (now.anchor ≡ now.ip) × (now.p + now.m ≤ now.ip) × (now.anchor ≤ now.end)
+      × (now.end ≤ length now.data.now) × (now.end - now.start ≤ 131072)
+      × (now.off1 ≤ now.ip) × (now.off1 < 2 ^ 32) × (now.off2 ≤ now.ip) × (now.off2 < 2 ^ 32)
+      × Ran now.data.now now.start now.anchor now.rep now.reps now.seqs now.lits;
+  again-measure = λ now. now.end - now.ip;
+}
+
+-- ---- presplit.rt
+
+abbrev pub presplit-sample : (g : _) → presplit-sample-given g
+presplit-sample g = record {
+  bytes = λ now. now.p < 8192 + 43;
+  bytes-measure = λ now. 8192 + 43 - now.p;
+}
+
+-- ---- rows.rt
+
+abbrev pub rows-push : (g : _) → rows-push-given g
+rows-push g = record {
+  eights = λ now. now.i ≤ g.N - 8;
+  eights-measure = λ now. now.i;
+}
+
+abbrev pub rows-push8 : (g : _) → rows-push8-given g
+rows-push8 g = record {
+  eights = λ now. now.i ≤ g.N - 8;
+  eights-measure = λ now. now.i;
+}
+
+abbrev pub rows-hits : (g : _) → rows-hits-given g
+rows-hits g = record {
+  eights = λ now. now.i ≤ g.N;
+  eights-measure = λ now. g.N - now.i;
+}
+
+-- `after` is `before` with, for each `k` from `from` to `i`, `value k` at `place k`.
+abbrev pub Placed : (place value : ℕ → ℕ) (from i count : ℕ) (before after : ℕ → ℕ) → Type 0
+Placed place value from i count before after =
+    ((k : ℕ) → from ≤ k → k < i → after (place k) ≡ value k)
+    × ((j : ℕ) → j < count → ((k : ℕ) → from ≤ k → k < i → place k ≢ j) → after j ≡ before j)
+
+-- The hash of the position `k`
+abbrev pub hash_at : (source : List ℕ) (key shift k : ℕ) → ℕ
+hash_at source key shift k = of_little_endian (take 8 (drop k source)) * key % 2 ^ 64 / 2 ^ shift % 2 ^ 32
+
+abbrev pub rows-ahead : rows-ahead-given
+rows-ahead = record {
+  loop-i = λ now. (now.args.from ≤ now.i) × (now.i ≤ now.args.to)
+      × (length now.hashes.old ≡ 128)
+      × Placed (λ k. k % 128) (hash_at now.data.now now.key now.shift) now.args.from now.i 128
+          (λ j. get_or now.args.hashes.old j 0) (λ j. get_or now.hashes.old j 0);
+  loop-i-measure = λ now. now.to - now.i;
+}
+
+-- The rows stay as many.
+abbrev pub rows-refill : (g : _) → rows-refill-given g
+rows-refill g = record {
+  back = λ now. length now.table.old ≡ (now.mask + 1) * g.N;
+  back-measure = λ now. now.next - now.p;
+}
+
+abbrev pub rows-look : (g : _) → rows-look-given g
+rows-look g = record {
+  hashed = λ now. length now.table.old ≡ (now.mask + 1) * g.N;
+  hashed-measure = λ now. now.hashed - now.next;
+  hash = λ now. length now.table.old ≡ (now.mask + 1) * g.N;
+  hash-measure = λ now. now.to - now.hashed;
+  runs = λ now. length now.table.old ≡ (now.mask + 1) * g.N;
+  runs-measure = λ now. now.p - now.next;
+  insert = λ now. length now.table.old ≡ (now.mask + 1) * g.N;
+  insert-measure = λ now. now.p - now.next;
+}
+
+-- The best match among the places tried so far, if there is one
+abbrev pub rows-find : (g : _) → rows-find-given g
+rows-find g = record {
+  hits = λ now. (3 ≤ now.best) × (now.p + now.best < now.end)
+      × (0 < now.far → (now.far ≤ now.p) × (now.far < 2 ^ 32) × Repeats now.data.now now.p now.far now.best);
+  hits-measure = λ now. now.left;
+}
+
+abbrev pub rows-better : (g : _) → rows-better-given g
+rows-better g = record {
+  deeper = λ now. (now.ip0 ≤ now.ip) × (now.ip ≤ now.end) × Found now.data.now now.ip0 now.end now.found
+      × (now.r.old.width ≡ g.N);
+  deeper-measure = λ now. now.end - now.ip;
+}
+
+-- `lazy.rt`'s
+abbrev pub rows-lazy : (g : _) → rows-lazy-given g
+rows-lazy g = record {
+  search = λ now. (now.r.old.width ≡ g.N)
+      × (now.start ≤ now.anchor) × (now.anchor ≤ now.ip) × (now.ip ≤ now.end + 1024) × (now.anchor ≤ now.end)
+      × (now.end ≤ length now.data.now) × (now.end - now.start ≤ 131072)
+      × (now.off1 ≤ now.ip) × (now.off1 < 2 ^ 32) × (now.off2 ≤ now.ip) × (now.off2 < 2 ^ 32)
+      × Ran now.data.now now.start now.anchor now.rep now.reps now.seqs now.lits;
+  search-measure = λ now. now.end - now.ip;
+  again = λ now. (now.r.old.width ≡ g.N)
+      × (now.start ≤ now.anchor) × (now.anchor ≡ now.ip) × (now.p + now.m ≤ now.ip) × (now.anchor ≤ now.end)
+      × (now.end ≤ length now.data.now) × (now.end - now.start ≤ 131072)
+      × (now.off1 ≤ now.ip) × (now.off1 < 2 ^ 32) × (now.off2 ≤ now.ip) × (now.off2 < 2 ^ 32)
+      × Ran now.data.now now.start now.anchor now.rep now.reps now.seqs now.lits;
+  again-measure = λ now. now.end - now.ip;
+}
+
+-- ---- cheapest.rt
+
+-- What is found is longer than what was found before, and doesn't reach the end.
+abbrev pub cheapest-candidates : (g : _) → cheapest-candidates-given g
+cheapest-candidates g = record {
+  insert = λ now. (1 ≤ now.slog) × (now.slog ≤ 32) × (length now.short.old ≡ 2 ^ now.slog);
+  insert-measure = λ now. now.to - now.next;
+  hits = λ now. (3 ≤ now.best) × (now.p + now.best < now.end) × (now.found ≤ 64) × (length now.out.old ≡ 64);
+  hits-measure = λ now. now.left;
+}
+
+abbrev pub cheapest-open : cheapest-open-given
+cheapest-open = record {
+  eights = λ now. (length now.price.old ≡ 4104) × (now.last ≤ now.at);
+  eights-measure = λ now. now.to - now.at;
+}
+
+abbrev pub cheapest-relax : cheapest-relax-given
+cheapest-relax = record {
+  eights = λ now. (length now.price.old ≡ 4104) × (length now.len.old ≡ 4104) × (length now.dist.old ≡ 4104);
+  eights-measure = λ now. now.n + 1 - now.l;
+}
+
+abbrev pub cheapest-matches_at : (g : _) → cheapest-matches_at-given g
+cheapest-matches_at g = record {
+  repeats = λ now. (length now.price.old ≡ 4104) × (length now.len.old ≡ 4104) × (length now.dist.old ≡ 4104)
+      × (now.last ≤ 4096) × (2 ≤ now.best) × (now.best < 256) × (now.best < now.end - now.at) × (now.k ≤ 3);
+  repeats-measure = λ now. 3 - now.k;
+  found = λ now. (length now.price.old ≡ 4104) × (length now.len.old ≡ 4104) × (length now.dist.old ≡ 4104)
+      × (now.best < 256);
+  found-measure = λ now. now.found - now.i;
+}
+
+abbrev pub cheapest-plan : (g : _) → cheapest-plan-given g
+cheapest-plan g = record {
+  forward = λ now. (length now.price.old ≡ 4104) × (length now.len.old ≡ 4104) × (length now.dist.old ≡ 4104)
+      × (length now.lls.old ≡ 4097) × (length now.rest.old ≡ 4097) × (now.last ≤ 4096) × (now.cur ≤ now.last)
+      × (now.p + now.cur ≤ now.end) × (now.t.old.rows.width ≡ g.N);
+  forward-measure = λ now. now.end - (now.p + now.cur);
+}
+
+abbrev pub cheapest-way_back : cheapest-way_back-given
+cheapest-way_back = record {
+  back = λ now. now.q ≤ 4096;
+  back-measure = λ now. now.q;
+}
+
+-- `fast`'s
+abbrev pub cheapest-cheapest : (g : _) → cheapest-cheapest-given g
+cheapest-cheapest g = record {
+  parts = λ now. (now.z.old.tables.rows.width ≡ g.N) × (now.start ≤ now.anchor) × (now.anchor ≤ now.p) × (now.p ≤ now.end + 1024) × (now.anchor ≤ now.end)
+      × (now.end ≤ length now.data.now) × (now.end - now.start ≤ 131072)
+      × Ran now.data.now now.start now.anchor now.rep now.reps now.seqs now.lits;
+  parts-measure = λ now. now.end - now.p;
+  steps = λ now. (now.start ≤ now.anchor) × (now.anchor ≤ now.end)
+      × (now.end ≤ length now.data.now) × (now.end - now.start ≤ 131072) × (now.p + now.cur + now.n ≤ now.end)
+      × (0 < now.cur + now.n) × (now.i ≤ length now.path)
+      × Ran now.data.now now.start now.anchor now.rep now.reps now.seqs now.lits;
+  steps-measure = λ now. now.i;
+}
+
+-- ---- opt157.rt, ldm157.rt and replay.rt
+
+abbrev pub opt157-open : opt157-open-given
+opt157-open = record {
+  eights = λ now. (length now.price.old ≡ 4112) × (length now.ll.old ≡ 4112);
+  eights-measure = λ now. now.to - now.at;
+}
+
+abbrev pub opt157-relax : (g : _) → opt157-relax-given g
+opt157-relax g = record {
+  down = λ now. (length now.price.old ≡ 4112) × (length now.len.old ≡ 4112) × (length now.off.old ≡ 4112)
+      × (length now.ll.old ≡ 4112) × (now.l ≤ now.n);
+  down-measure = λ now. now.l;
+  eights = λ now. (length now.price.old ≡ 4112) × (length now.len.old ≡ 4112) × (length now.off.old ≡ 4112)
+      × (length now.ll.old ≡ 4112);
+  eights-measure = λ now. now.n + 1 - now.l;
+}
+
+abbrev pub opt157-relax_all : (g : _) → opt157-relax_all-given g
+opt157-relax_all g = record {
+  matches = λ now. (length now.price.old ≡ 4112) × (length now.len.old ≡ 4112) × (length now.off.old ≡ 4112)
+      × (length now.ll.old ≡ 4112) × (1 ≤ now.least) × (now.least ≤ 1000);
+  matches-measure = λ now. now.many - now.i;
+}
+
+abbrev pub opt157-update : opt157-update-given
+opt157-update = record {
+  positions = λ now. (1 ≤ now.hlog) × (now.hlog ≤ 32) × (length now.table.old ≡ 2 ^ now.hlog)
+      × (2 * now.half + 1 < length now.tree.old) × (now.half < 2 ^ 32) × (now.base ≤ now.low) × (now.base ≤ 131073);
+  positions-measure = λ now. now.p - now.at;
+  down = λ now. (2 * now.half + 1 < length now.tree.old) × (now.smaller < length now.tree.old)
+      × (now.larger < length now.tree.old)
+      × (now.at + now.same_smaller ≤ now.end) × (now.at + now.same_larger ≤ now.end) × (now.m < 2 ^ 32)
+      × (now.curr + 9 ≤ now.reach) × (now.reach ≤ now.end + now.base + 9);
+  down-measure = λ now. now.left;
+}
+
+abbrev pub opt157-all_matches : (g : _) → opt157-all_matches-given g
+opt157-all_matches g = record {
+  repeats = λ now. (length now.found.old ≡ 4112) × (now.out ≤ 4112) × (now.k ≤ 3) × (now.p + now.best < now.end);
+  repeats-measure = λ now. 3 - now.k;
+  short = λ now. (1 ≤ now.short_log) × (now.short_log ≤ 32) × (length now.short.old ≡ 2 ^ now.short_log);
+  short-measure = λ now. now.p - now.at;
+  down = λ now. (length now.found.old ≡ 4112) × (now.out ≤ 4112) × (now.p + now.best < now.end)
+      × (2 * now.half + 1 < length now.tree.old) × (now.smaller < length now.tree.old)
+      × (now.larger < length now.tree.old)
+      × (now.p + now.same_smaller ≤ now.end) × (now.p + now.same_larger ≤ now.end) × (now.m < 2 ^ 32)
+      × (now.curr + 9 ≤ now.reach);
+  down-measure = λ now. now.left;
+}
+
+abbrev pub opt157-plan : (g : _) → opt157-plan-given g
+opt157-plan g = record {
+  forward = λ now. (length now.price.old ≡ 4112) × (length now.len.old ≡ 4112) × (length now.off.old ≡ 4112)
+      × (length now.ll.old ≡ 4112) × (length now.reps.old ≡ 4112) × (length now.found.old ≡ 4112)
+      × (now.last ≤ 4096) × (now.cur ≤ now.last) × (now.p + now.last ≤ now.end) × (now.enough ≤ 999);
+  forward-measure = λ now. now.end - (now.p + now.cur);
+}
+
+abbrev pub opt157-way_back : opt157-way_back-given
+opt157-way_back = record {
+  back = λ now. now.at ≤ 4096;
+}
+
+abbrev pub opt157-parse : (g : _) → opt157-parse-given g
+opt157-parse g = record {
+  turns = λ now. (now.start ≤ now.anchor) × (now.anchor ≤ now.p)
+      × (let t = now.z.old.trees in (1 ≤ t.hlog) × (t.hlog ≤ 32) × (length t.table ≡ 2 ^ t.hlog) × (2 * t.half + 1 < length t.tree)
+        × (t.half < 2 ^ 32) × (1 ≤ t.short_log) × (t.short_log ≤ 32) × (length t.short ≡ 2 ^ t.short_log) × (t.window ≤ 2 ^ 30)
+        × (t.enough ≤ 999) × (1 ≤ t.base) × (t.base ≤ 131073));
+  turns-measure = λ now. now.end - now.p;
+  steps = λ now. (now.start ≤ now.anchor) × (now.anchor ≤ now.end) × (now.i ≤ length now.path);
+  steps-measure = λ now. now.i;
+}
+
+abbrev pub ldm157-impl-Far-skip : ldm157-impl-Far-skip-given
+ldm157-impl-Far-skip = record {
+  sequences = λ now. ⊤;
+  sequences-measure = λ now. length now.self.seqs - now.self.pos;
+}
+
+-- the entries before the i-th are lowered, and the others as they were
+abbrev pub renumber-reduce : renumber-reduce-given
+renumber-reduce = record {
+  entries = λ now. (length now.table.old ≡ length now.args.table.old)
+      × ((j : ℕ) → now.i ≤ j → get_or now.table.old j 0 ≡ get_or now.args.table.old j 0)
+      × (now.mark ≡ 0 → (j : ℕ) → j < now.i → get_or now.table.old j 0 ≤ get_or now.args.table.old j 0 - now.by);
+}
+
+abbrev pub ldm157-impl-Far-lower : ldm157-impl-Far-lower-given
+ldm157-impl-Far-lower = record {
+  entries = λ now. length now.table.old ≡ length now.args.self.old.table;
+}
+
+abbrev pub ldm157-impl-Far-find_in : ldm157-impl-Far-find_in-given
+ldm157-impl-Far-find_in = record {
+  batches = λ now. (now.start ≤ now.anchor) × (now.anchor ≤ now.p) × (now.start + 32 ≤ now.p) × (now.p ≤ now.end)
+      × (length now.table.old ≡ 8388608) × (length now.turns.old ≡ 32768) × (length now.splits ≡ 64);
+  batches-measure = λ now. now.end - now.p;
+  feed = λ now. (now.p ≤ now.q) × (now.q ≤ now.end) × (now.many < 64) × (length now.splits ≡ 64)
+      × (8 < now.end - now.p → now.q ≡ now.p → now.many ≡ 0);
+  feed-measure = λ now. now.end - now.q;
+  splits = λ now. (now.start ≤ now.anchor) × (now.anchor ≤ now.end) × (now.anchor ≤ now.q)
+      × (length now.table.old ≡ 8388608) × (length now.turns.old ≡ 32768) × (now.many ≤ 64);
+  splits-measure = λ now. now.many - now.i;
+  row = λ now. now.split + now.ahead ≤ now.end;
+  back = λ now. (now.b ≤ now.split) × (now.b ≤ now.c);
+  back-measure = λ now. now.split - now.b;
+}
+
+abbrev pub replay-replay : replay-replay-given
+replay-replay = record {
+  sequences = λ now. (now.start ≤ now.anchor) × (now.anchor ≤ now.end) × (now.end ≤ length now.data.now)
+      × (now.end - now.start ≤ 131072)
+      × Ran now.data.now now.start now.anchor now.rep now.reps now.seqs now.lits;
+}
+
+-- ---- exact.rt, exact_huf.rt and exact_fse.rt
+
+-- The blocks so far, after a header that opens the frame, take its output to the data's first `start` bytes, and the
+-- decoder's state to one of which `rep` and `entropy` say what is known.
 abbrev pub exact-frame : exact-frame-given
 exact-frame = record {
-  blocks = λ now. now.start ≤ length now.data.now;
+  blocks = λ now. (now.start ≤ length now.data.now)
+      × (length now.out ≤ 14 + 3 * (now.start / 131072) + now.start)
+      × ((head : List ℕ) × (written : List ℕ) × (now.out ≡ head ++ written) × Opens (length now.data.now) head
+          × (real : Rep) × (code : Option Code) × (tables : Tables)
+          × Known (is_fast now.matcher.strategy) now.rep real × Held now.entropy.tree code × HeldTables now.entropy.tables tables
+          × ((rest : List ℕ) → loop (block (most (length now.data.now))) (first_state, []) (written ++ rest)
+              ≡ loop (block (most (length now.data.now))) ((code, tables, recent real), take now.start now.data.now) rest));
   blocks-measure = λ now. length now.data - now.start;
 }
 
-abbrev pub exact_huf-count : exact_huf-count-given
-exact_huf-count = record {
-  pairs = λ now. now.i ≤ length now.lits.now;
-  pairs-measure = λ now. now.i;
-  sums = λ now. now.s ≤ 256;
-  sums-measure = λ now. 256 - now.s;
+-- The same for `parsed`, where `parts` ends at `parts.end`, and how long the output is isn't said
+abbrev pub exact-parsed : exact-parsed-given
+exact-parsed = record {
+  blocks = λ now. (now.start ≤ length now.data.now)
+      × (now.start ≤ now.parts.end) × (now.parts.end ≤ length now.data.now) × (now.parts.end - now.start ≤ 131072)
+      × ((head : List ℕ) × (written : List ℕ) × (now.out ≡ head ++ written) × Opens (length now.data.now) head
+          × (real : Rep) × (code : Option Code) × (tables : Tables)
+          × Known false now.rep real × Held now.entropy.tree code × HeldTables now.entropy.tables tables
+          × ((rest : List ℕ) → loop (block (most (length now.data.now))) (first_state, []) (written ++ rest)
+              ≡ loop (block (most (length now.data.now))) ((code, tables, recent real), take now.start now.data.now) rest));
+  blocks-measure = λ now. length now.data - now.start;
 }
 
-abbrev pub exact_huf-stream : exact_huf-stream-given
-exact_huf-stream = record {
-  fours = λ now. now.i ≤ length now.part.now;
-  fours-measure = λ now. now.i;
-  ones = λ now. now.i ≤ length now.part.now;
-  ones-measure = λ now. now.i;
+abbrev pub exact_huf-all_same : exact_huf-all_same-given
+exact_huf-all_same = record {
+  bytes = λ now. take now.i now.bytes.now ≡ replicate now.i now.first;
 }
 
-abbrev pub exact_fse-encode : exact_fse-encode-given
-exact_fse-encode = record {
-  seqs = λ now. now.i ≤ length now.recs.now;
-  seqs-measure = λ now. now.i;
+abbrev pub exact_huf-unsort : exact_huf-unsort-given
+exact_huf-unsort = record {
+  buckets = λ now. ⊤;
+  buckets-measure = λ now. length now.keys - now.low;
+  same = λ now. (now.low < now.end) × (now.end ≤ length now.keys.old);
+  same-measure = λ now. length now.keys - now.end;
+  by_value = λ now. length now.keys.old ≡ length now.keys-initial.old;
+}
+
+abbrev pub exact_huf-insertion : exact_huf-insertion-given
+exact_huf-insertion = record {
+  keys = λ now. ⊤;
+  back = λ now. ⊤;
+  back-measure = λ now. now.j;
+}
+
+abbrev pub exact_huf-quicksort : exact_huf-quicksort-given
+exact_huf-quicksort = record {
+  parts = λ now. ⊤;
+  partition = λ now. now.low ≤ now.at;
 }
 
 abbrev pub exact_fse-weights_stream : exact_fse-weights_stream-given
 exact_fse-weights_stream = record {
   symbols = λ now. now.i ≤ length now.symbols.now;
   symbols-measure = λ now. now.i;
+}
+
+-- ---- huffman.rt and custom.rt: the same
+
+abbrev pub huffman-count : huffman-count-given
+huffman-count = record {
+  eights = λ now. now.i ≤ length now.lits.now;
+  eights-measure = λ now. now.i;
+  sums = λ now. now.s ≤ 256;
+  ones = λ now. now.i ≤ length now.lits.now;
+  ones-measure = λ now. now.i;
+}
+
+abbrev pub custom-points : custom-points-given
+custom-points = record {
+  last = λ now. now.s ≤ length now.counts.now;
+  last-measure = λ now. length now.counts - now.s;
+  points = λ now. now.largest < 64;
+}
+
+abbrev pub fresh-zeros : fresh-zeros-given
+fresh-zeros = record {
+  loop-at = λ now. now.table ≡ replicate now.n 0;
+  loop-at-measure = λ now. now.n - now.at;
 }

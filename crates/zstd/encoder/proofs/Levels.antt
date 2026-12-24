@@ -5,7 +5,12 @@ mod Levels {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use inl, inr, ◌⊎◌
 use Rattle.encoder.crate.needs {𝓁} as needs
-from std.Path use ◌≡◌
+from Rattle.encoder.crate.proofs.Earlier use below-fresh, below-none
+from Rattle.encoder.specs use Below, Executes, Known, Rep, is_fast
+from std.Bool use false, true, true≢false
+from std.List use List
+from std.Option use some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 pub levels-bits-overflow_sub-result : needs.levels-bits-overflow_sub-result-goal
 levels-bits-overflow_sub-result known =
@@ -15,3 +20,54 @@ levels-bits-overflow_sub-result known =
       | inl z ↦ omega (lz.of_zero z)
       | inr p ↦ omega (lz.above_one p)
     ]
+
+-- The tables start empty.
+pub levels-make-invariant_of-result : needs.levels-make-invariant_of-result-goal
+levels-make-invariant_of-result known =
+    let long : Below known.if-fast.value 0 =
+      elim known.if-fast.branch [
+        | inl way ↦ rw (way.value-is, way.zeros.ensures.zeros) (below-fresh _ 0)
+        | inr way ↦ rw (way.value-is, way.new.ensures.value) (below-none 0)
+      ] in
+    let small : Below known.if-strategy-eq2-2.value 0 =
+      elim known.if-strategy-eq2-2.branch [
+        | inl way ↦ rw (way.value-is, way.zeros-then-strategy-eq2.ensures.zeros) (below-fresh _ 0)
+        | inr way ↦ rw (way.value-is, way.new-else-strategy-eq2.ensures.value) (below-none 0)
+      ] in
+    record { earlier = (long, small) }
+
+-- The fast searches follow the two recent offsets that they use, whatever the third is.
+followed : (source : List ℕ) (start end : ℕ) (strategy : ℕ) (rep : Rep) (one two : ℕ) (lits : List ℕ) (seqs : List (ℕ × ℕ × ℕ))
+    → is_fast strategy ≡ true
+    → ((third : ℕ) → (after : ℕ) × Executes source start end (rep.0, rep.1, third) (one, two, after) lits seqs)
+    → (real : Rep) → Known (is_fast strategy) rep real
+    → (after : Rep) × Known (is_fast strategy) (one, two, 0) after × Executes source start end real after lits seqs
+followed source start end strategy rep one two lits seqs fast runs real (first, second, _) =
+    let (after, run) = runs real.2 in
+    ((one, two, after), (refl, refl, λ slow. absurd (true≢false (sym fast ∙ slow))), rw (first, second) at run)
+
+pub levels-search-returns-then-strategy-eq1 : needs.levels-search-returns-then-strategy-eq1-goal
+levels-search-returns-then-strategy-eq1 g known found is =
+    rw (sym (some-injective _ _ is))
+      (followed known.args.data.now known.args.start known.args.end known.args.m.old.strategy known.args.rep _ _ _ _
+        (ap is_fast known.if-strategy-eq1.is)
+        (elim known.if-newer.branch [
+          | inl way ↦ rw (way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) (elim way.after-if-leap-gt0.branch [
+              | inl deep ↦ rw (deep.value-field-0-is, deep.value-field-1-is, deep.value-field-2-is) deep.fast-lits.ensures.unnamed-2
+              | inr deep ↦ rw (deep.value-field-0-is, deep.value-field-1-is, deep.value-field-2-is) deep.fast-lits-else-leap-gt0.ensures.unnamed-2
+            ])
+          | inr way ↦ rw (way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) way.fast-lits-else-newer.ensures.unnamed-2
+        ]))
+
+pub levels-search-returns : needs.levels-search-returns-goal
+levels-search-returns g known found is =
+    rw (sym (some-injective _ _ is))
+      (followed known.args.data.now known.args.start known.args.end known.args.m.old.strategy known.args.rep _ _ _ _
+        (elim known.not-then-strategy-ne1.branch [
+          | inl way ↦ ap is_fast way.if-strategy-ne1.is
+          | inr way ↦ ap is_fast way.if-strategy-ne2.is
+        ])
+        (elim known.if-newer-2.branch [
+          | inl way ↦ rw (way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) way.double_fast-lits.ensures.unnamed-2
+          | inr way ↦ rw (way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) way.double_fast-lits-else-newer.ensures.unnamed-2
+        ]))

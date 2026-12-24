@@ -1,191 +1,162 @@
 //! FSE encoding (4.1): the state of a symbol from which the decoder reaches a given next state
 
-use format::Table;
+use format::spread;
+use core::marker::Model;
+use crate::codes::high_bit;
 
 ghost { use Rattle.format.specs.Fse as fse };
+ghost { from native.List use get_or, take };
+ghost { from std.List use map };
+ghost { from Prim.Native.Nat use log2 };
 
-/// For each symbol and next state, 1 + the state of that symbol from which the next state is
-/// reached, or 0. `state` checks what it finds here, so nothing needs to be proved of it.
-pub fn encoding(table: &Table, symbols: usize) -> Vec<usize> {
-    let log = table.log();
-    if log > 20 || symbols > 64 {
-        return Vec::new();
-    }
-    let size: usize = 1 << log;
-    let mut found = vec![0; symbols * size];
-    'states: for state in 0..size {
-        let symbol = table.symbol(state);
-        let bits = table.bits(state);
-        let baseline = table.baseline(state);
-        if symbol < symbols && bits <= 20 && baseline < size {
-            let from = symbol * size + baseline;
-            'extra: for extra in 0..1 << bits {
-                if from + extra < found.len() {
-                    found[from + extra] = state + 1;
-                }
-            }
-        }
-    }
-    found
-}
-
-/// A state of the symbol from which `next` is reached
-pub fn state(table: &Table, found: &[usize], symbol: usize, next: usize) -> Option<usize>
-    ensures { (s : ℕ) → result ≡ Some s → specs.Leads table.now s symbol next }
-{
-    let log = table.log();
-    if log > 20 || symbol >= 64 {
-        return None;
-    }
-    let size: usize = 1 << log;
-    if next >= size {
-        return None;
-    }
-    let at = symbol * size + next;
-    if at >= found.len() {
-        return None;
-    }
-    let plus_one = found[at];
-    if plus_one == 0 || plus_one > size {
-        return None;
-    }
-    let s = plus_one - 1;
-    let bits = table.bits(s);
-    let baseline = table.baseline(s);
-    if table.symbol(s) != symbol || baseline > next || bits > 20 {
-        return None;
-    }
-    if next - baseline < 1 << bits {
-        Some(s)
-    } else {
-        None
-    }
-}
-
-/// An FSE table's states, grouped by symbol, to encode with. A symbol with `count` states numbers
-/// them count to 2 count - 1, in order (4.1), and the state of number m reads `bits` = log -
-/// high_bit(m) bits and reaches the next states from its baseline, (m << bits) - size: those that,
-/// with the size added, are m in their bits above the lowest `bits`. So from a next state, the
-/// symbol's count gives the number, and the number the state. `Coder::new` checks that the table
-/// has this form, so a state found here is the only one of its symbol from which the next state
-/// is reached, the one that `state` finds. States are kept with the size added, as `y`.
-///
-/// As in libzstd's FSE_buildCTable, the bits come from one addition: with `top` = log -
-/// high_bit(count), the bits of the first states, y + (top << 16) - (count << top) is top << 16
-/// and more if y >> top is at least the count, and else (top - 1) << 16 and more.
+/// A distribution as the decoder reads it: each symbol's value, and Accuracy_Log. It stands for the
+/// decoder's table, which needn't be made.
 #[derive(Drop)]
-pub struct Coder {
-    log: usize,
-    size: usize,
-    /// for each symbol, (top << 16) - (count << top), and where its states are in `states`, less
-    /// its count; far past the end for a symbol with no states
-    delta: [usize; 256],
-    base: [usize; 256],
-    /// each symbol's states, in order, with the size added
-    states: [usize; 512],
+pub struct Distribution {
+    pub values: Vec<usize>,
+    pub log: usize,
+    ghost fits: { (1 ≤ length values) × (fse.points values ≤ 2 ^ log) × (log ≤ 9) },
 }
 
-impl Coder {
-    /// The coder of the table, if the table has the form above
-    pub fn new(table: &Table) -> Option<Coder> {
-        let log = table.log();
-        if log > 9 {
-            return None;
-        }
-        let size: usize = 1 << log;
-        let mut count = [0usize; 64];
-        'count: for state in 0..size {
-            let symbol = table.symbol(state);
-            if symbol >= 64 {
-                return None;
-            }
-            count[symbol] = count[symbol].wrapping_add(1);
-        }
-        let mut start = [0usize; 64];
-        let mut delta = [0usize; 256];
-        let mut base = [1usize << 40; 256];
-        let mut total: usize = 0;
-        'starts: for symbol in 0..64 {
-            let c = count[symbol];
-            start[symbol] = total;
-            if c > 0 {
-                let top = log.saturating_sub(high_bit(c)) % 64;
-                delta[symbol] = (top << 16).wrapping_sub(c << top);
-                base[symbol] = total.wrapping_sub(c);
-            }
-            total = total.wrapping_add(c);
-        }
-        let mut states = [0usize; 512];
-        let mut seen = [0usize; 64];
-        'states: for state in 0..size {
-            let symbol = table.symbol(state);
-            if symbol >= 64 {
-                return None;
-            }
-            let number = count[symbol].wrapping_add(seen[symbol]);
-            let high = high_bit(number);
-            if number == 0 || high > log {
-                return None;
-            }
-            let bits = log - high;
-            if table.bits(state) != bits || table.baseline(state).wrapping_add(size) != number << bits {
-                return None;
-            }
-            let at = start[symbol].wrapping_add(seen[symbol]);
-            if at >= size || at >= 512 {
-                return None;
-            }
-            states[at] = state + size;
-            seen[symbol] = seen[symbol].wrapping_add(1);
-        }
-        Some(Coder { log, size, delta, base, states })
-    }
+impl Model for Distribution {
+    ghost Value = { fse.Table };
+    ghost Distribution = { λ values log. fse.table values log };
+}
 
+impl Distribution {
     /// Accuracy_Log
-    pub fn log(&self) -> usize {
+    #[inline(always)]
+    pub fn log(&self) -> usize
+        ensures { (result ≡ self.now.0) × (result ≤ 9) }
+    {
         self.log
     }
-
-    /// 2^Accuracy_Log, the first `y`
-    pub fn size(&self) -> usize {
-        self.size
-    }
-
-    /// Where `states` has the state of the symbol from which the decoder reaches the next state, if
-    /// the table has the form above: `sequences::lead` checks the state that `sequences::infos`
-    /// put there
-    #[inline(always)]
-    pub fn index_of(&self, symbol: usize, next: usize) -> usize {
-        let s = symbol % 256;
-        let y = next.wrapping_add(self.size);
-        let bits = (y.wrapping_add(self.delta[s]) >> 16) % 64;
-        self.base[s].wrapping_add(y >> bits) % 512
-    }
-
-    /// The state at an index of `states`
-    pub fn state_at(&self, at: usize) -> usize {
-        self.states[at % 512].wrapping_sub(self.size)
-    }
 }
 
-/// The position of the highest bit of the value, or 0
-fn high_bit(value: usize) -> usize {
-    let zeros = value.leading_zeros() as usize;
-    if zeros < 64 { 63 - zeros } else { 0 }
+/// The words of the three tables, for `encode` (`specs.Infos`): at 512 t + j, for t = 0 (literals
+/// lengths), 1 (offsets) and 2 (match lengths), the word of a state of table t; then the numbers by
+/// which `lead` finds the state's word, for table t and symbol c: `delta` at 1536 + 64 t + c and `base`
+/// at 1728 + 64 t + c
+#[inline(never)]
+pub fn infos(ll: &Distribution, of: &Distribution, ml: &Distribution) -> Option<Vec<u64>>
+    ensures { (info : List ℕ) → result ≡ Some info → specs.Infos ll.now of.now ml.now info }
+{
+    let mut info: Vec<u64> = Vec::with_capacity(1920);
+    let mut hints = [0u64; 384];
+    table_infos(ll, &mut info, &mut hints, 0)?;
+    table_infos(of, &mut info, &mut hints, 64)?;
+    table_infos(ml, &mut info, &mut hints, 128)?;
+    info.extend_from_slice(&hints);
+    Some(info)
 }
 
-/// The coders' numbers for `sequences::lead`, which finds a state's word with them: for the coders
-/// of literals lengths, offsets and match lengths, t = 0, 1 and 2, and each of the first 64
-/// symbols c, `delta` at 64 t + c and `base` at 192 + 64 t + c
-pub fn hints(ll: &Coder, of: &Coder, ml: &Coder) -> [u64; 384] {
-    let mut out = [0u64; 384];
-    'symbols: for c in 0..64 {
-        out[c] = ll.delta[c] as u64;
-        out[64 + c] = of.delta[c] as u64;
-        out[128 + c] = ml.delta[c] as u64;
-        out[192 + c] = ll.base[c] as u64;
-        out[256 + c] = of.base[c] as u64;
-        out[320 + c] = ml.base[c] as u64;
+/// Appends the words of a table's states to `info`, 512 in all, and puts its symbols' numbers in `hints`,
+/// from `t` on.
+///
+/// A symbol with `count` states numbers them count to 2 count - 1, in order (4.1), and the state of
+/// number m reads `bits` = log - high_bit(m) bits and reaches the next states from its baseline,
+/// (m << bits) - size: those that, with the size added, are m in their bits above the lowest `bits`. So
+/// from a next state, the symbol's count gives the number, and the number the state. The words are
+/// grouped by symbol, in order. As in libzstd's FSE_buildCTable, the bits come from one addition: with
+/// `top` = log - high_bit(count), the bits of the first states, y + (top << 16) - (count << top) is
+/// top << 16 and more if y >> top is at least the count, and else (top - 1) << 16 and more; and `base` is
+/// where the symbol's words are, less its count.
+///
+/// That each symbol has as many states as it should is checked at the end, instead of proved of `spread`.
+fn table_infos(table: &Distribution, info: &mut Vec<u64>, hints: &mut [u64; 384], t: usize) -> Option<()>
+    requires { (t ≤ 128) × ((s : ℕ) → s < 64 → get_or hints.old (t + s) 0 ≡ 0) }
+    ensures {
+        (done : ⊤) → result ≡ Some done → (words : List ℕ) × (info.new ≡ info.old ++ words) × specs.TableInfos table.now words
+            × ((s : ℕ) → s < 64 → 0 < get_or hints.new (t + s) 0
+                → specs.Placed table.now words 0 (get_or hints.new (t + s) 0) (get_or hints.new (192 + t + s) 0) s)
+            × ((j : ℕ) → (j < t) ⊎ (t + 64 ≤ j) → (j < 192 + t) ⊎ (192 + t + 64 ≤ j) → get_or hints.new j 0 ≡ get_or hints.old j 0)
     }
-    out
+{
+    let log = table.log;
+    let size: usize = 1 << log;
+    let symbols = spread(&table.values, log);
+    let len = table.values.len();
+    if symbols.len() != size || len > 64 {
+        return None;
+    }
+    let (mut next, base) = starts(&table.values);
+    let start = info.len();
+    // the places past the last state get a word too, the first state's
+    let s0 = symbols[0];
+    if s0 >= 64 {
+        return None;
+    }
+    let first = word(0, log, next[s0])?;
+    info.resize(start + 512, first);
+    let mut state = 0;
+    'states: while state < size {
+        let symbol = symbols[state];
+        if symbol >= len {
+            return None;
+        }
+        let number = next[symbol];
+        let x = word(state, log, number)?;
+        next[symbol] = number + 1;
+        let at = number.wrapping_add(base[symbol]) % 512;
+        info[start + at] = x;
+        state += 1;
+    }
+    'symbols: for s in 0..len {
+        let value = table.values[s];
+        let c = if value <= 1 { 1 - value } else { value - 1 };
+        if next[s] != (if value <= 1 { 1 } else { value - 1 }) + c {
+            return None;
+        }
+        if c > 0 {
+            let top = log.saturating_sub(high_bit(c)) % 64;
+            hints[t + s] = (top << 16).wrapping_sub(c << top) as u64;
+            hints[192 + t + s] = base[s] as u64;
+        }
+    }
+    Some(())
+}
+
+/// Each symbol's first number, and where its words are, less its number of states
+#[inline(always)]
+fn starts(values: &[usize]) -> ([usize; 64], [usize; 64])
+    requires { (length values.now ≤ 64) × (fse.points values.now ≤ 512) }
+    ensures {
+        ((s : ℕ) → get_or result.0 s 0 ≡ get_or (map fse.start values.now) s 0)
+        × ((s : ℕ) → s < length values.now
+            → get_or result.1 s 0 ≡ (fse.points (take s values.now) + 2 ^ 64 - specs.states_of (get_or values.now s 1)) % 2 ^ 64)
+    }
+{
+    let mut next = [0usize; 64];
+    let mut base = [0usize; 64];
+    let mut total: usize = 0;
+    for symbol in 0..values.len() {
+        let value = values[symbol];
+        // its number of states
+        let c = if value <= 1 { 1 - value } else { value - 1 };
+        next[symbol] = if value <= 1 { 1 } else { value - 1 };
+        base[symbol] = total.wrapping_sub(c);
+        total += c;
+    }
+    (next, base)
+}
+
+/// The word of a state (`specs.Info`): it has the symbol's number `number`, so its baseline, plus the
+/// size, is number << bits
+#[inline(always)]
+fn word(state: usize, log: usize, number: usize) -> Option<u64>
+    requires { (log ≤ 9) × (state < 2 ^ log) }
+    ensures {
+        (x : ℕ) → result ≡ Some x
+            → (1 ≤ number) × (number < 2 ^ (log + 1)) × (x % 2 ^ 16 ≡ state + 2 ^ log)
+              × ((entries : List fse.Entry) (symbol : ℕ)
+                  → get_or entries state (0, 0, 0) ≡ (symbol, log - log2 number, number * 2 ^ (log - log2 number) - 2 ^ log)
+                  → specs.Info (log, entries) x)
+    }
+{
+    let size: usize = 1 << log;
+    if number == 0 || number >= 2 * size {
+        return None;
+    }
+    let bits = log - high_bit(number);
+    Some((state + size + (bits << 16)) as u64)
 }

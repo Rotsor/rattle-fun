@@ -21,6 +21,24 @@ Ported to Rattle, in `encoder/src/`:
 
 `states.rt` and `custom.rt` follow parts of `fse_compress.c` and `fse.h` in outline.
 
+## libzstd 1.5.7
+
+BSD license, in [third_party/libzstd/LICENSE-1.5.7](third_party/libzstd/LICENSE-1.5.7), used as above. Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved. From https://github.com/facebook/zstd.
+
+Ported to Rattle, in `encoder/src/`:
+
+- `fast157.rt`, from `lib/compress/zstd_fast.c` and `zstd_double_fast.c`
+- `lazy157.rt`, from `lib/compress/zstd_lazy.c`
+- `opt157.rt`, from `lib/compress/zstd_opt.c`
+- `ldm157.rt`, from `lib/compress/zstd_ldm.c` and `zstd_opt.c`
+- `presplit.rt`, from `lib/compress/zstd_preSplit.c`
+- `postsplit.rt`, from `lib/compress/zstd_compress.c`
+- `replay.rt`, in part from `lib/compress/zstd_compress.c`
+- `renumber.rt`, from `lib/compress/zstd_compress_internal.h` and `zstd_compress.c`
+- the parts of `exact.rt`, `exact_huf.rt` and `exact_fse.rt` that are for 1.5.7, from the later versions of their files above
+
+`tests/renumber.py` holds a few lines of `zstd_compress.c` and `zstd_ldm.c`, to patch libzstd for its test.
+
 ## Rattle
 
 Apache-2.0, in [third_party/rattle/LICENSE](third_party/rattle/LICENSE), with its

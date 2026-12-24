@@ -1,0 +1,612 @@
+-- The goals of `src/states.rt`: the words of the states, each its entry's in the decoder's table
+from RattleGenerated.Prelude use ThisTarget
+mod States {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌, ◌≢◌
+use Rattle.encoder.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Numbers.Integers.Bits use one_shifted
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends, equal_copies
+from RattleLanguage.Target use address_space
+from RattleSpecs.ThisTarget use usize_bits
+from Rattle.encoder.crate.proofs.Bytes use read-get_or
+from Rattle.format.specs.Parser use if◌then◌else◌, ◌≤?◌, ◌==◌
+from std.Bool use false, true
+from Rattle.encoder.crate.invariants {𝓁} use Filled, delta_of, entries_of
+from Rattle.encoder.crate.proofs.Placing {𝓁} use filled-step, log2-at_most, moved, placed, points-room, points-suc, start-states
+from Rattle.encoder.specs use Placed, slot, states_of, count_bytes, Bits, Coding, Codings, Decodes, Encodes, Info, Infos, Leads, TableInfos, lsb, pack, written
+from Rattle.format.specs.Fse use Entry, Table, entries, entry, points, spread, start, table
+from Rattle.format.specs.Parsing use read
+from Rattle.format.specs.Tables use
+    literals_length_baselines, literals_length_bits, match_length_baselines, match_length_bits
+from Prim.Native.Nat use log2
+from native.Decide use ℕ_discrete
+from native.Bits use log2_self-le, lt-log2_self, two-pow-pos
+from native.List use drop, drop-drop, get_or-drop, get_or-eq_default, get_or-replicate, get_or-set-ne, get_or-set_same, length-drop, length-take_of_le, length-map, get_or-map_of_lt, get_or-take, take_of_length-le, length-replicate, length-set, replicate, set, get_elem?, get_elem?-eq-get_or, get_or, get_or-append, get_or-append_right, length, length-append, length-eq-zero_iff, take
+from native.Nat use zero-add, suc-add, pow-add, mul-le-mul_right, mul-lt-mul_of_pos_right, div-lt_iff_lt-mul, mod-eq_of_lt, mod-lt, mul-mod_left, pow-le-pow_right
+from std.List use List, [], map, append_assoc, ◌++◌, ◌∷◌
+from std.Option use none, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- the tables' words
+
+-- 2^log, as `1 << log` gives it
+pub size-is : (log size A : ℕ) → A ≡ 2 ^ 64 → log ≤ 9 → size ≡ (1 * 2 ^ log) % A → size ≡ 2 ^ log
+size-is log size A wide le is = is ∙ rw wide (one_shifted log 64 (omega le))
+
+-- The word of a state: it doesn't wrap, and is the state's.
+pub info-of : (t : Table) (s size bits base symbol A x : ℕ) → A ≡ 2 ^ 64 → t.0 ≤ 9 → size ≡ 2 ^ t.0 → s < size
+    → bits ≤ 9 → (base + 2 ^ t.0) % 2 ^ bits ≡ 0 → entry t s ≡ (symbol, bits, base)
+    → x ≡ s + size + (bits * 2 ^ 16) % A → Info t x
+info-of t s size bits base symbol A x wide l9 sz hs hbits aligned e is =
+    let p9 : 2 ^ t.0 ≤ 2 ^ 9 = pow-le-pow_right {n = 2} omega {i = t.0} {j = 9} l9 in
+    let is' = rw wide at is in
+    let low : x % 2 ^ 16 ≡ s + size = omega (is', hs, hbits, sz, p9) in
+    let mid : x / 2 ^ 16 % 2 ^ 8 ≡ bits = omega (is', hs, hbits, sz, p9) in
+    let st : s + size - 2 ^ t.0 ≡ s = omega sz in
+    rw (low, mid, st, e) (l9, omega sz, omega (sz, hs), refl, hbits, aligned)
+
+-- A table's words are somewhere in `info`, and its symbols' numbers in `h`, after them.
+abbrev pub Numbered : Table → (words h : List ℕ) (t : ℕ) → Type 0
+Numbered table words h t =
+    (s : ℕ) → s < 64 → 0 < get_or h (t + s) 0 → Placed table words 0 (get_or h (t + s) 0) (get_or h (192 + t + s) 0) s
+
+pub placed-in : (t : Table) (words info : List ℕ) (at delta base s : ℕ)
+    → ((j : ℕ) → j < 512 → get_or info (at + j) 0 ≡ get_or words j 0)
+    → Placed t words 0 delta base s → Placed t info at delta base s
+placed-in t words info at delta base s same here y lo hi =
+    let i = slot delta base y in
+    let zero_add : 0 + i ≡ i = omega in
+    rw (same i (mod-lt _ {m = 512} omega)) (rw zero_add at (here y lo hi))
+
+-- The three tables' words, then their symbols' numbers
+pub infos-of : (lt ot mt : Table) (a b c h : List ℕ) → TableInfos lt a → TableInfos ot b → TableInfos mt c
+    → length h ≡ 384 → Numbered lt a h 0 → Numbered ot b h 64 → Numbered mt c h 128
+    → Infos lt ot mt (((a ++ b) ++ c) ++ h)
+infos-of lt ot mt a b c h (la, ia) (lb, ib) (lc, ic) lh na nb nc =
+    let I = ((a ++ b) ++ c) ++ h in
+    let ab : length (a ++ b) ≡ 1024 = rw (length-append a b, la, lb) refl in
+    let abc : length ((a ++ b) ++ c) ≡ 1536 = rw (length-append (a ++ b) c, ab, lc) refl in
+    let all : length I ≡ 1920 = rw (length-append ((a ++ b) ++ c) h, abc, lh) refl in
+    let ga : (j : ℕ) → j < 512 → get_or I j 0 ≡ get_or a j 0 = λ j small.
+        get_or-append ((a ++ b) ++ c) h 0 j (omega (abc, small))
+        ∙ get_or-append (a ++ b) c 0 j (omega (ab, small))
+        ∙ get_or-append a b 0 j (omega (la, small)) in
+    let ga' : (j : ℕ) → j < 512 → get_or I (0 + j) 0 ≡ get_or a j 0 = λ j small.
+        let at : 0 + j ≡ j = omega in rw at (ga j small) in
+    let gb : (j : ℕ) → j < 512 → get_or I (512 + j) 0 ≡ get_or b j 0 = λ j small.
+        let back1 : 512 + j - length a ≡ j = omega la in
+        get_or-append ((a ++ b) ++ c) h 0 (512 + j) (omega (abc, small))
+        ∙ get_or-append (a ++ b) c 0 (512 + j) (omega (ab, small))
+        ∙ get_or-append_right a b 0 (512 + j) (omega la) ∙ ap (λ k. get_or b k 0) back1 in
+    let gc : (j : ℕ) → j < 512 → get_or I (1024 + j) 0 ≡ get_or c j 0 = λ j small.
+        let back2 : 1024 + j - length (a ++ b) ≡ j = omega ab in
+        get_or-append ((a ++ b) ++ c) h 0 (1024 + j) (omega (abc, small))
+        ∙ get_or-append_right (a ++ b) c 0 (1024 + j) (omega ab) ∙ ap (λ k. get_or c k 0) back2 in
+    let gh : (at j : ℕ) → at ≡ 1536 + j → get_or I at 0 ≡ get_or h j 0 = λ at j is.
+        let back3 : at - length ((a ++ b) ++ c) ≡ j = omega (is, abc) in
+        get_or-append_right ((a ++ b) ++ c) h 0 at (omega (is, abc)) ∙ ap (λ k. get_or h k 0) back3 in
+    (all,
+     λ j small. (rw (ga j small) (ia j small), rw (gb j small) (ib j small), rw (gc j small) (ic j small)),
+     λ s small.
+       (λ pos. rw (gh (1536 + s) (0 + s) omega, gh (1728 + s) (192 + 0 + s) omega)
+            (placed-in lt a I 0 _ _ s ga' (na s small (rw (gh (1536 + s) (0 + s) omega) at pos))),
+        λ pos. rw (gh (1600 + s) (64 + s) omega, gh (1792 + s) (192 + 64 + s) omega)
+            (placed-in ot b I 512 _ _ s gb (nb s small (rw (gh (1600 + s) (64 + s) omega) at pos))),
+        λ pos. rw (gh (1664 + s) (128 + s) omega, gh (1856 + s) (192 + 128 + s) omega)
+            (placed-in mt c I 1024 _ _ s gc (nc s small (rw (gh (1664 + s) (128 + s) omega) at pos)))))
+
+
+-- ---- lists
+
+-- the numbers of the same symbols, in a longer list too
+pub same-set : (l m : List ℕ) (at x : ℕ) → ((s : ℕ) → get_or l s 0 ≡ get_or m s 0) → at < length l → 0 < get_or l at 0
+    → (s : ℕ) → get_or (set l at x) s 0 ≡ get_or (set m at x) s 0
+same-set l m at x same small positive s =
+    let inside : at < length m =
+        let cases : (at < length m) ⊎ (length m ≤ at) = omega in
+        elim cases [ inl it ↦ it | inr it ↦ absurd (omega (get_or-eq_default m 0 it, same at, positive)) ] in
+    elim (ℕ_discrete at s) [
+      | yes here ↦ rw (← here, get_or-set_same l at x 0 small, get_or-set_same m at x 0 inside) refl
+      | no other ↦ rw (get_or-set-ne l at s x 0 other, get_or-set-ne m at s x 0 other) (same s)
+    ]
+
+pub entries-step : (log : ℕ) (symbols next : List ℕ) → 0 < length symbols
+    → let s = get_or symbols 0 0 in let number = get_or next s 0 in
+      (get_or (entries log symbols next) 0 (0, 0, 0) ≡ (s, log - log2 number, number * 2 ^ (log - log2 number) - 2 ^ log))
+      × (drop 1 (entries log symbols next) ≡ entries log (drop 1 symbols) (set next s (number + 1)))
+unfolding entries
+entries-step log [] next nonempty = absurd (omega nonempty)
+entries-step log (s ∷ ss) next nonempty = (refl, refl)
+
+-- the same from the k-th on
+pub entries-at : (log k : ℕ) (all : List Entry) (symbols next : List ℕ)
+    → drop k all ≡ entries log (drop k symbols) next → k < length symbols
+    → let s = get_or symbols k 0 in let number = get_or next s 0 in
+      (get_or all k (0, 0, 0) ≡ (s, log - log2 number, number * 2 ^ (log - log2 number) - 2 ^ log))
+      × (drop (k + 1) all ≡ entries log (drop (k + 1) symbols) (set next s (number + 1)))
+entries-at log k all symbols next is small =
+    let step = entries-step log (drop k symbols) next (rw (length-drop k symbols) (omega small)) in
+    let at : get_or (drop k symbols) 0 0 ≡ get_or symbols k 0 = get_or-drop k symbols 0 0 ∙ ap (λ j. get_or symbols j 0) omega in
+    let kz : k + 0 ≡ k = omega in
+    let first = rw (at, ← is, get_or-drop k all 0 (0, 0, 0), kz) at step.0 in
+    let rest = rw (at, ← is, drop-drop 1 k all, drop-drop 1 k symbols) at step.1 in
+    (first, rest)
+
+-- writing one more word that is a state's
+pub words-set : (t : Table) (words : List ℕ) (at x : ℕ) → TableInfos t words → Info t x → TableInfos t (set words at x)
+words-set t words at x (len, all) it =
+    (length-set words at x ∙ len, λ j small.
+      elim (ℕ_discrete at j) [
+        | yes here ↦ rw (← here, get_or-set_same words at x 0 (omega (here, small, len))) it
+        | no other ↦ rw (get_or-set-ne words at j x 0 other) (all j small)
+      ])
+
+pub zeros-same : (n s : ℕ) → get_or (replicate n 0) s 0 ≡ get_or (map start []) s 0
+zeros-same n s =
+    let cases : (s < n) ⊎ (n ≤ s) = omega in
+    elim cases [
+      | inl it ↦ get_or-replicate 0 0 n it
+      | inr it ↦ get_or-eq_default (replicate n 0) 0 (rw length-replicate it)
+    ]
+
+pub words-fill : (t : Table) (x : ℕ) → Info t x → TableInfos t (replicate 512 x)
+words-fill t x it = (length-replicate 512 x, λ j small. rw (get_or-replicate x 0 512 small) it)
+
+pub set-append : (old words : List ℕ) (at x : ℕ) → set (old ++ words) (length old + at) x ≡ old ++ set words at x
+set-append [] words at x = ap (λ k. set words k x) (zero-add at)
+set-append (o ∷ old) words at x =
+    ap (λ k. set (o ∷ (old ++ words)) k x) (suc-add (length old) at) ∙ ap (λ r. o ∷ r) (set-append old words at x)
+
+-- one more symbol's first number
+pub starts-step : (next values : List ℕ) (k v : ℕ) → k < length values → length next ≡ 64 → k < 64
+    → get_or values k 0 ≡ v
+    → ((s : ℕ) → get_or next s 0 ≡ get_or (map start (take k values)) s 0)
+    → (s : ℕ) → get_or (set next k (start v)) s 0 ≡ get_or (map start (take (k + 1) values)) s 0
+starts-step next values k v small len in_next is same s =
+    let long : length (take k values) ≡ k = length-take_of_le k values (omega small) in
+    let cases : (s < k) ⊎ (s ≡ k) ⊎ (k + 1 ≤ s) =
+        let two : (s < k) ⊎ (k ≤ s) = omega in
+        elim two [
+          | inl a ↦ inl a
+          | inr b ↦ let more : (s ≡ k) ⊎ (k + 1 ≤ s) = omega b in elim more [ inl c ↦ inr (inl c) | inr c ↦ inr (inr c) ]
+        ] in
+    elim cases [
+      | inl below ↦
+          rw (get_or-set-ne next k s (start v) 0 (λ e. omega (e, below)), same s,
+              get_or-map_of_lt (take k values) 0 0 s start (rw long below),
+              get_or-map_of_lt (take (k + 1) values) 0 0 s start (rw (length-take_of_le (k + 1) values (omega small)) (omega below)),
+              get_or-take k values s 0 below, get_or-take (k + 1) values s 0 (omega below)) refl
+      | inr (inl here) ↦
+          rw (here, get_or-set_same next k (start v) 0 (rw len in_next),
+              get_or-map_of_lt (take (k + 1) values) 0 0 k start (rw (length-take_of_le (k + 1) values (omega small)) omega),
+              get_or-take (k + 1) values k 0 omega, is) refl
+      | inr (inr above) ↦
+          rw (get_or-set-ne next k s (start v) 0 (λ e. omega (e, above)), same s,
+              get_or-eq_default (map start (take k values)) 0 (rw (length-map, long) (omega above)),
+              get_or-eq_default (map start (take (k + 1) values)) 0
+                (rw (length-map, length-take_of_le (k + 1) values (omega small)) (omega above))) refl
+    ]
+
+-- ---- the goals
+
+pub codes-high_bit-returns : needs.codes-high_bit-returns-goal
+unfolding RattleSpecs.ThisTarget.usize_bits
+codes-high_bit-returns known =
+    let width : usize_bits ≡ 64 = grind_qf in
+    let zeros = known.leading_zeros.ensures.value in
+    let cases : (known.args.value ≡ 0) ⊎ (0 < known.args.value) = omega in
+    elim known.if-zeros-lt64.branch [
+      | inl way ↦ elim cases [
+          | inl z ↦ absurd (omega (zeros.of_zero z, width, way.if-zeros-lt64.is, known.zeros.is))
+          | inr p ↦ (omega (way.value-is, zeros.above_one p, width, known.zeros.is), omega way.value-is)
+        ]
+      | inr way ↦ elim cases [
+          | inl z ↦ (rw (way.value-is, z) refl, omega way.value-is)
+          | inr p ↦ absurd (omega (zeros.above_one p, width, way.if-zeros-lt64.is, known.zeros.is))
+        ]
+    ]
+
+pub states-impl-Distribution-log-returns : needs.states-impl-Distribution-log-returns-goal
+unfolding table
+states-impl-Distribution-log-returns known = (rw known.fields_of-self.is refl, known.invariant_of-self.fits.2)
+
+-- a value's two numbers, as the code finds them
+starts-of : (v : ℕ) → ((v ≤ 1) → (start v ≡ 1) × (states_of v ≡ 1 - v)) × ((1 < v) → (start v ≡ v - 1) × (states_of v ≡ v - 1))
+unfolding if◌then◌else◌
+starts-of zero = (λ _. (refl, refl), λ e. absurd (omega e))
+starts-of (suc zero) = (λ _. (refl, refl), λ e. absurd (omega e))
+starts-of (suc (suc v)) =
+    let test : (suc (suc v) ≤? 1) ≡ false = grind in
+    let test0 : (suc (suc v) == 0) ≡ false = grind in
+    (λ e. absurd (omega e), λ _. rw (test, test0) (refl, refl))
+
+get_or-any : (vs : List ℕ) (k v : ℕ) → k < length vs → get_elem? vs k ≡ some v → get_or vs k 1 ≡ v
+get_or-any vs k v small is = sym (some-injective _ _ (sym is ∙ get_elem?-eq-get_or vs 1 small))
+
+pub states-starts-loop-symbol-init : needs.states-starts-loop-symbol-init-goal
+states-starts-loop-symbol-init known = (refl, λ s. zeros-same 64 s, λ s less. absurd (omega less))
+
+pub states-starts-overflow_add-total : needs.states-starts-overflow_add-total-goal
+states-starts-overflow_add-total known =
+    let values = known.args.values.now in
+    let k = known.loop-symbol.symbol in
+    let v = known.element-values.value in
+    let small : k < length values = omega (known.loop-symbol-test.is, known.len.ensures.value) in
+    let v_is = get_or-any values k v small known.element-values.is in
+    let c_is : known.if-value-le1.c ≡ states_of v =
+        elim known.if-value-le1.branch [
+          | inl way ↦ way.c-is ∙ way.c.is ∙ sym ((starts-of v).0 way.if-value-le1.is).1
+          | inr way ↦ way.c-is ∙ way.c.is ∙ sym ((starts-of v).1 way.if-value-le1.is).1
+        ] in
+    omega (known.loop-symbol.invariant.0, rw (v_is, ← c_is) at (points-room k values), known.requires.1, known.wide_words.address_space)
+
+pub states-starts-loop-symbol-preserved : needs.states-starts-loop-symbol-preserved-goal
+unfolding RattleSpecs.ThisTarget.usize_bits
+states-starts-loop-symbol-preserved known =
+    let width : usize_bits ≡ 64 = grind_qf in
+    let (total_is, same, bases) = known.loop-symbol.invariant in
+    let few = known.requires.0 in
+    let values = known.args.values.now in
+    let k = known.loop-symbol.symbol in
+    let v = known.element-values.value in
+    let small : k < length values = omega (known.loop-symbol-test.is, known.len.ensures.value) in
+    let v_is = get_or-any values k v small known.element-values.is in
+    let next : (k + 1) % address_space known.target ≡ suc k =
+        mod-eq_of_lt (omega (small, few, known.wide_words.address_space)) ∙ omega in
+    let next' : k + 1 ≡ suc k = omega in
+    let is : known.if-value-le1-2.value ≡ start v =
+        elim known.if-value-le1-2.branch [
+          | inl way ↦ way.value-is ∙ sym ((starts-of v).0 way.if-value-le1-2.is).0
+          | inr way ↦ way.value-is ∙ sym ((starts-of v).1 way.if-value-le1-2.is).0
+        ] in
+    let c_is : known.if-value-le1.c ≡ states_of v =
+        elim known.if-value-le1.branch [
+          | inl way ↦ way.c-is ∙ way.c.is ∙ sym ((starts-of v).0 way.if-value-le1.is).1
+          | inr way ↦ way.c-is ∙ way.c.is ∙ sym ((starts-of v).1 way.if-value-le1.is).1
+        ] in
+    let W = known.wrapping_sub-base.result in
+    let w_is : W ≡ (known.loop-symbol.total + 2 ^ 64 - known.if-value-le1.c) % 2 ^ 64 = rw width at known.wrapping_sub-base.ensures.value in
+    rw next
+      (known.total.is ∙ omega (total_is, points-suc k values, rw (← v_is) at c_is),
+       rw is (rw next' at (starts-step known.loop-symbol.next values k v small known.ranges-loop-symbol.next-length (omega (small, few))
+         (read-get_or values k v small known.element-values.is) same)),
+       λ s less.
+         elim (ℕ_discrete k s) [
+           | yes here ↦
+               rw (← here, get_or-set_same known.loop-symbol.base k W 0 (omega (known.ranges-loop-symbol.base-length, small, few)), v_is)
+                 (rw (total_is, c_is) at w_is)
+           | no other ↦
+               rw (get_or-set-ne known.loop-symbol.base k s W 0 other) (bases s (omega (less, other)))
+         ])
+
+pub states-starts-returns : needs.states-starts-returns-goal
+states-starts-returns known =
+    let ends : length known.args.values.now ≤ known.loop-symbol.symbol = omega (known.loop-symbol-test.is, known.len.ensures.value) in
+    let all : take known.loop-symbol.symbol known.args.values.now ≡ known.args.values.now =
+        take_of_length-le known.args.values.now ends in
+    (rw all at known.loop-symbol.invariant.1, λ s small. known.loop-symbol.invariant.2 s (omega (small, ends)))
+
+pub twice : (log : ℕ) → 2 ^ (log + 1) ≡ 2 * 2 ^ log
+twice log = omega
+
+pub states-word-overflow_sub-bits : needs.states-word-overflow_sub-bits-goal
+states-word-overflow_sub-bits known =
+    let sz = size-is known.args.log known.size.result (address_space known.target) known.wide_words.address_space
+        known.requires.0 known.size.is in
+    rw known.high_bit.ensures.value.0
+      (log2-at_most known.args.number known.args.log (omega known.if-number-eq0.is)
+         (omega (known.if-number-size.is, sz, twice known.args.log)))
+
+pub states-word-returns : needs.states-word-returns-goal
+states-word-returns known x same =
+    let A = address_space known.target in
+    let wide = known.wide_words.address_space in
+    let log = known.args.log in
+    let n = known.args.number in
+    let (l9, hs) = known.requires in
+    let sz : known.size.result ≡ 2 ^ log = size-is log known.size.result A wide l9 known.size.is in
+    let p9 : 2 ^ log ≤ 2 ^ 9 = pow-le-pow_right {n = 2} omega {i = log} {j = 9} l9 in
+    let positive : 0 < n = omega known.if-number-eq0.is in
+    let below : n < 2 ^ (log + 1) = omega (known.if-number-size.is, sz, twice log) in
+    let le = log2-at_most n log positive below in
+    let bits_is : known.bits.result ≡ log - log2 n = known.bits.is ∙ rw known.high_bit.ensures.value.0 refl in
+    let bits = log - log2 n in
+    let (low, up) = moved n log positive le in
+    let x_is : x ≡ known.args.state + known.size.result + (bits * 2 ^ 16) % A = rw bits_is at (sym (some-injective _ _ same)) in
+    let back : n * 2 ^ bits - 2 ^ log + 2 ^ log ≡ n * 2 ^ bits = omega low in
+    let aligned : (n * 2 ^ bits - 2 ^ log + 2 ^ log) % 2 ^ bits ≡ 0 = rw back (mul-mod_left n (2 ^ bits)) in
+    (positive, below, omega (rw wide at x_is, sz, hs, p9, l9), λ entries symbol e.
+       info-of (log, entries) known.args.state known.size.result bits (n * 2 ^ bits - 2 ^ log) symbol A x wide l9 sz (rw sz hs)
+         (omega l9) aligned e x_is)
+
+-- ---- table_infos
+
+start-at : (vs : List ℕ) (s : ℕ) → s < length vs → get_or (map start vs) s 0 ≡ start (get_or vs s 1)
+start-at vs s small = get_or-map_of_lt vs 1 0 s start small
+
+pub states-table_infos-states-init : needs.states-table_infos-states-init-goal
+unfolding spread
+states-table_infos-states-init known =
+    let values = known.fields_of-table.values in
+    let log = known.fields_of-table.log in
+    let old = known.args.info.old in
+    let x = known.in_ok-first.field-0 in
+    let l9 = known.invariant_of-table.fits.2 in
+    let sz = size-is log known.size.result (address_space known.target) known.wide_words.address_space l9 known.size.is in
+    let symbols = known.spread-symbols.result in
+    let spread_is : symbols ≡ spread values (2 ^ log) = rw known.deref.ensures.value at known.spread-symbols.ensures.value in
+    let count : length symbols ≡ 2 ^ log = omega (known.len.ensures.value, known.if-len-size.is, sz) in
+    let some_state : 0 < length symbols = rw count (two-pow-pos log) in
+    let same = rw known.deref-2.ensures.value at known.starts-next.ensures.value.0 in
+    let E = entries_of log values in
+    let is : drop 0 E ≡ entries log (drop 0 symbols) (map start values) = rw spread_is refl in
+    let s_is : get_or symbols 0 0 ≡ known.element-value.value =
+        read-get_or symbols 0 known.element-value.value some_state (rw known.deref-s0.ensures.value at known.element-value.is) in
+    let n_is : get_or known.starts-next.result.0 known.element-value.value 0 ≡ known.element-next.value =
+        read-get_or known.starts-next.result.0 known.element-value.value known.element-next.value
+          (rw known.starts-next.range-field-0-length known.if-s0-ge64.is) known.element-next.is in
+    let entry_is = rw (s_is, ← same known.element-value.value, n_is) at (entries-at log 0 E symbols (map start values) is some_state).0 in
+    let good = (known.word-first.ensures.value x known.in_ok-first.is).3 E known.element-value.value entry_is in
+    let (clones, are, whole) = known.resize.ensures.value in
+    let clones_are : clones ≡ replicate 512 x =
+        let more : known.len-start.result + 512 - length old ≡ 512 = omega known.len-start.ensures.value in
+        rw more at (equal_copies _ clones are) in
+    let new_is : known.borrow-resize.new ≡ old ++ replicate 512 x =
+        rw (take_of_length-le old (omega known.len-start.ensures.value), clones_are) at whole in
+    let first : (s : ℕ) → s < length values → get_or known.starts-next.result.0 s 0 ≡ start (get_or values s 1) = λ s small.
+        same s ∙ start-at values s small in
+    (omega,
+     λ s small. omega (first s small),
+     (replicate 512 x, new_is, words-fill (log, E) x good, λ bound s m small lo hi. absurd (omega (first s small, lo, hi))),
+     (map start values, same, is))
+
+pub states-table_infos-states-preserved : needs.states-table_infos-states-preserved-goal
+unfolding spread RattleSpecs.ThisTarget.usize_bits
+states-table_infos-states-preserved known =
+    let width : usize_bits ≡ 64 = grind_qf in
+    let values = known.fields_of-table.values in
+    let log = known.fields_of-table.log in
+    let old = known.args.info.old in
+    let k = known.states.state in
+    let x = known.in_ok-x.field-0 in
+    let (_, total, l9) = known.invariant_of-table.fits in
+    let sz = size-is log known.size.result (address_space known.target) known.wide_words.address_space l9 known.size.is in
+    let p9 : 2 ^ log ≤ 2 ^ 9 = pow-le-pow_right {n = 2} omega {i = log} {j = 9} l9 in
+    let symbols = known.spread-symbols.result in
+    let E = entries_of log values in
+    let (_, least, (words, info_is, good, filled), (next, same, is)) = known.states.invariant in
+    let small : k < length symbols = omega (known.states-test.is, known.len.ensures.value, known.if-len-size.is) in
+    let symbol = known.element-value-2.value in
+    let number = known.element-next-2.value in
+    let in_values : symbol < length values = omega (known.if-symbol-len.is, known.len-len.ensures.value) in
+    let few : length values ≤ 64 = omega (known.if-len-gt64.is, known.len-len.ensures.value) in
+    let s_is : get_or symbols k 0 ≡ symbol =
+        read-get_or symbols k symbol small (rw known.deref-symbol.ensures.value at known.element-value-2.is) in
+    let next_len = known.ranges-states.next-length in
+    let in_next : symbol < length known.states.next = omega (next_len, in_values, few) in
+    let n_is : get_or known.states.next symbol 0 ≡ number =
+        read-get_or known.states.next symbol number in_next known.element-next-2.is in
+    let step = rw (s_is, ← same symbol, n_is) at (entries-at log k E symbols next is small) in
+    let word = known.word-x.ensures.value x known.in_ok-x.is in
+    let fine = word.3 E symbol step.0 in
+    let at = known.at.result in
+    let base_is : known.element-base.value ≡ (points (take symbol values) + 2 ^ 64 - states_of (get_or values symbol 1)) % 2 ^ 64 =
+        sym (read-get_or known.starts-next.result.1 symbol known.element-base.value
+               (omega (known.starts-next.range-field-1-length, in_values, few)) known.element-base.is)
+        ∙ (rw known.deref-2.ensures.value at known.starts-next.ensures.value.1) symbol in_values in
+    let sum : known.wrapping_add.result ≡ (number + known.element-base.value) % 2 ^ 64 = rw width at known.wrapping_add.ensures.value in
+    let at_is : at ≡ (number + (points (take symbol values) + 2 ^ 64 - states_of (get_or values symbol 1)) % 2 ^ 64) % 2 ^ 64 % 512 =
+        known.at.is ∙ rw (← base_is, ← sum) refl in
+    let written : known.borrow-deref_mut.new ≡ old ++ set words at x =
+        rw (known.deref_mut.ensures.after, known.deref_mut.ensures.before, known.len-start.ensures.value, info_is, set-append)
+          at known.end-value in
+    rw known.state.is
+      (omega known.states-test.is,
+       λ s s_in. elim (ℕ_discrete symbol s) [
+         | yes here ↦
+             rw (← here, get_or-set_same known.states.next symbol (number + 1) 0 in_next)
+               (omega (rw n_is at (least symbol in_values)))
+         | no other ↦ rw (get_or-set-ne known.states.next symbol s (number + 1) 0 other) (least s s_in)
+       ],
+       (set words at x, written, words-set (log, E) words at x good fine,
+        filled-step log values E known.states.next words k symbol number x at good.0 next_len few (omega (total, p9)) in_values
+          n_is (omega (known.states-test.is, sz)) word.2 step.0 at_is least filled),
+       (set next symbol (number + 1), same-set known.states.next next symbol (number + 1) same in_next (rw n_is word.0), step.1))
+
+-- a symbol's value, its number of states and its first number, as the loop at the end finds them
+abbrev Reads : (v c first : ℕ) → Type 0
+Reads v c first = (c ≡ states_of v) × (first ≡ start v)
+
+pub states-table_infos-overflow_add : needs.states-table_infos-overflow_add-goal
+states-table_infos-overflow_add known =
+    let values = known.fields_of-table.values in
+    let s = known.symbols.s in
+    let v = known.element-value-2.value in
+    let (_, total, l9) = known.invariant_of-table.fits in
+    let p9 = pow-le-pow_right {n = 2} omega {i = known.fields_of-table.log} {j = 9} l9 in
+    let small : s < length values = omega (known.symbols-test.is, known.len-len.ensures.value) in
+    let v_is = get_or-any values s v small (rw known.deref-value.ensures.value at known.element-value-2.is) in
+    let c_is : known.if-value-le1.c ≡ states_of v =
+        elim known.if-value-le1.branch [
+          | inl way ↦ way.c-is ∙ way.c.is ∙ sym ((starts-of v).0 way.if-value-le1.is).1
+          | inr way ↦ way.c-is ∙ way.c.is ∙ sym ((starts-of v).1 way.if-value-le1.is).1
+        ] in
+    let first_is : (known.if-value-le1-2.value ≡ 1) ⊎ (known.if-value-le1-2.value ≡ states_of v) =
+        elim known.if-value-le1-2.branch [
+          | inl way ↦ inl way.value-is
+          | inr way ↦ inr (way.value-is ∙ sym ((starts-of v).1 way.if-value-le1-2.is).1)
+        ] in
+    let room = rw v_is at (points-room s values) in
+    elim first_is [
+      | inl one ↦ omega (one, c_is, room, total, p9, known.wide_words.address_space)
+      | inr c ↦ omega (c, c_is, room, total, p9, known.wide_words.address_space)
+    ]
+
+pub states-table_infos-symbols-init : needs.states-table_infos-symbols-init-goal
+states-table_infos-symbols-init known =
+    (λ s less. absurd (omega less), λ s small pos. absurd (omega (known.requires.1 s small, pos)), λ j a b. refl)
+
+pub states-table_infos-symbols-preserved : needs.states-table_infos-symbols-preserved-goal
+unfolding RattleSpecs.ThisTarget.usize_bits
+states-table_infos-symbols-preserved known =
+    let width : usize_bits ≡ 64 = grind_qf in
+    let values = known.fields_of-table.values in
+    let log = known.fields_of-table.log in
+    let t = known.args.t in
+    let k = known.symbols.s in
+    let v = known.element-value-2.value in
+    let A = address_space known.target in
+    let wide = known.wide_words.address_space in
+    let (_, total, l9) = known.invariant_of-table.fits in
+    let p9 : 2 ^ log ≤ 2 ^ 9 = pow-le-pow_right {n = 2} omega {i = log} {j = 9} l9 in
+    let few : length values ≤ 64 = omega (known.if-len-gt64.is, known.len-len.ensures.value) in
+    let small : k < length values = omega (known.symbols-test.is, known.len-len.ensures.value) in
+    let v_is = get_or-any values k v small (rw known.deref-value.ensures.value at known.element-value-2.is) in
+    let c = known.if-value-le1.c in
+    let c_is : c ≡ states_of v =
+        elim known.if-value-le1.branch [
+          | inl way ↦ way.c-is ∙ way.c.is ∙ sym ((starts-of v).0 way.if-value-le1.is).1
+          | inr way ↦ way.c-is ∙ way.c.is ∙ sym ((starts-of v).1 way.if-value-le1.is).1
+        ] in
+    let first_is : known.if-value-le1-2.value ≡ start v =
+        elim known.if-value-le1-2.branch [
+          | inl way ↦ way.value-is ∙ sym ((starts-of v).0 way.if-value-le1-2.is).0
+          | inr way ↦ way.value-is ∙ sym ((starts-of v).1 way.if-value-le1-2.is).0
+        ] in
+    let c_is' : c ≡ states_of (get_or values k 1) = rw v_is c_is in
+    let next : (k + 1) % A ≡ suc k = mod-eq_of_lt (omega (small, few, wide)) ∙ omega in
+    let (ends, numbers, others) = known.symbols.invariant in
+    let H = known.symbols.hints in
+    let hlen : length H ≡ 384 = known.ranges-symbols.hints-length in
+    let t128 = known.requires.0 in
+    rw next
+      (λ s less.
+         elim (ℕ_discrete k s) [
+           | yes here ↦
+               let n_is : get_or known.states.next k 0 ≡ known.element-next-2.value =
+                   read-get_or known.states.next k known.element-next-2.value (omega (known.ranges-states.next-length, small, few)) known.element-next-2.is in
+               rw (← here, v_is) (n_is ∙ known.if-next.is ∙ rw (first_is, c_is) refl)
+           | no other ↦ ends s (omega (less, other))
+         ],
+       λ s s64 pos.
+         elim known.if-c-gt0.branch [
+           | inl way ↦
+               let W = way.wrapping_sub.result in
+               let B = way.element-base.value in
+               let H1 = set H (t + k) W in
+               let H1len : length H1 ≡ 384 = length-set H (t + k) W ∙ hlen in
+               elim (ℕ_discrete k s) [
+                 | yes here ↦
+                     let at1 : get_or known.if-c-gt0.hints (t + k) 0 ≡ W =
+                         rw way.hints-is
+                           (get_or-set-ne H1 (192 + t + k) (t + k) B 0 (λ e. omega e)
+                            ∙ get_or-set_same H (t + k) W 0 (omega (hlen, t128, small, few))) in
+                     let at2 : get_or known.if-c-gt0.hints (192 + t + k) 0 ≡ B =
+                         rw way.hints-is (get_or-set_same H1 (192 + t + k) B 0 (omega (H1len, t128, small, few))) in
+                     let b_is : get_or known.starts-next.result.1 k 0 ≡ B =
+                         read-get_or known.starts-next.result.1 k B (omega (known.starts-next.range-field-1-length, small, few)) way.element-base.is in
+                     let top_is : way.top.result ≡ log - log2 c =
+                         omega (way.top.is, way.saturating_sub.ensures.value, way.high_bit.ensures.value.0, l9) in
+                     let c512 : c ≤ 512 = omega (c_is', points-room k values, total, p9) in
+                     let pt : 2 ^ (log - log2 c) ≤ 2 ^ 9 = pow-le-pow_right {n = 2} omega {i = log - log2 c} {j = 9} (omega l9) in
+                     let product : c * 2 ^ (log - log2 c) ≤ 512 * 512 = grind (c512, pt) in
+                     let m1 : ((log - log2 c) * 2 ^ 16) % 2 ^ 64 ≡ (log - log2 c) * 2 ^ 16 = mod-eq_of_lt (omega l9) in
+                     let m2 : (c * 2 ^ (log - log2 c)) % 2 ^ 64 ≡ c * 2 ^ (log - log2 c) = mod-eq_of_lt (omega product) in
+                     let w_is : W ≡ delta_of log c = rw (top_is, wide, width, m1, m2) at way.wrapping_sub.ensures.value in
+                     rw (← here, at1, at2, ← c_is') (omega, way.if-c-gt0.is, w_is, sym b_is)
+                 | no other ↦
+                     let at1 : get_or known.if-c-gt0.hints (t + s) 0 ≡ get_or H (t + s) 0 =
+                         rw way.hints-is
+                           (get_or-set-ne H1 (192 + t + k) (t + s) B 0 (λ e. omega (e, s64))
+                            ∙ get_or-set-ne H (t + k) (t + s) W 0 (λ e. other (omega e))) in
+                     let at2 : get_or known.if-c-gt0.hints (192 + t + s) 0 ≡ get_or H (192 + t + s) 0 =
+                         rw way.hints-is
+                           (get_or-set-ne H1 (192 + t + k) (192 + t + s) B 0 (λ e. other (omega e))
+                            ∙ get_or-set-ne H (t + k) (192 + t + s) W 0 (λ e. omega (e, small, few))) in
+                     let (a, b, d, e) = numbers s s64 (rw at1 at pos) in
+                     rw (at1, at2) (omega a, b, d, e)
+               ]
+           | inr way ↦
+               let (a, b, d, e) = numbers s s64 (rw way.hints-is at pos) in
+               rw way.hints-is (omega a, b, d, e)
+         ],
+       λ j a b.
+         elim known.if-c-gt0.branch [
+           | inl way ↦
+               let W = way.wrapping_sub.result in
+               let B = way.element-base.value in
+               rw way.hints-is
+                 (get_or-set-ne (set H (t + k) W) (192 + t + k) j B 0 (λ e. omega (e, a, b, small, few))
+                  ∙ get_or-set-ne H (t + k) j W 0 (λ e. omega (e, a, b, small, few))
+                  ∙ others j a b)
+           | inr way ↦ rw way.hints-is (others j a b)
+         ])
+
+pub states-table_infos-returns : needs.states-table_infos-returns-goal
+unfolding table
+states-table_infos-returns known done is =
+    let values = known.fields_of-table.values in
+    let log = known.fields_of-table.log in
+    let t = known.args.t in
+    let (_, total, l9) = known.invariant_of-table.fits in
+    let (_, least, (words, info_is, good, filled), _) = known.states.invariant in
+    let (ends, numbers, others) = known.symbols.invariant in
+    let whole : length values ≤ known.symbols.s = omega (known.symbols-test.is, known.len-len.ensures.value) in
+    let whole' : known.symbols.s ≤ length values = omega (known.symbols.is-between, known.len-len.ensures.value) in
+    rw (known.end-hints, known.end-info, known.fields_of-table.is)
+      (words, info_is, good,
+       λ s s64 pos.
+         let (a, b, d, e) = numbers s s64 pos in
+         let small : s < length values = omega (a, whole') in
+         let base = (rw known.deref-2.ensures.value at known.starts-next.ensures.value.1) s small in
+         rw (d, e, base)
+           (placed log values (entries_of log values) known.states.next words s l9 total (λ u u_in. ends u (omega (u_in, whole)))
+              filled small b),
+       others)
+
+-- ---- infos
+
+pub states-infos-table_infos-requires : needs.states-infos-table_infos-requires-goal
+states-infos-table_infos-requires known = (omega, λ s small. get_or-replicate 0 0 384 (omega small))
+
+pub states-infos-table_infos-2-requires : needs.states-infos-table_infos-2-requires-goal
+states-infos-table_infos-2-requires known =
+    let (_, _, _, _, same) = known.table_infos.ensures.value _ known.in_ok-table_infos.is in
+    (omega, λ s small. same (64 + s) (inr omega) (inl (omega small)) ∙ get_or-replicate 0 0 384 (omega small))
+
+pub states-infos-table_infos-3-requires : needs.states-infos-table_infos-3-requires-goal
+states-infos-table_infos-3-requires known =
+    let (_, _, _, _, same) = known.table_infos.ensures.value _ known.in_ok-table_infos.is in
+    let (_, _, _, _, same2) = known.table_infos-2.ensures.value _ known.in_ok-table_infos-2.is in
+    (omega, λ s small.
+       same2 (128 + s) (inr omega) (inl (omega small)) ∙ same (128 + s) (inr omega) (inl (omega small))
+       ∙ get_or-replicate 0 0 384 (omega small))
+
+-- numbers that the next table leaves as they are
+kept-numbers : (t : Table) (words h h' : List ℕ) (at : ℕ)
+    → ((s : ℕ) → s < 64 → (get_or h' (at + s) 0 ≡ get_or h (at + s) 0) × (get_or h' (192 + at + s) 0 ≡ get_or h (192 + at + s) 0))
+    → Numbered t words h at → Numbered t words h' at
+kept-numbers t words h h' at same all s small pos =
+    let (a, b) = same s small in
+    rw (a, b) (all s small (rw a at pos))
+
+pub states-infos-returns : needs.states-infos-returns-goal
+states-infos-returns known info is =
+    let (a, as_a, ta, na, _) = known.table_infos.ensures.value _ known.in_ok-table_infos.is in
+    let (b, as_b, tb, nb, same2) = known.table_infos-2.ensures.value _ known.in_ok-table_infos-2.is in
+    let (c, as_c, tc, nc, same3) = known.table_infos-3.ensures.value _ known.in_ok-table_infos-3.is in
+    let h1 = known.borrow-table_infos-2.new in
+    let h2 = known.borrow-table_infos-4.new in
+    let h = known.borrow-table_infos-6.new in
+    let all : known.borrow-extend_from_slice.new ≡ ((a ++ b) ++ c) ++ h =
+        rw (equal_appends known.extend_from_slice.ensures.value, as_c, as_b, as_a, known.with_capacity-info.ensures.value) refl in
+    let na' = kept-numbers known.args.ll.now a h2 h 0
+        (λ s small. (same3 (0 + s) (inl (omega small)) (inl (omega small)), same3 (192 + 0 + s) (inr omega) (inl (omega small))))
+        (kept-numbers known.args.ll.now a h1 h2 0
+          (λ s small. (same2 (0 + s) (inl (omega small)) (inl (omega small)), same2 (192 + 0 + s) (inr omega) (inl (omega small)))) na) in
+    let nb' = kept-numbers known.args.of.now b h2 h 64
+        (λ s small. (same3 (64 + s) (inl (omega small)) (inl (omega small)), same3 (192 + 64 + s) (inr omega) (inl (omega small)))) nb in
+    rw (← some-injective _ _ is, all)
+      (infos-of known.args.ll.now known.args.of.now known.args.ml.now a b c h ta tb tc
+         known.ranges-returned-hints-3.hints-length na' nb' nc)

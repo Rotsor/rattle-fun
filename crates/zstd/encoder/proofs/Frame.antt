@@ -6,11 +6,12 @@ from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌
 from RattleGenerated.Prelude use inl, inr, ◌⊎◌
 use Rattle.encoder.crate.needs {𝓁} as needs
 from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
+from Rattle.encoder.crate.proofs.Out use filled, is_some, not_none, take-old, when-none, when-some
 from Rattle.encoder.crate.proofs.Blocks use raw-block
 from Rattle.encoder.crate.proofs.Compressed use ReadsLiterals, compressed-step
 from Rattle.encoder.crate.proofs.Bytes use length-little_endian, little_endian-snoc
 from Rattle.encoder.crate.proofs.Loops use loop-again, loop-done
-from Rattle.encoder.crate.proofs.Stream use frame-decodes
+from Rattle.encoder.crate.proofs.Stream use frame-decodes, frame-decodes-2
 from Rattle.encoder.crate.proofs.Takes use takes-block
 from Rattle.encoder.specs use little_endian, predefined, recent, room, turn
 from Rattle.format.specs.Sequences use Tables, sequences
@@ -18,7 +19,7 @@ from Rattle.format.specs.Block use State, first_state
 from Rattle.format.specs.Frame use block
 from Rattle.format.specs.Parser use loop
 from RattleLanguage.Target use address_space
-from native.List use drop, length, take, length-append, length-drop, length-take, take-append-drop, take-length, take-take
+from native.List use drop, length, set, take, length-append, length-drop, length-take, take-append-drop, take-length, take-take
 from native.Nat use div-div-eq-div-mul, div-one, pow-suc
 from std.Bool use Bool, false, true
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
@@ -48,15 +49,15 @@ put-bytes-preserved known =
 -- ---- raw
 
 -- the bytes before `start`, then those from `start` to `end`
-joined : (start end : ℕ) (xs : List ℕ) → start ≤ end → take start xs ++ drop start (take end xs) ≡ take end xs
-joined start end xs le =
+pub two-parts : (start end : ℕ) (xs : List ℕ) → start ≤ end → take start xs ++ drop start (take end xs) ≡ take end xs
+two-parts start end xs le =
     let least : min start end ≡ start = omega le in
     let front : take start (take end xs) ≡ take start xs = take-take start end xs ∙ ap (λ k. take k xs) least in
     rw (← front) (take-append-drop start (take end xs))
 
-pub raw-returns-clause-decodes : needs.raw-returns-clause-decodes-goal
+pub raw-returns : needs.raw-returns-goal
 unfolding little_endian
-raw-returns-clause-decodes known r code tables = (code, tables, λ rest.
+raw-returns known =
     let source = known.args.data.now in
     let start = known.args.start in
     let end = known.args.end in
@@ -64,55 +65,92 @@ raw-returns-clause-decodes known r code tables = (code, tables, λ rest.
     let stored = known.index.result.now in
     let picked : stored ≡ drop start (take end source) = known.index.ensures.value in
     let len : length stored ≡ end - start = rw picked (grind (length-drop start (take end source), length-take end source)) in
-    let header : known.borrow-put.new ≡ little_endian 3 (known.if-last.value + 8 * (end - start)) =
-        rw (known.put.ensures.value, known.new-out.ensures.value) refl in
-    let all : known.borrow-extend_from_slice.new ≡ known.borrow-put.new ++ stored =
-        equal_appends known.extend_from_slice.ensures.value in
-    let which : ((known.args.last ≡ true) × (known.if-last.value ≡ 1)) ⊎ ((known.args.last ≡ false) × (known.if-last.value ≡ 0)) =
-      elim known.if-last.branch [
-        | inl way ↦ inl (way.if-last.is, way.value-is)
-        | inr way ↦ inr (way.if-last.is, way.value-is)
-      ] in
-    let front : take start source ++ stored ≡ take end source = rw picked (joined start end source le_se) in
-    rw (all, header, append_assoc, ← front)
-      (raw-block (code, tables, recent r) (take start source) stored rest known.args.last known.if-last.value (end - start)
-         which len small))
-
--- ---- compressed
-
-pub compressed-returns-clause-decodes : needs.compressed-returns-clause-decodes-goal
-compressed-returns-clause-decodes known bytes after same =
-    let source = known.args.data.now in
-    let found = known.in_ok-lits.field-0 in
-    let lits = found.0 in
-    let tail = known.in_ok-tail.field-0 in
-    let head = known.section-head.result in
-    let seqs_is : known.deref.result.now ≡ found.1 = known.deref.ensures.value in
-    let reads : (tables : Tables) → (new : Tables) × (sequences tables tail ≡ some (found.1, new)) =
-        λ tables. rw seqs_is at (known.section-tail.ensures.value tail known.in_ok-tail.is tables) in
-    let lit : ReadsLiterals head tail lits =
-        rw (known.deref-2.ensures.value, known.deref-3.ensures.value) at known.section-head.ensures.value in
-    let size : known.size.result ≡ length head + length tail =
-        known.size.is ∙ rw (known.len-3.ensures.value, known.len-4.ensures.value) refl in
     let v = known.if-last.value in
-    let header : known.borrow-put.new ≡ little_endian 3 (v + 4 + 8 * (length head + length tail)) =
-        rw (known.put.ensures.value, known.with_capacity-out.ensures.value, size) refl in
-    let all : known.borrow-extend_from_slice-2.new
-        ≡ (little_endian 3 (v + 4 + 8 * (length head + length tail)) ++ head) ++ tail =
-        rw (equal_appends known.extend_from_slice-2.ensures.value, known.deref-5.ensures.value,
-            equal_appends known.extend_from_slice.ensures.value, known.deref-4.ensures.value, header) refl in
+    let header = little_endian 3 (v + 8 * (end - start)) in
+    let all : known.args.out.new ≡ known.args.out.old ++ (header ++ stored) =
+        equal_appends known.extend_from_slice.ensures.value ∙ rw (known.put.ensures.value, append_assoc) refl in
     let which : ((known.args.last ≡ true) × (v ≡ 1)) ⊎ ((known.args.last ≡ false) × (v ≡ 0)) =
       elim known.if-last.branch [
         | inl way ↦ inl (way.if-last.is, way.value-is)
         | inr way ↦ inr (way.if-last.is, way.value-is)
       ] in
-    let both = some-injective _ _ same in
-    let is_bytes : known.borrow-extend_from_slice-2.new ≡ bytes = ap (λ x. x.0) both in
-    let is_after : found.2 ≡ after = ap (λ x. x.1) both in
-    rw (← is_bytes, ← is_after, all)
-      (compressed-step source known.args.start known.args.end known.args.last v known.args.rep found.2
-         head tail lits found.1
-         which (omega (known.if-size-gt131072.is, size)) lit reads (known.search-lits.ensures.value found known.in_ok-lits.is))
+    let front : take start source ++ stored ≡ take end source = rw picked (two-parts start end source le_se) in
+    (header ++ stored, all,
+     (λ r code tables. (code, tables, λ rest.
+        rw (← front)
+          (raw-block room (code, tables, recent r) (take start source) stored rest known.args.last v (end - start) which len small omega))),
+     rw (length-append header stored, length-little_endian 3 (v + 8 * (end - start)), len) refl)
+
+-- ---- compressed
+
+-- ---- compressed
+
+pub compressed-returns-then-is_none-clause-nothing : needs.compressed-returns-then-is_none-clause-nothing-goal
+compressed-returns-then-is_none-clause-nothing known _ =
+    let old = known.args.out.old in
+    let (head, out, _) = known.section.ensures.value in
+    let same = when-none known.section-2.result (not_none _ (sym known.is_none.ensures.value ∙ known.if-is_none.is))
+        known.section-2.ensures.value in
+    known.truncate.ensures.keeps
+      ∙ rw (known.len-mark.ensures.value, same, out, known.put.ensures.value, append_assoc) (take-old old _)
+
+pub compressed-returns-then-size-end-clause-nothing : needs.compressed-returns-then-size-end-clause-nothing-goal
+compressed-returns-then-size-end-clause-nothing known _ =
+    let old = known.args.out.old in
+    let (head, out, _) = known.section.ensures.value in
+    let (tail, more, _) = when-some known.section-2.result (is_some _ (sym known.is_none.ensures.value ∙ known.if-is_none.is))
+        known.section-2.ensures.value in
+    known.truncate-then-size-end.ensures.keeps
+      ∙ rw (known.len-mark.ensures.value, more, out, known.put.ensures.value, append_assoc, append_assoc) (take-old old _)
+
+pub compressed-returns-clause-decodes : needs.compressed-returns-clause-decodes-goal
+unfolding little_endian
+compressed-returns-clause-decodes known after same =
+    let source = known.args.data.now in
+    let found = known.in_ok-lits.field-0 in
+    let lits = found.0 in
+    let old = known.args.out.old in
+    let (head, out, reads_lits) = known.section.ensures.value in
+    let (tail, more, reads_seqs) = when-some known.section-2.result (is_some _ (sym known.is_none.ensures.value ∙ known.if-is_none.is))
+        known.section-2.ensures.value in
+    let reads : (tables : Tables) → (new : Tables) × (sequences tables tail ≡ some (found.1, new)) =
+        rw known.deref-2.ensures.value at reads_seqs in
+    let lit : ReadsLiterals head tail lits = rw known.deref.ensures.value at (reads_lits tail) in
+    let blank : known.borrow-section-3.new ≡ old ++ 0 ∷ 0 ∷ 0 ∷ (head ++ tail) =
+        more ∙ rw (out, known.put.ensures.value) (simp (append_assoc)) in
+    let len : length known.borrow-section-3.new ≡ length old + (3 + (length head + length tail)) =
+        rw (blank, length-append old (0 ∷ 0 ∷ 0 ∷ (head ++ tail)), length-append head tail) omega in
+    let size : known.size.result ≡ length head + length tail =
+        omega (known.size.is, known.len-2.ensures.value, known.len-mark.ensures.value, len) in
+    let v = known.if-last.value in
+    let h = known.header.result in
+    let h_is : h ≡ v + 4 + 8 * (length head + length tail) = known.header.is ∙ ap (λ n. v + 4 + 8 * n) size in
+    let bytes = (little_endian 3 (v + 4 + 8 * (length head + length tail)) ++ head) ++ tail in
+    let one : known.borrow-deref_mut.new ≡ set known.borrow-section-3.new (length old) (h % 256) =
+        sym known.deref_mut.ensures.after ∙ known.end-value ∙ rw (known.deref_mut.ensures.before, known.len-mark.ensures.value) refl in
+    let two : known.borrow-deref_mut-2.new ≡ set known.borrow-deref_mut.new (length old + 1) (h / 256 % 256) =
+        sym known.deref_mut-2.ensures.after ∙ known.end-value-2 ∙ rw (known.deref_mut-2.ensures.before, known.len-mark.ensures.value) refl in
+    let three : known.args.out.new ≡ set known.borrow-deref_mut-2.new (length old + 2) (h / 256 / 256 % 256) =
+        sym known.deref_mut-3.ensures.after ∙ known.end-value-3 ∙ rw (known.deref_mut-3.ensures.before, known.len-mark.ensures.value) refl in
+    let all : known.args.out.new ≡ old ++ bytes =
+        three ∙ rw (two, one, blank, filled old 0 0 0 (h % 256) (h / 256 % 256) (h / 256 / 256 % 256) (head ++ tail), h_is) refl in
+    let which : ((known.args.last ≡ true) × (v ≡ 1)) ⊎ ((known.args.last ≡ false) × (v ≡ 0)) =
+      elim known.if-last.branch [
+        | inl way ↦ inl (way.if-last.is, way.value-is)
+        | inr way ↦ inr (way.if-last.is, way.value-is)
+      ] in
+    let is_after : found.2 ≡ after = some-injective _ _ same in
+    let few : length head + length tail < known.args.end - known.args.start = omega (known.if-size-end.is, size) in
+    rw (← is_after)
+      (bytes, all,
+       rw (length-append (little_endian 3 (v + 4 + 8 * (length head + length tail)) ++ head) tail,
+           length-append (little_endian 3 (v + 4 + 8 * (length head + length tail))) head,
+           length-little_endian 3 (v + 4 + 8 * (length head + length tail))) (omega few),
+       λ real knows.
+         let (next, known_next, runs) = known.search-lits.ensures.value found known.in_ok-lits.is real knows in
+         (next, known_next,
+          compressed-step source known.args.start known.args.end known.args.last v real next
+            head tail lits found.1 which (omega (few, known.requires.2)) lit reads runs))
 
 -- ---- blocks
 
@@ -120,50 +158,64 @@ mod _ where
   pub blocks-blocks-init : needs.blocks-blocks-init-goal
   blocks-blocks-init known =
       (omega, omega,
-        ([], sym (append-nil known.args.out), none, (none, none, none), λ rest. refl))
+        ([], sym (append-nil known.args.out), none, (none, none, none), (1, 4, 8), (refl, refl, λ _. refl), λ rest. refl))
 
   -- The blocks so far, then this one: the loop goes on from where this one left.
   pub blocks-blocks-preserved : needs.blocks-blocks-preserved-goal
   blocks-blocks-preserved known =
       let source = known.args.data.now in
       let (fits, short, at) = known.blocks.invariant in
-      let (written, was, code, tables, so_far) = at in
-      let (code', tables', this) = known.block-next.ensures.decodes code tables in
-      let out : known.borrow-extend_from_slice.new ≡ known.blocks.out ++ known.block-next.result.0 =
-          rw (← known.deref-4.ensures.value) (equal_appends known.extend_from_slice.ensures.value) in
+      let (written, was, code, tables, real, knows, so_far) = at in
+      let (next, out, few, step) = known.block-after.ensures.value in
+      let (real', knows', run) = step real knows in
+      let (code', tables', this) = run code tables in
       let not_last : known.last.result ≡ false = known.if-last.is in
-      elim known.if-len-gt131072.branch [
-        | inl way ↦
-            let end : known.if-len-gt131072.end ≡ known.blocks.start + 131072 = way.end-is ∙ way.end.is in
-            ( omega (end, way.if-len-gt131072.is, known.len-2.ensures.value),
-              rw out (omega (end, short, known.block-next.ensures.short, length-append known.blocks.out known.block-next.result.0)),
-              ( written ++ known.block-next.result.0,
-                rw (out, was, append_assoc) refl,
-                code', tables', λ rest.
-                  let next = this rest in
-                  rw (append_assoc, so_far (known.block-next.result.0 ++ rest))
-                    (loop-again (block room) (takes-block room) (rw not_last at next))) )
-        | inr way ↦
-            let end : known.if-len-gt131072.end ≡ length source = way.end-is ∙ way.len-end.ensures.value in
-            let same : known.last.result ≡ true = rw (known.last.is, end, known.len-3.ensures.value) (grind) in
-            absurd (cc (same, not_last))
-      ]
+      let size = known.len.ensures.value in
+      let start = known.blocks.start in
+      let end = known.if-len-le131072.end in
+      -- a block that was split off has its header paid for by what was saved
+      let (more, all, bound) : (start < end) × (end ≤ length source)
+            × (length known.blocks.out + (3 + (end - start)) ≤ length known.args.out + 3 * (end / 131072) + end) =
+        elim known.if-len-le131072.branch [
+          | inl way ↦
+              let whole : end ≡ length source = way.end-is ∙ way.len-end.ensures.value in
+              let same : known.last.result ≡ true = rw (known.last.is, whole, known.len-3.ensures.value) (grind) in
+              absurd (cc (same, not_last))
+          | inr way ↦ elim way.after-if-splits.branch [
+            | inl on ↦
+                let (some_bytes, at_most) = on.split.ensures.value in
+                (omega (way.end-is, on.end-is, on.end.is, some_bytes),
+                 omega (way.end-is, on.end-is, on.end.is, at_most, way.if-len-le131072.is, size, fits),
+                 omega (way.end-is, on.end-is, on.end.is, some_bytes, on.if-splits.is, on.len-then-splits.ensures.value))
+            | inr on ↦
+                (omega (way.end-is, on.end-is, on.end.is),
+                 omega (way.end-is, on.end-is, on.end.is, way.if-len-le131072.is, size, fits),
+                 omega (way.end-is, on.end-is, on.end.is, short))
+            ]
+        ] in
+      ( omega (more, all),
+        rw out (omega (bound, few, length-append known.blocks.out next)),
+        ( written ++ next,
+          rw (out, was, append_assoc) refl,
+          code', tables', real', rw known.block-after.ensures.same knows', λ rest.
+            rw (append_assoc, so_far (next ++ rest))
+              (loop-again (block room) (takes-block room) (rw not_last at (this rest)))) )
 
   pub blocks-returns-then-last-clause-decodes : needs.blocks-returns-then-last-clause-decodes-goal
   blocks-returns-then-last-clause-decodes known =
       let source = known.args.data.now in
       let (fits, short, at) = known.blocks.invariant in
-      let (written, was, code, tables, so_far) = at in
-      let (code', tables', this) = known.block-next.ensures.decodes code tables in
-      let out : known.borrow-extend_from_slice.new ≡ known.blocks.out ++ known.block-next.result.0 =
-          rw (← known.deref-4.ensures.value) (equal_appends known.extend_from_slice.ensures.value) in
+      let (written, was, code, tables, real, knows, so_far) = at in
+      let (next, out, few, step) = known.block-after.ensures.value in
+      let (real', knows', run) = step real knows in
+      let (code', tables', this) = run code tables in
       let last : known.last.result ≡ true = known.if-last.is in
-      let end : known.if-len-gt131072.end ≡ length source =
+      let end : known.if-len-le131072.end ≡ length source =
           grind (known.last.is, last, known.len-3.ensures.value) in
-      let whole : take known.if-len-gt131072.end source ≡ source = rw end (take-length source) in
-      ( written ++ known.block-next.result.0,
+      let whole : take known.if-len-le131072.end source ≡ source = rw end (take-length source) in
+      ( written ++ next,
         rw (out, was, append_assoc) refl,
-        λ rest. ((code', tables', recent known.block-next.result.1), rw (append_assoc, so_far (known.block-next.result.0 ++ rest))
+        λ rest. ((code', tables', recent real'), rw (append_assoc, so_far (next ++ rest))
             (loop-done (block room) (rw (last, whole) at (this rest)))) )
 
 -- ---- compress
@@ -177,30 +229,42 @@ mod _ where
   compress_level-returns-clause-decodes known =
       let source = known.args.data.now in
       let (b, made, decodes) = known.blocks.ensures.decodes in
-      let len : known.size.result ≡ length source = known.size.is ∙ known.len.ensures.value in
-      elim known.if-size.branch [
+      let len : known.size.result ≡ length source = known.size.is ∙ known.len-2.ensures.value in
+      elim known.after-if-size-ge256.branch [
         | inl way ↦
-            let head : known.if-size.out ≡ little_endian 4 4247762216 ++ [ 128 ] ++ [ 104 ] ++ little_endian 4 (length source) =
+            let head : known.after-if-size-ge256.out
+                  ≡ little_endian 4 4247762216 ++ [ 64 ] ++ [ 104 ] ++ little_endian 2 (length source - 256) =
                 rw (way.out-is, way.put-then-size.ensures.value, way.push-then-size.ensures.value,
-                    way.push.ensures.value, known.put.ensures.value, known.new-out.ensures.value, len) refl in
-            rw (made, head, shape _ _ _ 128)
-              (frame-decodes source b 128 4 (inl (refl, refl)) (omega (len, way.if-size.is)) decodes)
-        | inr way ↦
-            let head : known.if-size.out ≡ little_endian 4 4247762216 ++ [ 192 ] ++ [ 104 ] ++ little_endian 8 (length source) =
+                    way.push.ensures.value, known.put.ensures.value, known.with_capacity-out.ensures.value, len) refl in
+            rw (made, head, shape _ _ _ 64)
+              (frame-decodes-2 source b (omega (len, way.if-size-ge256.is)) (omega (len, way.if-size.is)) decodes)
+        | inr more ↦ elim more.if-size-else-size-ge256.branch [
+          | inl way ↦
+              let head : more.if-size-else-size-ge256.out ≡ little_endian 4 4247762216 ++ [ 128 ] ++ [ 104 ] ++ little_endian 4 (length source) =
+                rw (way.out-is, way.put-then-size-2.ensures.value, way.push-then-size-3.ensures.value,
+                    way.push-then-size-2.ensures.value, known.put.ensures.value, known.with_capacity-out.ensures.value, len) refl in
+              rw (made, more.out-is, head, shape _ _ _ 128)
+                (frame-decodes source b 128 4 (inl (refl, refl)) (omega (len, way.if-size-else-size-ge256.is)) decodes)
+          | inr way ↦
+              let head : more.if-size-else-size-ge256.out ≡ little_endian 4 4247762216 ++ [ 192 ] ++ [ 104 ] ++ little_endian 8 (length source) =
                 rw (way.out-is, way.put-else-size.ensures.value, way.push-else-size-2.ensures.value,
-                    way.push-else-size.ensures.value, known.put.ensures.value, known.new-out.ensures.value, len) refl in
-            rw (made, head, shape _ _ _ 192)
-              (frame-decodes source b 192 8 (inr (refl, refl))
-                (omega (known.ranges.data-length, known.wide_words.address_space)) decodes)
+                    way.push-else-size.ensures.value, known.put.ensures.value, known.with_capacity-out.ensures.value, len) refl in
+              rw (made, more.out-is, head, shape _ _ _ 192)
+                (frame-decodes source b 192 8 (inr (refl, refl)) (omega (known.ranges.data-length, known.wide_words.address_space)) decodes)
+        ]
       ]
 
   pub compress_level-returns-clause-short : needs.compress_level-returns-clause-short-goal
   compress_level-returns-clause-short known =
       let source = known.args.data.now in
-      let head : length known.if-size.out ≤ 14 = elim known.if-size.branch [
+      let head : length known.after-if-size-ge256.out ≤ 14 = elim known.after-if-size-ge256.branch [
         | inl way ↦ rw (way.out-is, way.put-then-size.ensures.value, way.push-then-size.ensures.value,
-            way.push.ensures.value, known.put.ensures.value, known.new-out.ensures.value) (grind (length-append, length-little_endian))
-        | inr way ↦ rw (way.out-is, way.put-else-size.ensures.value, way.push-else-size-2.ensures.value,
-            way.push-else-size.ensures.value, known.put.ensures.value, known.new-out.ensures.value) (grind (length-append, length-little_endian))
+            way.push.ensures.value, known.put.ensures.value, known.with_capacity-out.ensures.value) (grind (length-append, length-little_endian))
+        | inr more ↦ rw more.out-is (elim more.if-size-else-size-ge256.branch [
+          | inl way ↦ rw (way.out-is, way.put-then-size-2.ensures.value, way.push-then-size-3.ensures.value,
+              way.push-then-size-2.ensures.value, known.put.ensures.value, known.with_capacity-out.ensures.value) (grind (length-append, length-little_endian))
+          | inr way ↦ rw (way.out-is, way.put-else-size.ensures.value, way.push-else-size-2.ensures.value,
+              way.push-else-size.ensures.value, known.put.ensures.value, known.with_capacity-out.ensures.value) (grind (length-append, length-little_endian))
+          ])
       ] in
       grind (length-append, length-little_endian, head, known.blocks.ensures.short)

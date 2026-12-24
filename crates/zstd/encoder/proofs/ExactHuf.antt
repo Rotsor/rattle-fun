@@ -1,0 +1,331 @@
+-- The goals of `src/exact_huf.rt`: the decoder's twin reads the literals back from the section, raw, one byte
+-- again and again, or coded with a Huffman tree of the block's own or the one that the decoder holds.
+from RattleGenerated.Prelude use ThisTarget
+mod ExactHuf {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+use Rattle.encoder.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from Rattle.encoder.crate.proofs.Bytes use bytes-front, length-little_endian, number-little_endian, read-get_or
+from Rattle.encoder.crate.proofs.Compressed use first-byte
+from Rattle.encoder.crate.proofs.Literals {𝓁} use coded-stream, four-read, huffman-block, nine, part-length, split4, tree-append
+from Rattle.encoder.specs use TreeOf, little_endian, pack, raw_header
+from Rattle.format.specs.Huffman use Code
+from Rattle.format.specs.Literals use four_streams, literals, stream as lit_stream, tree_of
+from Rattle.format.specs.Parser use and_then, next, with, if◌then◌else◌, ◌<?◌, ◌==◌
+from native.List use
+    drop, get_or, length, length-append, length-drop, length-replicate, length-take_of_le, replicate, take, take-length
+from native.Nat use mod-eq_of_lt
+from RattleLanguage.Target use address_space
+from std.Bool use false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- raw and RLE
+
+pub exact_huf-header-returns : needs.exact_huf-header-returns-goal
+unfolding if◌then◌else◌
+exact_huf-header-returns known =
+    let n = known.args.n in
+    elim known.if-n-gt4095.branch [
+      | inl way ↦ (let a : (4095 <? n) ≡ true = grind way.if-n-gt4095.is in rw a way.put.ensures.value)
+      | inr way ↦ (let a : (4095 <? n) ≡ false = grind way.if-n-gt4095.is in elim way.if-n-gt31.branch [
+          | inl two ↦ (let b : (31 <? n) ≡ true = grind two.if-n-gt31.is in rw (a, b) two.put-then-n-gt31.ensures.value)
+          | inr two ↦ (let b : (31 <? n) ≡ false = grind two.if-n-gt31.is in rw (a, b) two.put-else-n-gt31.ensures.value)
+        ])
+    ]
+
+raw-read : (previous : Option Code) (lits tail : List ℕ) → length lits ≤ 131072
+    → literals previous (raw_header 0 (length lits) ++ (lits ++ tail)) ≡ some ((lits, previous), tail)
+unfolding and_then with if◌then◌else◌
+raw-read previous lits tail small =
+    let n = length lits in
+    let c1 : (4095 < n) ⊎ (n ≤ 4095) = omega in
+    elim c1 [
+      | inl big ↦
+          let a : (4095 <? n) ≡ true = grind big in
+          let v = 0 + 12 + 16 * n in
+          let kind : v % 256 % 4 ≡ 0 = omega in
+          let format : v % 256 / 4 % 4 ≡ 3 = omega in
+          let size : v / 16 ≡ n = omega in
+          rw (a, first-byte 2 v (lits ++ tail), kind, format, number-little_endian 3 v (lits ++ tail) (omega small), size,
+              bytes-front lits tail) refl
+      | inr less ↦
+          let a : (4095 <? n) ≡ false = grind less in
+          let c2 : (31 < n) ⊎ (n ≤ 31) = omega in
+          elim c2 [
+            | inl big ↦
+                let b : (31 <? n) ≡ true = grind big in
+                let v = 0 + 4 + 16 * n in
+                let kind : v % 256 % 4 ≡ 0 = omega in
+                let format : v % 256 / 4 % 4 ≡ 1 = omega in
+                let size : v / 16 ≡ n = omega in
+                rw (a, b, first-byte 1 v (lits ++ tail), kind, format, number-little_endian 2 v (lits ++ tail) (omega less), size,
+                    bytes-front lits tail) refl
+            | inr few ↦
+                let b : (31 <? n) ≡ false = grind few in
+                let v = 0 + 8 * n in
+                let kind : v % 256 % 4 ≡ 0 = omega in
+                let f1 : (v % 256 / 4 % 4 == 1) ≡ false = grind in
+                let f3 : (v % 256 / 4 % 4 == 3) ≡ false = grind in
+                let size : v / 8 ≡ n = omega in
+                rw (a, b, first-byte 0 v (lits ++ tail), kind, f1, f3, number-little_endian 1 v (lits ++ tail) (omega few), size,
+                    bytes-front lits tail) refl
+          ]
+    ]
+
+single-read : (previous : Option Code) (n byte : ℕ) (tail : List ℕ) → n ≤ 131072
+    → literals previous (raw_header 1 n ++ (byte ∷ tail)) ≡ some ((replicate n byte, previous), tail)
+unfolding and_then with next if◌then◌else◌
+single-read previous n byte tail small =
+    let c1 : (4095 < n) ⊎ (n ≤ 4095) = omega in
+    elim c1 [
+      | inl big ↦
+          let a : (4095 <? n) ≡ true = grind big in
+          let v = 1 + 12 + 16 * n in
+          let kind : v % 256 % 4 ≡ 1 = omega in
+          let format : v % 256 / 4 % 4 ≡ 3 = omega in
+          let size : v / 16 ≡ n = omega in
+          rw (a, first-byte 2 v (byte ∷ tail), kind, format, number-little_endian 3 v (byte ∷ tail) (omega small), size) refl
+      | inr less ↦
+          let a : (4095 <? n) ≡ false = grind less in
+          let c2 : (31 < n) ⊎ (n ≤ 31) = omega in
+          elim c2 [
+            | inl big ↦
+                let b : (31 <? n) ≡ true = grind big in
+                let v = 1 + 4 + 16 * n in
+                let kind : v % 256 % 4 ≡ 1 = omega in
+                let format : v % 256 / 4 % 4 ≡ 1 = omega in
+                let size : v / 16 ≡ n = omega in
+                rw (a, b, first-byte 1 v (byte ∷ tail), kind, format, number-little_endian 2 v (byte ∷ tail) (omega less), size) refl
+            | inr few ↦
+                let b : (31 <? n) ≡ false = grind few in
+                let v = 1 + 8 * n in
+                let kind : v % 256 % 4 ≡ 1 = omega in
+                let f1 : (v % 256 / 4 % 4 == 1) ≡ false = grind in
+                let f3 : (v % 256 / 4 % 4 == 3) ≡ false = grind in
+                let size : v / 8 ≡ n = omega in
+                rw (a, b, first-byte 0 v (byte ∷ tail), kind, f1, f3, number-little_endian 1 v (byte ∷ tail) (omega few), size) refl
+          ]
+    ]
+
+pub exact_huf-raw-returns : needs.exact_huf-raw-returns-goal
+exact_huf-raw-returns known =
+    let lits = known.args.lits.now in
+    (raw_header 0 (length lits) ++ lits,
+     equal_appends known.extend_from_slice.ensures.value
+       ∙ rw (known.header.ensures.value, known.len.ensures.value) (append_assoc _ _ lits),
+     λ previous tail. rw (append_assoc) (raw-read previous lits tail known.requires))
+
+pub exact_huf-single-returns : needs.exact_huf-single-returns-goal
+exact_huf-single-returns known =
+    let n = known.args.n in
+    let byte = known.args.byte in
+    (raw_header 1 n ++ [ byte ],
+     known.push.ensures.value ∙ rw (known.header.ensures.value) (append_assoc _ _ [ byte ]),
+     λ previous tail. rw (append_assoc) (single-read previous n byte tail known.requires))
+
+snoc : (n x : ℕ) → replicate n x ++ [ x ] ≡ replicate (suc n) x
+unfolding replicate
+snoc zero x = refl
+snoc (suc n) x = ap (λ l. x ∷ l) (snoc n x)
+
+snoc' : (n x : ℕ) → replicate n x ++ [ x ] ≡ replicate (n + 1) x
+snoc' n x = let at : n + 1 ≡ suc n = omega in rw at (snoc n x)
+
+pub exact_huf-all_same-bytes-preserved : needs.exact_huf-all_same-bytes-preserved-goal
+exact_huf-all_same-bytes-preserved known =
+    let l = known.args.bytes.now in
+    let i = known.bytes.i in
+    let next : (i + 1) % address_space known.target ≡ i + 1 =
+        mod-eq_of_lt (omega (known.bytes-test.is, known.len-2.range)) in
+    let same : known.element-bytes-2.value ≡ known.element-bytes.value = known.if-bytes-first.is in
+    rw next (take_next l i known.element-bytes-2.is
+      ∙ rw (known.bytes.invariant, same) (snoc' i known.element-bytes.value))
+
+pub exact_huf-all_same-returns : needs.exact_huf-all_same-returns-goal
+exact_huf-all_same-returns known _ =
+    let l = known.args.bytes.now in
+    let end : known.bytes.i ≡ length l = omega (known.bytes-test.is, known.len-2.ensures.value, known.bytes.is-between) in
+    let first : known.element-bytes.value ≡ get_or l 0 0 =
+        sym (read-get_or l 0 known.element-bytes.value (omega (known.if-len-eq0.is, known.len.ensures.value)) known.element-bytes.is) in
+    let inv : take (length l) l ≡ replicate (length l) (get_or l 0 0) = rw (end, first) at known.bytes.invariant in
+    sym (take-length l) ∙ inv
+
+pub exact_huf-compressed-returns-then-all_same-clause-some : needs.exact_huf-compressed-returns-then-all_same-clause-some-goal
+exact_huf-compressed-returns-then-all_same-clause-some known _ =
+    let lits = known.args.lits.now in
+    let n_is = known.len-n.ensures.value in
+    let same : lits ≡ replicate (length lits) (get_or lits 0 0) = known.all_same.ensures.value known.if-all_same.is in
+    let first : known.element-lits.value ≡ get_or lits 0 0 =
+        sym (read-get_or lits 0 known.element-lits.value (omega known.requires) known.element-lits.is) in
+    let (bytes, all, reads) = known.single.ensures.value in
+    let is : replicate known.len-n.result known.element-lits.value ≡ lits = rw (n_is, first) (sym same) in
+    (bytes, all, λ previous tail holds. (previous, holds, rw is at (reads previous tail)))
+
+-- ---- streams
+
+-- The tree that the streams are read with
+tree-is : (kind : ℕ) (desc rest : List ℕ) (c : Code) (previous : Option Code) → TreeOf kind desc c → (kind ≡ 3 → previous ≡ some c)
+    → tree_of kind previous (desc ++ rest) ≡ some (some c, rest)
+unfolding and_then if◌then◌else◌
+tree-is kind desc rest c previous (inl (two, is)) old = rw two (rw (tree-append desc rest c is) refl)
+tree-is kind desc rest c previous (inr (three, is)) old = rw (three, is, old three) refl
+
+kinds : {kind : ℕ} {desc : List ℕ} {c : Code} → TreeOf kind desc c → (2 ≤ kind) × (kind ≤ 3)
+kinds (inl (is, _)) = (omega is, omega is)
+kinds (inr (is, _)) = (omega is, omega is)
+
+pub exact_huf-one_stream-returns-clause-some : needs.exact_huf-one_stream-returns-clause-some-goal
+unfolding if◌then◌else◌
+exact_huf-one_stream-returns-clause-some known _ =
+    let old = known.args.out.old in
+    let c = known.args.codes.now in
+    let lits = known.args.lits.now in
+    let desc = known.args.desc.now in
+    let kind = known.args.kind in
+    let (few, tree) = known.requires in
+    let (k2, k3) = kinds tree in
+    let coded : (kind <? 2) ≡ false = grind k2 in
+    let s = known.index.result.now in
+    let (s_in, w, wrote, s_was) = known.stream-s.ensures.value known.in-Some.field-0 known.in-Some.is in
+    let s_is : s ≡ pack w = known.index.ensures.value ∙ s_was in
+    let s_len : length s ≡ known.in-Some.field-0 = part-length known.index.ensures.value s_in in
+    let n = known.len-n.result in
+    let n_is : n ≡ length lits = known.len-n.ensures.value in
+    let st : lit_stream c s (length lits) ≡ some lits = rw s_is (coded-stream c lits w wrote) in
+    let A = address_space known.target in
+    let wide = known.wide_words.address_space in
+    let size = known.size.result in
+    let small : size < 256 = omega (known.if-size-n.is, n_is, few) in
+    let size_is : size ≡ length (desc ++ s) =
+        rw (length-append desc s) (omega (known.size.is, known.len.ensures.value, s_len)) in
+    let m14 : (size * 2 ^ 14) % A ≡ size * 16384 = mod-eq_of_lt {n = size * 2 ^ 14} {m = A} (grind (small, wide)) ∙ grind in
+    let hv = kind + 16 * n + size * 16384 in
+    let header : known.borrow-put.new ≡ old ++ little_endian 3 hv = rw m14 at known.put.ensures.value in
+    let bytes = little_endian 3 hv ++ (desc ++ s) in
+    let all : known.args.out.new ≡ old ++ bytes =
+        rw (equal_appends known.extend_from_slice-2.ensures.value, equal_appends known.extend_from_slice.ensures.value,
+            header) (simp (append_assoc)) in
+    (bytes, all, λ previous tail holds.
+       rw (append_assoc (little_endian 3 hv) (desc ++ s) tail)
+         (huffman-block kind 0 2 hv c desc s lits tail previous coded refl (omega (few, n_is, small, k3))
+            (omega k3) (omega k3) (omega (few, n_is, k3)) (omega (few, n_is, small, size_is, k3)) (tree-is kind desc s c previous tree holds) st))
+
+pub exact_huf-four_streams-returns-clause-some : needs.exact_huf-four_streams-returns-clause-some-goal
+unfolding if◌then◌else◌
+exact_huf-four_streams-returns-clause-some known _ =
+    let old = known.args.out.old in
+    let c = known.args.codes.now in
+    let lits = known.args.lits.now in
+    let desc = known.args.desc.now in
+    let kind = known.args.kind in
+    let (many, few, _, tree) = known.requires in
+    let (k2, k3) = kinds tree in
+    let coded : (kind <? 2) ≡ false = grind k2 in
+    let n = known.len-n.result in
+    let n_is : n ≡ length lits = known.len-n.ensures.value in
+    let seg = known.segment.result in
+    let seg_is : seg ≡ (n + 3) / 4 = known.segment.is in
+    let A = address_space known.target in
+    let wide = known.wide_words.address_space in
+    let s1 = known.index-5.result.now in
+    let s2 = known.index-6.result.now in
+    let s3 = known.index-7.result.now in
+    let s4 = known.index-8.result.now in
+    let p1 = known.index.result.now in
+    let p2 = known.index-2.result.now in
+    let p3 = known.index-3.result.now in
+    let p4 = known.index-4.result.now in
+    let (i1, w1, c1, t1) = known.stream-s1.ensures.value known.in-Some.field-0 known.in-Some.is in
+    let e1 : s1 ≡ pack w1 = known.index-5.ensures.value ∙ t1 in
+    let n1 : length s1 ≡ known.in-Some.field-0 = part-length known.index-5.ensures.value i1 in
+    let (i2, w2, c2, t2) = known.stream-s2.ensures.value known.in-Some-stream.field-0 known.in-Some-stream.is in
+    let e2 : s2 ≡ pack w2 = known.index-6.ensures.value ∙ t2 in
+    let n2 : length s2 ≡ known.in-Some-stream.field-0 = part-length known.index-6.ensures.value i2 in
+    let (i3, w3, c3, t3) = known.stream-s3.ensures.value known.in-Some-stream-2.field-0 known.in-Some-stream-2.is in
+    let e3 : s3 ≡ pack w3 = known.index-7.ensures.value ∙ t3 in
+    let n3 : length s3 ≡ known.in-Some-stream-2.field-0 = part-length known.index-7.ensures.value i3 in
+    let (i4, w4, c4, t4) = known.stream-s4.ensures.value known.in-Some-stream-3.field-0 known.in-Some-stream-3.is in
+    let e4 : s4 ≡ pack w4 = known.index-8.ensures.value ∙ t4 in
+    let n4 : length s4 ≡ known.in-Some-stream-3.field-0 = part-length known.index-8.ensures.value i4 in
+    let p1_is : p1 ≡ take seg lits = known.index.ensures.value in
+    let p2_is : p2 ≡ drop seg (take (2 * seg) lits) = known.index-2.ensures.value in
+    let p3_is : p3 ≡ drop (2 * seg) (take (3 * seg) lits) = known.index-3.ensures.value in
+    let p4_is : p4 ≡ drop (3 * seg) lits = known.index-4.ensures.value in
+    let le3 : 3 * seg ≤ length lits = omega (seg_is, n_is, many) in
+    let len1 : length p1 ≡ (n + 3) / 4 = rw (p1_is, length-take_of_le seg lits (omega le3)) seg_is in
+    let len2 : length p2 ≡ (n + 3) / 4 =
+        rw (p2_is, length-drop seg (take (2 * seg) lits), length-take_of_le (2 * seg) lits (omega le3)) (omega seg_is) in
+    let len3 : length p3 ≡ (n + 3) / 4 =
+        rw (p3_is, length-drop (2 * seg) (take (3 * seg) lits), length-take_of_le (3 * seg) lits le3) (omega seg_is) in
+    let len4 : length p4 ≡ n - 3 * ((n + 3) / 4) = rw (p4_is, length-drop (3 * seg) lits) (omega (seg_is, n_is)) in
+    let r1 : lit_stream c s1 ((n + 3) / 4) ≡ some p1 = rw (e1, ← len1) (coded-stream c p1 w1 c1) in
+    let r2 : lit_stream c s2 ((n + 3) / 4) ≡ some p2 = rw (e2, ← len2) (coded-stream c p2 w2 c2) in
+    let r3 : lit_stream c s3 ((n + 3) / 4) ≡ some p3 = rw (e3, ← len3) (coded-stream c p3 w3 c3) in
+    let r4 : lit_stream c s4 (n - 3 * ((n + 3) / 4)) ≡ some p4 = rw (e4, ← len4) (coded-stream c p4 w4 c4) in
+    let b1 : length s1 < 65536 = omega (n1, known.if-s1-ge65536.is) in
+    let b2 : length s2 < 65536 = omega (n2, known.if-s2-ge65536.is) in
+    let b3 : length s3 < 65536 = omega (n3, known.if-s3-ge65536.is) in
+    let all_lits : ((p1 ++ p2) ++ p3) ++ p4 ≡ lits = rw (p1_is, p2_is, p3_is, p4_is) (split4 lits seg le3) in
+    let rest = little_endian 2 (length s1) ++ (little_endian 2 (length s2) ++ (little_endian 2 (length s3)
+        ++ (s1 ++ (s2 ++ (s3 ++ s4))))) in
+    let read = four-read c n s1 s2 s3 s4 p1 p2 p3 p4 (omega (seg_is, le3, n_is)) b1 b2 b3 r1 r2 r3 r4 in
+    let streams : four_streams c rest (length lits) ≡ some lits = rw (n_is, all_lits) at read in
+    let len_rest : length rest ≡ 6 + length s1 + length s2 + length s3 + length s4 =
+        rw (length-append (little_endian 2 (length s1)) _, length-append (little_endian 2 (length s2)) _,
+            length-append (little_endian 2 (length s3)) _, length-append s1 _, length-append s2 _, length-append s3 s4,
+            length-little_endian 2 (length s1), length-little_endian 2 (length s2), length-little_endian 2 (length s3)) omega in
+    let size = known.size.result in
+    let size_is : size ≡ length (desc ++ rest) =
+        rw (length-append desc rest, len_rest)
+          (omega (known.size.is, known.len-2.ensures.value, n1, n2, n3, n4)) in
+    let size_n : size < n = known.if-size-n.is in
+    let body : known.args.out.new
+        ≡ ((((((((known.if-n-lt1024.out ++ desc) ++ little_endian 2 (length s1)) ++ little_endian 2 (length s2))
+            ++ little_endian 2 (length s3)) ++ s1) ++ s2) ++ s3) ++ s4) =
+        rw (equal_appends known.extend_from_slice-5.ensures.value, equal_appends known.extend_from_slice-4.ensures.value,
+            equal_appends known.extend_from_slice-3.ensures.value, equal_appends known.extend_from_slice-2.ensures.value,
+            known.put-4.ensures.value, known.put-3.ensures.value, known.put-2.ensures.value,
+            equal_appends known.extend_from_slice.ensures.value,
+            n1, n2, n3) refl in
+    let whole : (h : List ℕ) → known.if-n-lt1024.out ≡ old ++ h → known.args.out.new ≡ old ++ (h ++ (desc ++ rest)) =
+        λ h is. body ∙ rw is (nine old h desc _ _ _ _ _ _ _) in
+    elim known.if-n-lt1024.branch [
+        | inl way ↦
+            let least = way.if-n-lt1024.is in
+            let m14 : (size * 2 ^ 14) % A ≡ size * 16384 =
+                mod-eq_of_lt {n = size * 2 ^ 14} {m = A} (grind (size_n, least, wide)) ∙ grind in
+            let hv = kind + 4 + 16 * n + size * 16384 in
+            let h : known.if-n-lt1024.out ≡ old ++ little_endian 3 hv = way.out-is ∙ rw m14 at way.put.ensures.value in
+            (little_endian 3 hv ++ (desc ++ rest), whole _ h, λ previous tail holds.
+              rw (append_assoc (little_endian 3 hv) (desc ++ rest) tail)
+                (huffman-block kind 1 2 hv c desc rest lits tail previous coded refl (omega (size_n, least, k3))
+                    (omega k3) (omega k3) (omega (least, n_is, k3)) (omega (size_n, least, size_is, k3)) (tree-is kind desc rest c previous tree holds) streams))
+        | inr more ↦ elim more.if-n-lt16384.branch [
+            | inl way ↦
+                let less = way.if-n-lt16384.is in
+                let m18 : (size * 2 ^ 18) % A ≡ size * 262144 =
+                    mod-eq_of_lt {n = size * 2 ^ 18} {m = A} (grind (size_n, less, wide)) ∙ grind in
+                let hv = kind + 8 + 16 * n + size * 262144 in
+                let h : known.if-n-lt1024.out ≡ old ++ little_endian 4 hv =
+                    more.out-is ∙ way.out-is ∙ rw m18 at way.put-then-n-lt16384.ensures.value in
+                (little_endian 4 hv ++ (desc ++ rest), whole _ h, λ previous tail holds.
+                  rw (append_assoc (little_endian 4 hv) (desc ++ rest) tail)
+                    (huffman-block kind 2 3 hv c desc rest lits tail previous coded refl (omega (size_n, less, k3))
+                        (omega k3) (omega k3) (omega (less, n_is, k3)) (omega (size_n, less, size_is, k3)) (tree-is kind desc rest c previous tree holds) streams))
+            | inr way ↦
+                let m22 : (size * 2 ^ 22) % A ≡ size * 4194304 =
+                    mod-eq_of_lt {n = size * 2 ^ 22} {m = A} (grind (size_n, few, n_is, wide)) ∙ grind in
+                let hv = kind + 12 + 16 * n + size * 4194304 in
+                let h : known.if-n-lt1024.out ≡ old ++ little_endian 5 hv =
+                    more.out-is ∙ way.out-is ∙ rw m22 at way.put-else-n-lt16384.ensures.value in
+                (little_endian 5 hv ++ (desc ++ rest), whole _ h, λ previous tail holds.
+                  rw (append_assoc (little_endian 5 hv) (desc ++ rest) tail)
+                    (huffman-block kind 3 4 hv c desc rest lits tail previous coded refl (omega (size_n, few, n_is, k3))
+                        (omega k3) (omega k3) (omega (few, n_is, k3)) (omega (size_n, few, n_is, size_is, k3)) (tree-is kind desc rest c previous tree holds) streams))
+          ]
+      ]

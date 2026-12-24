@@ -1,16 +1,24 @@
 //! libzstd 1.4.8's Sequences_Section, byte for byte, for `exact.rt`: how it chooses the three FSE
-//! tables, makes and describes them, and writes the bitstream. Ported from
+//! tables, and makes and describes them. Ported from
 //! `lib/compress/zstd_compress_sequences.c`, `lib/compress/zstd_compress.c`
 //! (`ZSTD_entropyCompressSequences_internal`) and `lib/compress/fse_compress.c`. Those files are
 //! Copyright (c) 2013-2020, Yann Collet, Facebook, Inc., all rights reserved, under the BSD license
 //! of libzstd's `LICENSE`.
 //!
-//! Nothing is proved of what this writes: `exact.rt` decodes the whole frame.
+//! What is chosen is unproved, and so is that it is libzstd's. That the decoder reads the sequences back is
+//! proved, whatever is chosen: a table's description is read as the decoder reads it, once a block, and
+//! `sequences::encode` writes the bitstream for the tables that the decoder then has. Those of the blocks
+//! before are among them: `Tables` says what is known of the decoder's (`specs.HeldTables`).
 
-use format::{LITERALS_LENGTH_BITS, MATCH_LENGTH_BITS};
+use format::{description, predefined_values, LITERALS_LENGTH_BITS, MATCH_LENGTH_BITS};
 
-use crate::codes::{high_bit, ll_guess, ml_guess};
+use crate::codes::high_bit;
 use crate::custom::Writer;
+use crate::sequences::{codings, count_bytes, covered, encode};
+use crate::states::{infos, Distribution};
+
+ghost { use Rattle.format.specs.Sequences as twin };
+ghost { use Rattle.format.specs.Fse as fse };
 
 /// A normalized count of -1, "less than 1"
 const LOW: usize = 1 << 20;
@@ -30,175 +38,272 @@ const LL: usize = 0;
 const OF: usize = 1;
 const ML: usize = 2;
 
-/// An FSE_CTable: libzstd's encoding table
-#[derive(Drop)]
-struct Coder {
-    log: usize,
-    /// maxSymbolValue
-    max: usize,
-    /// stateTable: each symbol's next states, in order
-    states: [u16; 512],
-    /// symbolTT's deltaNbBits and deltaFindState, wrapping
-    bits: [usize; 64],
-    find: [usize; 64],
-}
+/// The tables of literals lengths, offsets and match lengths of the last compressed block with sequences, each if
+/// it may be used again (FSE_repeat_check, not FSE_repeat_none): what is known of the tables that the decoder holds
+pub type Tables = (Option<Distribution>, Option<Distribution>, Option<Distribution>);
 
-/// The three tables of the last compressed block with sequences, each if it may be used again
-/// (FSE_repeat_check, not FSE_repeat_none)
-#[derive(Drop)]
-pub struct Tables {
-    ll: Option<Coder>,
-    of: Option<Coder>,
-    ml: Option<Coder>,
-}
-
-/// No tables, as at a frame's start
-pub fn no_tables() -> Tables {
-    Tables { ll: None, of: None, ml: None }
-}
-
-/// What a section is
-#[derive(Drop)]
-pub enum Section {
-    /// The bytes, and the tables after them, if they aren't those before
-    Written(Vec<u8>, Option<Tables>),
-    /// libzstd leaves the block raw, though it has room
-    Refused,
-}
-
-/// Each sequence's codes and extra bits, packed: Literals_Length_Code, Offset_Code and
-/// Match_Length_Code as bytes from the lowest, then how many extra bits the lengths have; and those
-/// bits' value, the literals length's lowest. The offset's extra bits are its value's low ones.
-/// `ZSTD_seqToCodes`, with the counts of the codes.
-#[inline(never)]
-fn to_codes(seqs: &[(usize, usize, usize)], counts: &mut [[usize; 64]; 3]) -> Vec<(u64, u64)> {
-    let mut out = Vec::with_capacity(seqs.len());
-    let mut ll_counts = [0usize; 64];
-    let mut of_counts = [0usize; 64];
-    let mut ml_counts = [0usize; 64];
-    'seqs: for &(ll, ov, ml) in seqs {
-        let lc = ll_guess(ll) % 64;
-        let oc = high_bit(ov);
-        let mc = ml_guess(ml) % 64;
-        let lk = if lc < 36 { LITERALS_LENGTH_BITS[lc] % 32 } else { 0 };
-        let mk = if mc < 53 { MATCH_LENGTH_BITS[mc] % 32 } else { 0 };
-        let lb = ll as u64 & (1u64 << lk).wrapping_sub(1);
-        let mb = ml.wrapping_sub(3) as u64 & (1u64 << mk).wrapping_sub(1);
-        ll_counts[lc] = ll_counts[lc].wrapping_add(1);
-        of_counts[oc] = of_counts[oc].wrapping_add(1);
-        ml_counts[mc] = ml_counts[mc].wrapping_add(1);
-        let codes = lc as u64 | (oc as u64) << 8 | (mc as u64) << 16 | (lk.wrapping_add(mk) as u64) << 24
-            | (ov as u64) << 32;
-        out.push((codes, lb | mb << lk));
+/// Appends the section of the sequences (from Number_of_Sequences on), after the tables of the blocks before,
+/// with the search's strategy, and `newer` for libzstd 1.5.7. Gives whether libzstd keeps it, and the tables after it if they aren't those
+/// before; or none, where libzstd fails.
+pub fn section(
+    seqs: &[(usize, usize, usize)],
+    before: &Tables,
+    strategy: usize,
+    newer: bool,
+    room: &mut Vec<u8>,
+    out: &mut Vec<u8>,
+) -> Option<(bool, Option<Tables>)>
+    ensures {
+        (keeps : Bool) (after : Option twin.Tables) → result ≡ Some (keeps, after)
+            → (bytes : List ℕ) × (out.new ≡ out.old ++ bytes)
+                × ((real : twin.Tables) → specs.HeldTables before.now real
+                    → (new : twin.Tables) × (twin.sequences real bytes ≡ Some (seqs.now, new))
+                        × specs.HeldTables (specs.or_else after before.now) new)
     }
-    counts[LL] = ll_counts;
-    counts[OF] = of_counts;
-    counts[ML] = ml_counts;
-    out
-}
-
-/// The section of the sequences (from Number_of_Sequences on), after the tables of the blocks before,
-/// with the search's strategy; or none, where libzstd fails
-pub fn section(seqs: &[(usize, usize, usize)], before: &Tables, strategy: usize) -> Option<Section> {
+{
     let n = seqs.len();
-    let mut out: Vec<u8> = Vec::with_capacity(131136);
-    if n < 128 {
-        out.push(n as u8);
-    } else if n < 0x7F00 {
-        out.push(((n >> 8) % 128 + 128) as u8);
-        out.push((n % 256) as u8);
-    } else {
-        let m = n - 0x7F00;
-        out.push(255);
-        out.push((m % 256) as u8);
-        out.push(((m >> 8) % 256) as u8);
-    }
     if n == 0 {
-        return Some(Section::Written(out, None));
+        // Number_of_Sequences 0, and nothing after it
+        out.push(0);
+        return Some((true, None));
     }
-    let modes_at = out.len();
-    out.push(0);
-    let mut counts = [[0usize; 64]; 3];
-    let recs = to_codes(seqs, &mut counts);
-    let &(first, _) = recs.first()?;
-    let &(last, _) = recs.last()?;
-    // where the last FSE_Compressed_Mode description starts
+    if n >= 0x7F00 + 0x10000 {
+        return None;
+    }
+    let mut counts = [0usize; 192];
+    let recs = codings(seqs, &mut counts)?;
+    // the last sequence's codes
+    let (_, last) = recs[recs.len().wrapping_sub(1) % recs.len()];
+    let mut tables: Vec<u8> = Vec::new();
+    // where the last FSE_Compressed_Mode description starts, plus 1
     let mut last_table = 0;
-    let (ll_mode, ll) = choose(&counts[LL], n, LL, &before.ll, strategy, first, last, &mut out, &mut last_table)?;
-    let (of_mode, of) = choose(&counts[OF], n, OF, &before.of, strategy, first, last, &mut out, &mut last_table)?;
-    let (ml_mode, ml) = choose(&counts[ML], n, ML, &before.ml, strategy, first, last, &mut out, &mut last_table)?;
-    if modes_at < out.len() {
-        out[modes_at] = ((ll_mode % 4) << 6 | (of_mode % 4) << 4 | (ml_mode % 4) << 2) as u8;
+    let (ll_mode, ll) =
+        choose(&counts, n, LL, &before.0, strategy, (last >> 40) as usize % 64, &mut tables, &mut last_table)?;
+    let after_ll = tables.len();
+    let (of_mode, of) =
+        choose(&counts, n, OF, &before.1, strategy, (last >> 32) as usize % 64, &mut tables, &mut last_table)?;
+    let after_of = tables.len();
+    let (ml_mode, ml) =
+        choose(&counts, n, ML, &before.2, strategy, (last >> 48) as usize % 64, &mut tables, &mut last_table)?;
+    let info = infos(&ll, &of, &ml)?;
+    if !covered(&counts, &info) {
+        return None;
     }
-    let out = encode(&recs, &ll, &of, &ml, out);
+    let next = (
+        first(&info, 0, (last >> 40) as usize % 64, &ll),
+        first(&info, 64, (last >> 32) as usize % 64, &of),
+        first(&info, 128, (last >> 48) as usize % 64, &ml),
+    );
+    let size = encode(seqs, &recs, &ll, &of, &ml, &info, next, room)?;
+    out.extend_from_slice(&count_bytes(n));
+    out.push((ll_mode * 64 + of_mode * 16 + ml_mode * 4) as u8);
+    out.extend_from_slice(&tables);
+    out.extend_from_slice(&room[..size]);
     // "zstd versions <= 1.3.4 mistakenly report corruption when FSE_readNCount() receives a buffer < 4
-    // bytes", so libzstd leaves such a block raw
-    if last_table > 0 && out.len().wrapping_sub(last_table) < 4 {
-        return Some(Section::Refused);
-    }
+    // bytes", so libzstd leaves such a block raw. 1.4.8 counts what follows the last description, and 1.5.7 only it
+    // and the bitstream.
+    let last_end = if !newer || ml_mode == COMPRESSED {
+        tables.len()
+    } else if of_mode == COMPRESSED {
+        after_of
+    } else {
+        after_ll
+    };
+    let keeps = last_table == 0 || last_end.wrapping_sub(last_table - 1).wrapping_add(size) >= 4;
     // a table that isn't FSE_Compressed_Mode's isn't used again (FSE_repeat_none), but for one that
     // was used again
-    let after = Tables {
-        ll: if ll_mode >= COMPRESSED { Some(ll) } else { None },
-        of: if of_mode >= COMPRESSED { Some(of) } else { None },
-        ml: if ml_mode >= COMPRESSED { Some(ml) } else { None },
+    let after = (
+        if ll_mode >= COMPRESSED { Some(ll) } else { None },
+        if of_mode >= COMPRESSED { Some(of) } else { None },
+        if ml_mode >= COMPRESSED { Some(ml) } else { None },
+    );
+    Some((keeps, Some(after)))
+}
+
+/// ZSTD_buildBlockEntropyStats_sequences and ZSTD_estimateBlockSize_sequences: how many bytes the section of `n` sequences
+/// is thought to take, given how often each code occurs, the last one's codes, and the tables of the blocks before; or none where libzstd
+/// fails
+pub fn guess(counts: &[usize; 192], n: usize, last: (u8, u8, u8), before: &Tables, strategy: usize) -> Option<usize> {
+    let mut descriptions: Vec<u8> = Vec::new();
+    let mut unused = 0;
+    let ll = choose(counts, n, LL, &before.0, strategy, last.0 as usize, &mut descriptions, &mut unused)?;
+    let of = choose(counts, n, OF, &before.1, strategy, last.1 as usize, &mut descriptions, &mut unused)?;
+    let ml = choose(counts, n, ML, &before.2, strategy, last.2 as usize, &mut descriptions, &mut unused)?;
+    let header = 2 + (if n >= 128 { 1 } else { 0 }) + (if n >= 0x7F00 { 1 } else { 0 });
+    let codes = guess_codes(counts, n, LL, ll.0, &ll.1)
+        .wrapping_add(guess_codes(counts, n, OF, of.0, &of.1))
+        .wrapping_add(guess_codes(counts, n, ML, ml.0, &ml.1));
+    Some(codes.wrapping_add(descriptions.len()).wrapping_add(header))
+}
+
+/// ZSTD_estimateBlockSize_symbolType: how many bytes one of the three codes takes, with its extra bits
+fn guess_codes(counts: &[usize; 192], n: usize, which: usize, mode: usize, table: &Distribution) -> usize
+    requires { which ≤ 2 }
+{
+    let mut own = [0usize; 64];
+    let mut max: usize = 0;
+    let mut extra: usize = 0;
+    'counts: for s in 0..64 {
+        let c = counts[64 * which + s];
+        own[s] = c;
+        if c > 0 {
+            max = s;
+            let bits = if which == OF {
+                s
+            } else if which == LL {
+                if s < 36 { LITERALS_LENGTH_BITS[s] as usize } else { 0 }
+            } else {
+                if s < 53 { MATCH_LENGTH_BITS[s] as usize } else { 0 }
+            };
+            extra = extra.wrapping_add(c.wrapping_mul(bits));
+        }
+    }
+    let bits = if mode == RLE {
+        0
+    } else if mode == BASIC {
+        let (norm, log, _) = default_norm(which);
+        cross_entropy_cost(&norm, log, &own, max)
+    } else {
+        bit_cost(table, &own, max)
     };
-    Some(Section::Written(out, Some(after)))
+    if bits == NEVER {
+        return n.wrapping_mul(10);
+    }
+    bits.wrapping_add(extra) >> 3
+}
+
+/// The next state, with the size added, from which `encode` finds the first state of the last sequence's symbol, as
+/// FSE_initCState2 does: the one with the symbol's first number. The table's hints are at `at` in `info`'s.
+fn first(info: &[u64], at: usize, symbol: usize, table: &Distribution) -> u64
+    requires { (length info.now ≡ 1920) × (at ≤ 128) × (symbol < 64) }
+    ensures { (2 ^ table.now.0 ≤ result) × (result < 2 ^ table.now.0 + 2 ^ table.now.0) }
+{
+    let size: u64 = 1 << table.log();
+    // (top << 16) - (count << top)
+    let delta = info[1536 + at + symbol];
+    let y = (delta.wrapping_add(1 << 15) >> 16 << 16).wrapping_sub(delta);
+    if y >= size && y - size < size { y } else { size }
+}
+
+/// The table of Predefined_Mode
+fn basic(which: usize) -> Distribution
+    requires { which ≤ 2 }
+    ensures { result ≡ fse.table (twin.values (specs.default_of which)) (specs.default_log_of which) }
+{
+    let (ll, of, ml) = predefined_values();
+    if which == 0 {
+        Distribution { values: ll.0, log: ll.1 }
+    } else if which == 1 {
+        Distribution { values: of.0, log: of.1 }
+    } else {
+        Distribution { values: ml.0, log: ml.1 }
+    }
+}
+
+/// The table of RLE_Mode: the distribution with one point, the symbol's
+fn single(symbol: usize) -> Distribution
+    requires { symbol < 64 }
+    ensures { result ≡ fse.rle symbol }
+{
+    let mut values = vec![1; symbol];
+    values.push(2);
+    Distribution { values, log: 0 }
+}
+
+/// The table again
+fn copy(table: &Distribution) -> Distribution
+    ensures { result ≡ table.now }
+{
+    Distribution { values: table.values.clone(), log: table.log }
+}
+
+/// The table that the decoder makes of the description, which it reads to its end
+fn read(bytes: &[u8], max_log: usize, max_code: usize) -> Option<Distribution>
+    requires { max_log ≤ 9 }
+    ensures {
+        (table : fse.Table) → result ≡ Some table
+            → (found : List ℕ × ℕ) × (table ≡ fse.table found.0 found.1)
+                × ((rest : List ℕ) → fse.description max_log max_code (bytes.now ++ rest) ≡ Some (found, rest))
+    }
+{
+    let mut input = bytes;
+    let (values, log) = description(&mut input, max_log, max_code)?;
+    if input.len() != 0 || values.is_empty() {
+        return None;
+    }
+    Some(Distribution { values, log })
 }
 
 /// The mode of one of the three codes and its table (`ZSTD_selectEncodingType` and
 /// `ZSTD_buildCTable`), whose description, if it has one, goes to `out`
 #[inline(never)]
 fn choose(
-    counts: &[usize; 64],
+    counts: &[usize; 192],
     n: usize,
     which: usize,
-    before: &Option<Coder>,
+    before: &Option<Distribution>,
     strategy: usize,
-    first: u64,
-    last: u64,
+    last: usize,
     out: &mut Vec<u8>,
     last_table: &mut usize,
-) -> Option<(usize, Coder)> {
+) -> Option<(usize, Distribution)>
+    requires { which ≤ 2 }
+    ensures {
+        (mode : ℕ) (table : fse.Table) → result ≡ Some (mode, table)
+            → (mode < 4) × (bytes : List ℕ) × (out.new ≡ out.old ++ bytes)
+                × ((real : Option fse.Table) → specs.Held before.now real → (rest : List ℕ)
+                    → specs.chosen which mode real (bytes ++ rest) ≡ Some (Some table, rest))
+    }
+{
+    let mut own = [0usize; 64];
     let mut max: usize = 0;
     let mut most = 0;
     'counts: for s in 0..64 {
-        if counts[s] > 0 {
+        let c = counts[64 * which + s];
+        own[s] = c;
+        if c > 0 {
             max = s;
-            if counts[s] > most {
-                most = counts[s];
+            if c > most {
+                most = c;
             }
         }
     }
+    let mut counts = own;
     let max_log = if which == OF { 8 } else { 9 };
+    let max_code = if which == LL { 35 } else if which == OF { 31 } else { 52 };
     // "We can only use the basic table if max <= DefaultMaxOff, otherwise the offsets are too large"
     let basic_allowed = which != OF || max <= 28;
-    let mode = select(counts, max, most, n, which, max_log, before, basic_allowed, strategy)?;
-    let place = ((which % 4) * 8) as u32;
+    let mode = select(&counts, max, most, n, which, max_log, before, basic_allowed, strategy)?;
     if mode == RLE {
-        out.push(((first >> place) % 256) as u8);
-        return Some((mode, single(max)));
+        if max > max_code {
+            return None;
+        }
+        out.push(max as u8);
+        return Some((RLE, single(max)));
     }
     if mode == BASIC {
-        let (norm, log, default_max) = default_norm(which);
-        return Some((mode, coder(&norm, default_max, log)));
+        return Some((BASIC, basic(which)));
     }
     if mode == REPEAT {
-        return Some((mode, copy(before.as_ref()?)));
+        return match before {
+            Some(table) => Some((REPEAT, copy(table))),
+            None => None,
+        };
     }
     let log = optimal_log(max_log, n, max, 2);
     // the last sequence's code costs nothing
-    let mut counts = *counts;
     let mut total = n;
-    let symbol = ((last >> place) % 64) as usize;
+    let symbol = last % 64;
     if counts[symbol] > 1 {
         counts[symbol] = counts[symbol] - 1;
         total = total.wrapping_sub(1);
     }
     let norm = normalize(&counts, total, max, log, total >= 2048)?;
-    *last_table = out.len();
-    out.extend_from_slice(&describe(&norm, max, log)?);
-    Some((mode, coder(&norm, max, log)))
+    let bytes = describe(&norm, max, log)?;
+    let table = read(&bytes, max_log, max_code)?;
+    *last_table = out.len().wrapping_add(1);
+    out.extend_from_slice(&bytes);
+    Some((COMPRESSED, table))
 }
 
 /// ZSTD_selectEncodingType
@@ -209,7 +314,7 @@ fn select(
     n: usize,
     which: usize,
     max_log: usize,
-    before: &Option<Coder>,
+    before: &Option<Distribution>,
     basic_allowed: bool,
     strategy: usize,
 ) -> Option<usize> {
@@ -273,24 +378,24 @@ fn cross_entropy_cost(norm: &[usize; 64], log: usize, counts: &[usize; 64], max:
 }
 
 /// ZSTD_fseBitCost: how many bits the codes take with the table, or NEVER if it lacks one
-fn bit_cost(table: &Coder, counts: &[usize; 64], max: usize) -> usize {
-    if table.max < max {
-        return NEVER;
-    }
+fn bit_cost(table: &Distribution, counts: &[usize; 64], max: usize) -> usize {
     let log = table.log % 16;
-    let bad = (log + 1) << 8;
     let mut cost: usize = 0;
     'counts: for s in 0..64 {
         if s <= max && counts[s] > 0 {
+            let value = if s < table.values.len() { table.values[s] } else { 1 };
+            // how many states the code has
+            let c = if value <= 1 { 1 - value } else { value - 1 };
+            if c == 0 {
+                return NEVER;
+            }
             // FSE_bitCost
-            let delta = table.bits[s];
+            let most = if c == 1 { log } else { log.wrapping_sub(high_bit(c - 1)) } % 16;
+            let delta = (most << 16).wrapping_sub(c << most);
             let fewest = delta >> 16;
             let threshold = fewest.wrapping_add(1) << 16;
             let from = threshold.wrapping_sub(delta.wrapping_add(1 << log));
             let bits = (fewest.wrapping_add(1) << 8).wrapping_sub((from << 8) >> log);
-            if bits >= bad {
-                return NEVER;
-            }
             cost = cost.wrapping_add(counts[s].wrapping_mul(bits));
         }
     }
@@ -525,6 +630,17 @@ pub fn describe(norm: &[usize; 64], max: usize, log: usize) -> Option<Vec<u8>> {
     Some(w.end())
 }
 
+/// An FSE_CTable, for the weights of a Huffman tree: libzstd's encoding table
+#[derive(Drop)]
+struct Coder {
+    log: usize,
+    /// stateTable: each symbol's next states, in order
+    states: [u16; 512],
+    /// symbolTT's deltaNbBits and deltaFindState, wrapping
+    bits: [usize; 64],
+    find: [usize; 64],
+}
+
 /// FSE_buildCTable
 fn coder(norm: &[usize; 64], max: usize, log: usize) -> Coder {
     let log = log % 10;
@@ -584,16 +700,7 @@ fn coder(norm: &[usize; 64], max: usize, log: usize) -> Coder {
             total = total.wrapping_add(points);
         }
     }
-    Coder { log, max, states, bits, find }
-}
-
-/// FSE_buildCTable_rle: the table of one symbol, whose state takes no bits
-fn single(max: usize) -> Coder {
-    Coder { log: 0, max, states: [0; 512], bits: [0; 64], find: [0; 64] }
-}
-
-fn copy(table: &Coder) -> Coder {
-    Coder { log: table.log, max: table.max, states: table.states, bits: table.bits, find: table.find }
+    Coder { log, states, bits, find }
 }
 
 impl Coder {
@@ -615,47 +722,6 @@ impl Coder {
         let bits = (state.wrapping_add(self.bits[s]) >> 16) % 64;
         (self.states[(state >> bits).wrapping_add(self.find[s]) % 512] as usize, bits)
     }
-}
-
-/// ZSTD_encodeSequences: the bitstream, after the bytes
-#[inline(never)]
-fn encode(recs: &[(u64, u64)], ll: &Coder, of: &Coder, ml: &Coder, out: Vec<u8>) -> Vec<u8> {
-    let n = recs.len();
-    if n == 0 {
-        return out;
-    }
-    let mut w = Writer::after(out, n.wrapping_mul(4));
-    let (codes, extra) = recs[n - 1];
-    let mut sl = ll.first((codes % 256) as usize);
-    let mut so = of.first((codes >> 8) as usize % 256);
-    let mut sm = ml.first((codes >> 16) as usize % 256);
-    w.put(extra as usize, (codes >> 24) as usize % 64);
-    w.put((codes >> 32) as usize, (codes >> 8) as usize % 64);
-    w.flush();
-    let mut i = n - 1;
-    'seqs: while i > 0 {
-        i -= 1;
-        let (codes, extra) = recs[i];
-        let oc = (codes >> 8) as usize % 64;
-        let (no, bo) = of.next(so, oc);
-        let (nm, bm) = ml.next(sm, (codes >> 16) as usize % 64);
-        let (nl, bl) = ll.next(sl, codes as usize % 64);
-        w.put(so, bo);
-        w.put(sm, bm);
-        w.put(sl, bl);
-        so = no;
-        sm = nm;
-        sl = nl;
-        w.flush();
-        w.put(extra as usize, (codes >> 24) as usize % 64);
-        w.flush();
-        w.put((codes >> 32) as usize, oc);
-        w.flush();
-    }
-    w.put(sm, ml.log);
-    w.put(so, of.log);
-    w.put(sl, ll.log);
-    w.close()
 }
 
 /// FSE_compress_usingCTable, for the weights of a Huffman tree (4.2.1.2): two states take turns, the

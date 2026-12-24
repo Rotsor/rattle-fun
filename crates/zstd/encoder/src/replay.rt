@@ -1,0 +1,103 @@
+//! What the sequences that libzstd 1.5.7's optimal parsers give (`opt157.rt`) do, checked: `replay` goes over them again,
+//! counts each match, and gives the literals and the sequences for the decoder.
+//!
+//! It is also ZSTD_seqStore_resolveOffCodes of `lib/compress/zstd_compress.c`, which is Copyright (c) Meta Platforms, Inc. and
+//! affiliates, all rights reserved, under the BSD license of libzstd's `LICENSE`. When libzstd splits a block after its
+//! search (`postsplit.rt`) and one of the parts is written raw, the decoder's recent offsets are no longer those that
+//! the search counted on; then a repeat that would now mean another offset is written as a new one.
+
+use crate::fast::{append, count};
+use crate::matches::value_of;
+
+ghost { use Rattle.format.specs.Sequences as twin };
+
+/// The offset that an Offset_Value stands for (3.1.1.5), and the recent offsets after it; or 0 for none
+#[inline(always)]
+fn offset_of(ov: usize, ll: usize, rep: (usize, usize, usize)) -> (usize, (usize, usize, usize))
+    requires { 1 ≤ ov }
+    ensures { 1 ≤ result.0 → twin.offset ov ll (specs.recent rep) ≡ Some (result.0, specs.recent result.1) }
+{
+    let (r0, r1, r2) = rep;
+    if ov > 3 {
+        return (ov - 3, (ov - 3, r0, r1));
+    }
+    if ll > 0 {
+        if ov == 1 {
+            return (r0, rep);
+        }
+        if ov == 2 {
+            return (r1, (r1, r0, r2));
+        }
+        return (r2, (r2, r0, r1));
+    }
+    if ov == 1 {
+        return (r1, (r1, r0, r2));
+    }
+    if ov == 2 {
+        return (r2, (r2, r0, r1));
+    }
+    let d = r0.saturating_sub(1);
+    (d, (d, r0, r1))
+}
+
+/// An Offset_Value for the offset `d`: `ov`, if it stands for `d`, and else that of a new offset; and the recent offsets
+/// after it
+#[inline(always)]
+fn value_for(ov: usize, d: usize, ll: usize, rep: (usize, usize, usize)) -> (usize, (usize, usize, usize))
+    requires { (1 ≤ ov) × (1 ≤ d) × (d < 2 ^ 32) }
+    ensures { twin.offset result.0 ll (specs.recent rep) ≡ Some (d, specs.recent result.1) }
+{
+    let (same, after) = offset_of(ov, ll, rep);
+    if same == d {
+        return (ov, after);
+    }
+    value_of::<true>(d, ll, rep, true)
+}
+
+/// The literals and the sequences of the bytes from `start`, up to the last match's end, or, if `whole`, to `end`; then the recent
+/// offsets after them, as the search has them, from `theirs` before, and as the decoder does, from `rep`; and where they end.
+/// `theirs` and `rep` are the same but in a part of a block after one that was written raw. Or none, if a match isn't one,
+/// which would be a bug.
+pub fn replay(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    given: &[(u32, u32, u32)],
+    whole: bool,
+    theirs: (usize, usize, usize),
+    rep: (usize, usize, usize),
+) -> Option<(Vec<u8>, Vec<(usize, usize, usize)>, (usize, usize, usize), (usize, usize, usize), usize)>
+    requires { (start ≤ end) × (end ≤ length data.now) × (end - start ≤ 131072) }
+    ensures {
+        (found : List ℕ × List (ℕ × ℕ × ℕ) × specs.Rep × specs.Rep × ℕ) → result ≡ Some found
+            → (start ≤ found.4) × (found.4 ≤ end) × (whole ≡ true → found.4 ≡ end)
+                × specs.Executes data.now start found.4 rep found.3 found.0 found.1
+    }
+{
+    let mut lits = Vec::with_capacity(end - start);
+    let mut seqs = Vec::with_capacity(given.len());
+    let mut before = theirs;
+    let mut reps = rep;
+    let mut anchor = start;
+    'sequences: for i in 0..given.len() {
+        let (ll, ov, n) = given[i];
+        let (ll, ov, n) = (ll as usize, ov as usize, n as usize);
+        if ll > end - anchor || ov == 0 {
+            return None;
+        }
+        let s = anchor + ll;
+        let (d, after) = offset_of(ov, ll, before);
+        if d == 0 || d > s || d >= 1 << 32 || n > end - s || count(data, s - d, s, s + n) != n {
+            return None;
+        }
+        append(&mut lits, data, anchor, s);
+        let (value, now) = value_for(ov, d, ll, reps);
+        seqs.push((ll, value, n));
+        before = after;
+        reps = now;
+        anchor = s + n;
+    }
+    let to = if whole { end } else { anchor };
+    lits.extend_from_slice(&data[anchor..to]);
+    Some((lits, seqs, before, reps, to))
+}

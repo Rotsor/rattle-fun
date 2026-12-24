@@ -28,12 +28,12 @@ pub use xxhash::xxh64;
 // For an encoder: the tables of Predefined_Mode, and those of the codes' Baselines and
 // Number_of_Bits
 pub use fse::Table;
-pub use sequences::predefined;
+pub use sequences::predefined_values;
 pub use tables::{LITERALS_LENGTH_BASELINES, LITERALS_LENGTH_BITS, MATCH_LENGTH_BASELINES, MATCH_LENGTH_BITS};
 
 // For an encoder to read back what it writes: an FSE table description, the sequences section,
 // and the literals section
-pub use fse::description;
-pub use huffman::{tree, Huffman};
+pub use fse::{description, spread};
+pub use huffman::tree_weights;
 pub use literals::literals;
 pub use sequences::{no_tables, sequences, Sequence, Tables};

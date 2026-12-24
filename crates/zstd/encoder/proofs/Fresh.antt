@@ -1,0 +1,20 @@
+-- `src/fresh.rt`: a table of zeros in which a 0 is stored is the same table.
+from RattleGenerated.Prelude use ThisTarget
+mod Fresh {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ
+use Rattle.encoder.crate.needs {𝓁} as needs
+from native.List use replicate, set
+from std.List use ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+set-zeros : (n i : ℕ) → set {A = ℕ} (replicate n 0) i 0 ≡ replicate n 0
+unfolding replicate set
+set-zeros zero _ = refl
+set-zeros (suc _) zero = refl
+set-zeros (suc n) (suc i) = ap (λ rest. 0 ∷ rest) (set-zeros n i)
+
+pub fresh-zeros-loop-at-preserved : needs.fresh-zeros-loop-at-preserved-goal
+fresh-zeros-loop-at-preserved known =
+    let old = known.loop-at.invariant in
+    grind_qf (old, set-zeros known.args.n known.loop-at.at, known.end-value)

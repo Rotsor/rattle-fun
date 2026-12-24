@@ -1,0 +1,60 @@
+-- The goals of `src/cheapest.rt`: each match that it writes repeats bytes.
+from RattleGenerated.Prelude use ThisTarget
+mod Cheapest {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from RattleLanguage.Target use address_space
+use Rattle.encoder.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Auto use with_powers
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
+from Rattle.encoder.crate.proofs.Matches use ran-executes, ran-match
+from Rattle.encoder.specs use Repeats, recent
+from Rattle.format.specs.Sequences use offset, runs
+from native.Bits use two-pow-pos
+from native.List use drop, length, take
+from std.List use [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- cheapest
+
+pub cheapest-cheapest-parts-init : needs.cheapest-cheapest-parts-init-goal
+unfolding runs
+cheapest-cheapest-parts-init g known =
+    let (s_e, e_len, small, _, width) = known.requires in
+    (width, omega, omega, omega s_e, s_e, e_len, small,
+     λ rest. rw (known.with_capacity-lits.ensures.value, known.with_capacity-seqs.ensures.value) refl)
+
+pub cheapest-cheapest-returns : needs.cheapest-cheapest-returns-goal
+cheapest-cheapest-returns g known =
+    let source = known.args.data.now in
+    let (_, s_a, a_p, p_e, a_e, e_len, small, ran) = known.parts.invariant in
+    let part : known.index-2.result.now ≡ drop known.parts.anchor (take known.args.end source) =
+        known.index-2.ensures.value in
+    let lits : known.borrow-extend_from_slice.new ≡ known.parts.lits ++ drop known.parts.anchor (take known.args.end source) =
+        rw (← part) (equal_appends known.extend_from_slice.ensures.value) in
+    rw lits
+      (ran-executes {𝓁} source known.args.start known.parts.anchor known.args.end known.args.rep known.parts.reps
+         known.parts.seqs known.parts.lits s_a a_e e_len (omega small) ran)
+
+pub cheapest-cheapest-steps-preserved-2 : needs.cheapest-cheapest-steps-preserved-2-goal
+cheapest-cheapest-steps-preserved-2 g known =
+    let source = known.args.data.now in
+    let (s_a, a_e, e_len, small, to, moves, left, ran) = known.steps.invariant in
+    let anchor = known.steps.anchor in
+    let s = known.parts.p + known.element-value.value.0 in
+    let n = known.element-value.value.1 in
+    let d = known.element-value.value.2 in
+    let d_s : d ≤ s = known.if-d-s.is in
+    let s_e : s ≤ known.args.end = known.if-s-end.is in
+    let inside : s + n ≤ known.args.end = omega (s_e, known.if-n-end-else-s-end.is) in
+    let dist : s - (s - d) ≡ d = omega d_s in
+    let same : Repeats source s d n = rw (dist, known.if-count-n.is) at known.count.ensures.value.1 in
+    let after = ran-match {𝓁} source known.args.start anchor s d n known.offset_value-ov.result.0
+        known.args.rep known.steps.reps known.offset_value-ov.result.1 known.steps.seqs known.steps.lits s_a
+        known.if-s-anchor.is (omega (inside, e_len)) (omega (inside, small, s_a, known.if-s-anchor.is))
+        (omega known.if-d-eq0.is) d_s same known.offset_value-ov.ensures.value ran in
+    (omega (s_a, known.if-s-anchor.is, known.anchor.is), omega (inside, known.anchor.is), e_len, small, to, moves,
+     omega (left, known.i.is),
+     rw (known.append.ensures.value, known.push-2.ensures.value, known.anchor.is) after)

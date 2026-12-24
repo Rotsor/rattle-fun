@@ -363,7 +363,7 @@ fse-distribution-turns-init known =
     let least = two-pow-le-two-pow 0 log omega in
     let remaining_is : known.remaining.result ≡ 2 ^ log =
       known.remaining.is ∙ rw known.wide_words.address_space (mod-eq_of_lt omega ∙ omega) in
-    rw (remaining_is, known.new-values.ensures.value)
+    rw (remaining_is, known.with_capacity-values.ensures.value)
       (omega, omega, fits, loop-starts _ _ _)
 
 mod _ where
@@ -915,7 +915,7 @@ fse-impl-Table-new-loop-symbol-init known =
       (λ v h. let it = start-bounds v (2 ^ log) (omega (h, known.requires.1)) most in
         (it.0, omega it.1))
       (points-each known.args.values.now) in
-    rw (known.new-entries.ensures.value, known.into_iter-2.ensures.value,
+    rw (known.with_capacity-entries.ensures.value, known.into_iter-2.ensures.value,
         known.spread-symbols.ensures.value, next)
       (refl, omega (length-spread known.args.values.now (2 ^ log)),
         length-map known.args.values.now start,

@@ -1,11 +1,12 @@
 load("@rattle//bazel:rules.bzl", "rattle_binary")
 
 # For `tests/tune.py` only: times `encoder::compress_level` on one file, many times in one process.
-# It is unproved, and `manual`, so `//zstd/...` doesn't build it and no product depends on it.
+# It is `manual`, so `//zstd/...` doesn't build it, and no product depends on it. It is proved, though it promises nothing,
+# since an unproved build runs the Rust-like body of an `asm fn` in place of its machine code (`ahead` in `encoder/src/rows.rt`).
 rattle_binary(
     name = "loop",
     o3 = True,
-    proved = False,
+    profile = "//zstd/compress:profile.txt",
     tags = ["manual"],
     whole_program = True,
     deps = [

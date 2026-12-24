@@ -1,0 +1,764 @@
+//! libzstd 1.5.7's lazy searches, ported tie-break for tie-break: `lazy` is
+//! `ZSTD_compressBlock_lazy_generic` (`lib/compress/zstd_lazy.c`), as one call of `ZSTD_compress` runs it, for a
+//! depth of 0 (greedy), 1 (lazy) or 2 (lazy2, btlazy2). Matches are found by `in_rows`, `ZSTD_RowFindBestMatch`, or, for
+//! inputs of up to 16 KB, in hash chains by `in_chains`, `ZSTD_HcFindBestMatch`, or, for btlazy2, in the binary trees
+//! of `lazy.rt`, which haven't changed since 1.4.8. `zstd_lazy.c` is Copyright (c) Meta Platforms, Inc. and
+//! affiliates, all rights reserved, under the BSD license of libzstd's `LICENSE`.
+//!
+//! The rows are a hash table each of whose entries is a circle of the last 15, 31 or 63 positions with a hash. Beside
+//! each position is a tag, 8 more bits of its hash, so that one comparison of vectors says which positions are worth
+//! a look. Once a search steps more than 8 bytes at a time, it puts only the positions in the tables that it
+//! searches (`skipping`, libzstd's lazySkipping).
+//!
+//! An entry of a table is a position plus 1, and 0 for none, where libzstd's indexes are 2 more than the position.
+//! Of the tables it is proved that they hold only positions before `next`, which is at most the one searched
+//! (`specs.Below`). So a candidate's bytes are read without a test. Which hash a position had isn't proved:
+//! each match is counted from its first byte.
+//!
+//! libzstd keeps the hashes of the next 8 positions, and prefetches their rows. Rattle's only prefetch is an
+//! instruction of an `asm fn`, which is never inlined. So for tables of more than `LARGE` entries, `advance`, in
+//! assembly, puts all the positions before the one searched in the rows, and asks for the row 8 positions after each.
+//! For smaller ones the call costs more than it gains: `fetch` writes a 0 to the unused first place of the row that is
+//! 8 positions ahead, and reads a tag. What is found is the same.
+
+use crate::fast::{append, catch_up, checked, extend, hash, kept, read32, read64, same4};
+use crate::fresh::zeros;
+use crate::lazy::{count_first, find_in_tree, high, low32, Tables, LARGE};
+use crate::matches::value_of;
+use crate::renumber::reduce;
+use core::slice::copy_chunk_at;
+use std::simd::prelude::SimdPartialEq;
+use std::simd::{LaneCount, Simd, SupportedLaneCount};
+
+ghost {
+  from RattleAssembly.Mnemonics use
+    add, and, at, byte, cmovz, cmp, dec, imm, imul, indexed, inc, jae, jb, jne, label, machine_code, minus, mov, movzx,
+    prefetcht0, r10, r11, r12, r13, r14, r8, r9, r9d, rax, rbp, rbx, rcx, rdi, rdx, ret, rsi, rsp, shr, shrx, xor
+};
+ghost { from RattleAssembly.Mnemonics.Registers use al, r11b };
+ghost { from Rattle.core.specs.Numbers.Bits use of_little_endian };
+ghost { from Prim.Native.Nat use suc, zero };
+ghost { from native.List use get_or, set };
+
+/// The `hashSalt` of a compression context's first frame: ZSTD_advanceHashSalt from 0
+const SALT: u64 = 0x835892b4bb2cae74;
+/// ZSTD_LAZY's `width` for the hash chains, and for the trees; else it is a row's
+pub const CHAINS: usize = 1;
+pub const TREES: usize = 2;
+
+/// The tables of a search, of which `width` says the kind
+#[derive(Drop)]
+pub struct Finder {
+    pub width: usize,
+    /// The rows, or the last position of each hash
+    table: Vec<u32>,
+    /// For rows, the tags; and at each row's start the place of its last position
+    tags: Vec<u8>,
+    /// For chains, the position before each with its hash, by its lowest bits
+    chain: Vec<u32>,
+    mask: usize,
+    trees: Tables,
+    /// The hash's bits, less 8 for the tag
+    hlog: usize,
+    key: u64,
+    salt: u64,
+    /// The size of the window
+    window: usize,
+    /// How many candidates are tried
+    tries: usize,
+    /// The positions before it are in the tables, or passed over: libzstd's `nextToUpdate`
+    pub next: usize,
+    skipping: bool,
+    /// A tag that `fetch` read
+    touched: u8,
+    ghost fits: {
+        (1 ≤ hlog) × (hlog ≤ 30) × (window < 2 ^ 31) × (1 ≤ width) × (width ≤ 64) × (mask < length chain)
+        × (length table ≡ 2 ^ hlog * width)
+        × (length tags ≡ 2 ^ hlog * width)
+    },
+    ghost earlier: { specs.Below table (next + 1) × specs.Below chain (next + 1) },
+}
+
+impl Finder {
+    /// Empty tables with the parameters, for a hash of `mls` bytes by `key`: trees, or rows for a window of more
+    /// than 2^14 bytes (ZSTD_resolveRowMatchFinderMode), or else chains
+    pub fn new(trees: bool, hlog: usize, clog: usize, slog: usize, key: u64, mls: usize, wlog: usize) -> Finder
+        requires { (1 ≤ hlog) × (hlog ≤ 30) × (1 ≤ clog) × (clog ≤ 30) × (wlog ≤ 30) × (slog ≤ 30) }
+    {
+        // the hash of 4 bytes has 32 bits, the high half here
+        let salt = if mls <= 4 { SALT << 32 } else { SALT };
+        if trees {
+            let mut made = Finder::empty(TREES, 1, 0, 0, key, salt, wlog);
+            made.trees = Tables::new(hlog, clog, key, wlog, 1 << slog);
+            made.trees.unsorted = u32::MAX;
+            return made;
+        }
+        if wlog <= 14 {
+            return Finder::empty(CHAINS, hlog, clog, slog, key, salt, wlog);
+        }
+        let rlog = if slog < 4 { 4 } else if slog > 6 { 6 } else { slog };
+        let sets = if hlog > rlog { hlog - rlog } else { 1 };
+        Finder::empty(1 << rlog, sets, 0, if slog < rlog { slog } else { rlog }, key, salt, wlog)
+    }
+
+    fn empty(width: usize, hlog: usize, clog: usize, slog: usize, key: u64, salt: u64, wlog: usize) -> Finder
+        requires {
+            (1 ≤ width) × (width ≤ 64) × (1 ≤ hlog) × (hlog ≤ 30) × (clog ≤ 30) × (wlog ≤ 30) × (slog ≤ 30)
+        }
+    {
+        Finder {
+            width,
+            table: zeros((1 << hlog) * width),
+            tags: vec![0; (1 << hlog) * width],
+            chain: zeros(1 << clog),
+            mask: (1 << clog) - 1,
+            trees: Tables::new(1, 1, key, wlog, 0),
+            hlog,
+            key,
+            salt,
+            window: 1 << wlog,
+            tries: 1 << slog,
+            next: 0,
+            skipping: false,
+            touched: 0,
+        }
+    }
+
+    /// ZSTD_buildSeqStore: before a block at `start`, after a very long match, only its last
+    /// positions go in the tables. And each block starts without `skipping`.
+    fn start(&mut self, data: &[u8], start: usize)
+        requires { self.old.next ≤ start }
+        ensures { (self.new.next ≤ start) × (self.new.width ≡ self.old.width) }
+    {
+        self.skipping = false;
+        if self.width == TREES {
+            self.trees.skip(data, start);
+        } else if start - self.next > 384 {
+            let more = start - self.next - 384;
+            self.next = start - (if more < 192 { more } else { 192 });
+        }
+    }
+}
+
+impl Finder {
+    /// Takes `by` from all positions (`renumber.rt`), but not from the mark in the trees
+    pub fn lower(&mut self, by: usize) {
+        reduce(self.table.as_mut_slice(), by, 0);
+        reduce(self.chain.as_mut_slice(), by, 0);
+        self.next = self.next.saturating_sub(by);
+        self.trees.lower(by);
+    }
+
+    /// Whether the rows are larger than the processor's nearer caches
+    pub fn is_large(&self) -> bool {
+        self.table.len() > LARGE
+    }
+
+    #[inline(always)]
+    fn skip(&mut self, skipping: bool)
+        ensures { (self.new.next ≡ self.old.next) × (self.new.width ≡ self.old.width) }
+    {
+        self.skipping = skipping;
+    }
+}
+
+/// ZSTD_hashPtrSalted: a row's number and, in the lowest 8 bits, the tag
+#[inline(always)]
+fn salted(data: &[u8], p: usize, key: u64, salt: u64, hlog: usize) -> usize
+    requires { (p + 8 ≤ length data.now) × (1 ≤ hlog) × (hlog ≤ 30) }
+    ensures { result < 2 ^ hlog * 256 }
+{
+    let mixed = read64(data, p).wrapping_mul(key) ^ salt;
+    (mixed >> ((56 - hlog) as u32)) as usize
+}
+
+/// Where the hash's row starts
+#[inline(always)]
+fn row_of<const N: usize>(h: usize, hlog: usize) -> usize
+    requires { (h < 2 ^ hlog * 256) × (hlog ≤ 30) × (N ≤ 64) }
+    ensures { result + N ≤ 2 ^ hlog * N }
+{
+    h / 256 * N
+}
+
+/// The hash's tag
+#[inline(always)]
+fn tag_of(h: usize) -> u8 {
+    (h % 256) as u8
+}
+
+/// Puts the position in the row of its hash, in the place of the oldest, before the last one, but not in the
+/// first place (ZSTD_row_nextIndex)
+#[inline(always)]
+fn insert<const N: usize>(table: &mut [u32], tags: &mut [u8], hlog: usize, h: usize, p: usize)
+    requires {
+        (h < 2 ^ hlog * 256) × (hlog ≤ 30) × (2 < N) × (N ≤ 64)
+        × (length table.old ≡ 2 ^ hlog * N) × (length tags.old ≡ 2 ^ hlog * N)
+    }
+    requires earlier { specs.Below table.old (p + 1) }
+    ensures size { (length table.new ≡ length table.old) × (length tags.new ≡ length tags.old) }
+    ensures earlier { specs.Below table.new (p + 2) }
+{
+    let row = row_of::<N>(h, hlog);
+    let last = tags[row] as usize % N;
+    let at = if last > 1 { last - 1 } else { N - 1 };
+    tags[row] = at as u8;
+    tags[row + at] = tag_of(h);
+    table[row + at] = low32(p.wrapping_add(1));
+}
+
+/// Brings the row of the position 8 after `p` nearer to the processor, in place of ZSTD_row_prefetch: writes its
+/// first place, which is never read, and gives its first tag, for the caller to keep
+#[inline(always)]
+fn fetch<const N: usize>(
+    data: &[u8],
+    p: usize,
+    table: &mut [u32],
+    tags: &[u8],
+    hlog: usize,
+    key: u64,
+    salt: u64,
+) -> u8
+    requires {
+        (p + 16 ≤ length data.now) × (1 ≤ hlog) × (hlog ≤ 30) × (2 < N) × (N ≤ 64)
+        × (length table.old ≡ 2 ^ hlog * N) × (length tags.now ≡ 2 ^ hlog * N)
+    }
+    requires earlier { specs.Below table.old (p + 1) }
+    ensures size { length table.new ≡ length table.old }
+    ensures earlier { specs.Below table.new (p + 1) }
+{
+    let row = row_of::<N>(salted(data, p + 8, key, salt, hlog), hlog);
+    table[row] = 0;
+    tags[row]
+}
+
+/// ZSTD_row_update_internalImpl: puts the positions from `from` to `to` in their rows. The result means nothing
+/// (`fetch`)
+#[inline(always)]
+fn fill<const N: usize>(
+    data: &[u8],
+    from: usize,
+    to: usize,
+    table: &mut [u32],
+    tags: &mut [u8],
+    hlog: usize,
+    key: u64,
+    salt: u64,
+) -> u8
+    requires {
+        (from ≤ to) × (to + 15 ≤ length data.now) × (1 ≤ hlog) × (hlog ≤ 30) × (2 < N) × (N ≤ 64)
+        × (length table.old ≡ 2 ^ hlog * N) × (length tags.old ≡ 2 ^ hlog * N)
+    }
+    requires earlier { specs.Below table.old (from + 1) }
+    ensures size { (length table.new ≡ length table.old) × (length tags.new ≡ length tags.old) }
+    ensures earlier { specs.Below table.new (to + 1) }
+{
+    let mut p = from;
+    let mut touched = 0;
+    'positions: while p < to {
+        touched ^= fetch::<N>(data, p, table, tags, hlog, key, salt);
+        insert::<N>(table, tags, hlog, salted(data, p, key, salt, hlog), p);
+        p += 1;
+    }
+    touched
+}
+
+/// `fill`, and `fetch` with a prefetch, for tables that are larger than the processor's caches: asks for the row of the position
+/// 8 after each, and in between puts the positions from `words[0]` to `words[1]` in their rows. The other words are the key,
+/// the salt, 56 less the bits of a row's number, a row's places, and one less. They come in an array, since each
+/// argument that isn't in a register is copied once more. Most calls have one position or none, and none needs no more registers.
+#[total]
+asm fn advance(data: &[u8], table: &mut [u32], tags: &mut [u8], words: &[u64; 7])
+    requires {
+        let word : ℕ → ℕ = λ k. get_or words.now k 0 in
+        (word 0 ≤ word 1) × (word 1 + 16 ≤ length data.now) × (26 ≤ word 4) × (word 4 ≤ 55)
+        × (length table.old ≡ 2 ^ (56 - word 4) * word 5) × (length tags.old ≡ 2 ^ (56 - word 4) * word 5)
+        × (word 6 + 1 ≡ word 5)
+    }
+    requires width { let n = get_or words.now 5 0 in (n ≡ 16) ⊎ (n ≡ 32) ⊎ (n ≡ 64) }
+    ensures {
+        let word : ℕ → ℕ = λ k. get_or words.now k 0 in
+        let from = word 0 in
+        let n = word 5 in
+        let hash : ℕ → ℕ = λ k. bit_xor (of_little_endian (take 8 (drop k data.now)) * word 2 % 2 ^ 64) (word 3) / 2 ^ word 4 in
+        let head : List ℕ → ℕ → ℕ = λ all k.
+          let first = get_or all (hash k / 256 * n) 0 % n in cond (ltb 1 first) (first - 1) (n - 1) in
+        let made : ℕ → List ℕ × List ℕ = elim [
+          | zero ↦ (table.old, tags.old)
+          | suc (m → before) ↦
+              (set before.0 (hash (from + m) / 256 * n + head before.1 (from + m)) ((from + m + 1) % 2 ^ 32),
+               set (set before.1 (hash (from + m) / 256 * n) (head before.1 (from + m)))
+                 (hash (from + m) / 256 * n + head before.1 (from + m)) (hash (from + m) % 256))
+        ] in
+        (table.new ≡ (made (word 1 - from)).0) × (tags.new ≡ (made (word 1 - from)).1)
+    }
+    for "x86-64-v3" {
+        machine_code [
+            mov rsi (at rsp 8), mov r9 (at rsi 0), mov rcx (at rsi 32), mov r10 (at rsi 40),
+            mov rax (indexed rdi r9 1 8), imul rax (at rsi 16), xor rax (at rsi 24), shrx rax rax rcx, shr rax 8, imul rax r10,
+            prefetcht0 (indexed rdx rax 4 0), prefetcht0 (indexed r8 rax 1 0),
+            cmp r10 (imm 64), jne 2, prefetcht0 (indexed rdx rax 4 192), prefetcht0 (indexed r8 rax 1 32),
+            label 2, cmp r9 (at rsi 8), jae 1,
+            mov (at rsp (minus 8)) rbx, mov (at rsp (minus 16)) rbp, mov (at rsp (minus 24)) r12,
+            mov (at rsp (minus 32)) r13, mov (at rsp (minus 40)) r14,
+            mov rbx (at rsi 16), mov rbp (at rsi 24), mov r12 (at rsi 8), mov r13 r10, mov r14 (at rsi 48),
+            label 0,
+            mov rax (indexed rdi r9 1 0), imul rax rbx, xor rax rbp, shrx rax rax rcx,
+            mov r10 rax, shr r10 8, imul r10 r13,
+            movzx r11 (byte (indexed r8 r10 1 0)), dec r11, and r11 r14, cmovz r11 r14,
+            mov (byte (indexed r8 r10 1 0)) r11b, add r11 r10, mov (byte (indexed r8 r11 1 0)) al,
+            inc r9, mov (indexed rdx r11 4 0) r9d,
+            mov rax (indexed rdi r9 1 8), imul rax rbx, xor rax rbp, shrx rax rax rcx, shr rax 8, imul rax r13,
+            prefetcht0 (indexed rdx rax 4 0), prefetcht0 (indexed r8 rax 1 0),
+            cmp r13 (imm 64), jne 3, prefetcht0 (indexed rdx rax 4 192), prefetcht0 (indexed r8 rax 1 32),
+            label 3, cmp r9 r12, jb 0,
+            mov rbx (at rsp (minus 8)), mov rbp (at rsp (minus 16)), mov r12 (at rsp (minus 24)),
+            mov r13 (at rsp (minus 32)), mov r14 (at rsp (minus 40)),
+            label 1, ret ]
+    }
+{
+    let n = words[5] as usize;
+    let mut p = words[0] as usize;
+    'positions: while p < words[1] as usize {
+        let h = ((read64(data, p).wrapping_mul(words[2]) ^ words[3]) >> words[4] as u32) as usize;
+        let row = h / 256 * n;
+        let first = tags[row] as usize % n;
+        let at = if first > 1 { first - 1 } else { n - 1 };
+        tags[row] = at as u8;
+        tags[row + at] = (h % 256) as u8;
+        table[row + at] = ((p + 1) % 4294967296) as u32;
+        p += 1;
+    }
+}
+
+/// `advance` with what it keeps, as `fill`
+#[inline(always)]
+fn fill_large<const N: usize>(
+    data: &[u8],
+    from: usize,
+    to: usize,
+    table: &mut [u32],
+    tags: &mut [u8],
+    hlog: usize,
+    key: u64,
+    salt: u64,
+)
+    requires {
+        (from ≤ to) × (to + 16 ≤ length data.now) × (1 ≤ hlog) × (hlog ≤ 30)
+        × (length table.old ≡ 2 ^ hlog * N) × (length tags.old ≡ 2 ^ hlog * N)
+    }
+    requires width { (N ≡ 16) ⊎ (N ≡ 32) ⊎ (N ≡ 64) }
+    requires earlier { specs.Below table.old (from + 1) }
+    ensures size { (length table.new ≡ length table.old) × (length tags.new ≡ length tags.old) }
+    ensures earlier { specs.Below table.new (to + 1) }
+{
+    advance(data, table, tags, &[from as u64, to as u64, key, salt, (56 - hlog) as u64, N as u64, (N - 1) as u64]);
+}
+
+/// ZSTD_row_getMatchMask: which places of the row have the tag, counted from its last position; but not the
+/// first place
+#[inline(always)]
+fn hits<const N: usize>(tags: &[u8], row: usize, last: usize, tag: u8) -> u64
+where
+    LaneCount<N>: SupportedLaneCount,
+    requires { (row + N ≤ length tags.now) × (last < N) × (N ≤ 64) }
+{
+    let all: Simd<u8, N> = Simd::from_array(copy_chunk_at(tags, row));
+    let mask = all.simd_eq(Simd::splat(tag)).to_bitmask() & !1;
+    let places = (N % 64) as u32;
+    if places == 0 {
+        mask.rotate_right(last as u32)
+    } else {
+        (mask | mask << places) >> last as u32 & (1 << places) - 1
+    }
+}
+
+/// ZSTD_RowFindBestMatch: the longest match at `p` among the positions in its hash's row, up to `tries` of them, and
+/// how far back it is; or a length of 3. First it puts the positions before `p` in the rows, and then `p`.
+#[inline(always)]
+fn in_rows<const N: usize, const FAR: bool>(data: &[u8], p: usize, end: usize, t: &mut Finder) -> (usize, usize)
+where
+    LaneCount<N>: SupportedLaneCount,
+    requires { (p + 16 ≤ end) × (end ≤ length data.now) × (t.old.width ≡ N) × (2 < N) × (t.old.next ≤ p) }
+    ensures {
+        3 < result.0 → (1 ≤ result.1) × (result.1 ≤ p) × (result.1 < 2 ^ 32) × (p + result.0 ≤ end)
+            × specs.Repeats data.now p result.1 result.0
+    }
+    ensures next { (t.new.next ≤ p + 1) × (t.new.width ≡ t.old.width) }
+{
+    let (hlog, key, salt, window, tries) = (t.hlog, t.key, t.salt, t.window, t.tries);
+    let table = t.table.as_mut_slice();
+    let tags = t.tags.as_mut_slice();
+    if !t.skipping {
+        let mut next = t.next;
+        // of a long match, only the first and the last positions
+        if FAR && (N == 16 || N == 32 || N == 64) {
+            if p - next > 384 {
+                fill_large::<N>(data, next, next + 96, table, tags, hlog, key, salt);
+                next = p - 32;
+            }
+            fill_large::<N>(data, next, p, table, tags, hlog, key, salt);
+        } else {
+            if p - next > 384 {
+                fill::<N>(data, next, next + 96, table, tags, hlog, key, salt);
+                next = p - 32;
+            }
+            let touched = fill::<N>(data, next, p, table, tags, hlog, key, salt);
+            t.touched = touched ^ fetch::<N>(data, p, table, tags, hlog, key, salt);
+        }
+    }
+    t.next = p + 1;
+    let h = salted(data, p, key, salt, hlog);
+    let row = row_of::<N>(h, hlog);
+    let last = tags[row] as usize % N;
+    let mut hits = hits::<N>(tags, row, last, tag_of(h));
+    let low = if p > window { p - window } else { 0 };
+    let first = read64(data, p);
+    let mut best = 3;
+    let mut far = 0;
+    // a longer match has the best one's last 3 bytes and the byte after
+    let mut want = low32(first as usize);
+    let mut left = tries;
+    'hits: while left > 0 && hits != 0 {
+        let c = table[row + (last + hits.trailing_zeros() as usize) % N] as usize;
+        if c <= low {
+            break 'hits;
+        }
+        hits &= hits - 1;
+        left -= 1;
+        if read32(data, c + best - 4) == want {
+            let n = count_first(data, c - 1, p, end, first);
+            if n > best {
+                best = n;
+                far = p + 1 - c;
+                if p + n == end {
+                    break 'hits;
+                }
+                want = read32(data, p + n - 3);
+            }
+        }
+    }
+    insert::<N>(table, tags, hlog, h, p);
+    (best, far)
+}
+
+/// ZSTD_HcFindBestMatch: the same with the hash chains, but `p` isn't put in them
+#[inline(always)]
+fn in_chains(data: &[u8], p: usize, end: usize, t: &mut Finder) -> (usize, usize)
+    requires { (p + 8 ≤ end) × (end ≤ length data.now) × (t.old.width ≡ 1) × (t.old.next ≤ p) }
+    ensures {
+        3 < result.0 → (1 ≤ result.1) × (result.1 ≤ p) × (result.1 < 2 ^ 32) × (p + result.0 ≤ end)
+            × specs.Repeats data.now p result.1 result.0
+    }
+    ensures next { (t.new.next ≤ p + 1) × (t.new.width ≡ t.old.width) }
+{
+    let (hlog, mask, key, window, skipping) = (t.hlog, t.mask, t.key, t.window, t.skipping);
+    let mut next = t.next;
+    let mut left = t.tries;
+    let table = t.table.as_mut_slice();
+    let chain = t.chain.as_mut_slice();
+    'insert: while next < p {
+        let h = hash(data, next, key, hlog);
+        chain[next & mask] = table[h];
+        table[h] = low32(next + 1);
+        // when it skips, only the last position searched
+        next = if skipping { p } else { next + 1 };
+    }
+    t.next = p;
+    let low = if p > window { p - window } else { 0 };
+    let mut c = table[hash(data, p, key, hlog)] as usize;
+    let first = read64(data, p);
+    let mut best = 3;
+    let mut far = 0;
+    let mut want = low32(first as usize);
+    'chain: while left > 0 && c > low {
+        left -= 1;
+        if read32(data, c + best - 4) == want {
+            let n = count_first(data, c - 1, p, end, first);
+            if n > best {
+                best = n;
+                far = p + 1 - c;
+                if p + n == end {
+                    break 'chain;
+                }
+                want = read32(data, p + n - 3);
+            }
+        }
+        // the links that a longer input than the chains would have lost
+        if c + mask <= p {
+            break 'chain;
+        }
+        c = chain[(c - 1) & mask] as usize;
+    }
+    (best, far)
+}
+
+/// How many bytes before the end of a block a search stops, with matches of the width: ZSTD_ROW_HASH_CACHE_SIZE more for rows
+#[inline(always)]
+fn margin(width: usize) -> usize
+    ensures { (8 ≤ result) × (result ≤ 16) × (2 < width → 16 ≤ result) }
+{
+    if width > TREES { 16 } else { 8 }
+}
+
+/// ZSTD_searchMax: the longest match at `p`, by the tables of the width `N`, and how far back it is; or a length of 3 or less
+#[inline(always)]
+fn find<const N: usize, const FAR: bool>(data: &[u8], p: usize, end: usize, t: &mut Finder) -> (usize, usize)
+where
+    LaneCount<N>: SupportedLaneCount,
+    requires {
+        (p + 8 ≤ end) × (2 < N → p + 16 ≤ end) × (end ≤ length data.now) × (end ≤ p + 131072) × (t.old.width ≡ N)
+        × (t.old.next ≤ p)
+    }
+    ensures {
+        3 < result.0 → (1 ≤ result.1) × (result.1 ≤ p) × (result.1 < 2 ^ 32) × (p + result.0 ≤ end)
+            × specs.Repeats data.now p result.1 result.0
+    }
+    ensures next { (t.new.next ≤ p + 1) × (t.new.width ≡ t.old.width) }
+{
+    if N > TREES {
+        in_rows::<N, FAR>(data, p, end, t)
+    } else if N == TREES {
+        find_in_tree(data, p, end, &mut t.trees)
+    } else {
+        in_chains(data, p, end, t)
+    }
+}
+
+/// `find`, out of line, for `better`
+#[inline(never)]
+fn find_apart<const N: usize, const FAR: bool>(data: &[u8], p: usize, end: usize, t: &mut Finder) -> (usize, usize)
+where
+    LaneCount<N>: SupportedLaneCount,
+    requires {
+        (p + 8 ≤ end) × (2 < N → p + 16 ≤ end) × (end ≤ length data.now) × (end ≤ p + 131072) × (t.old.width ≡ N)
+        × (t.old.next ≤ p)
+    }
+    ensures {
+        3 < result.0 → (1 ≤ result.1) × (result.1 ≤ p) × (result.1 < 2 ^ 32) × (p + result.0 ≤ end)
+            × specs.Repeats data.now p result.1 result.0
+    }
+    ensures next { (t.new.next ≤ p + 1) × (t.new.width ≡ t.old.width) }
+{
+    find::<N, FAR>(data, p, end, t)
+}
+
+/// `lazy.rt`'s: the match found so far, or one that repeats `off1` at `ip`, if it saves more, a byte counting for
+/// `weight`. Here also if what is found repeats `off1` already.
+#[inline(always)]
+pub fn repeat(
+    data: &[u8],
+    ip: usize,
+    end: usize,
+    off1: usize,
+    weight: usize,
+    found: (usize, usize, usize, usize),
+) -> (usize, usize, usize, usize)
+    requires {
+        (ip + 8 ≤ end) × (end ≤ length data.now) × (end ≤ ip + 131072) × (off1 ≤ ip) × (off1 < 2 ^ 32)
+        × (weight ≤ 4) × (found.2 ≤ 131072) × (found.3 ≤ 63)
+    }
+    ensures { (low : ℕ) → low ≤ ip → specs.Found data.now low end found → specs.Found data.now low end result }
+    ensures place { ip < found.0 + 4 → ip < result.0 + 4 }
+{
+    let (_, _, m, cost) = found;
+    if off1 > 0 && same4(data, ip - off1, ip) {
+        let r = extend(data, ip, ip - off1, 4, end);
+        if r * weight + cost > m * weight + 1 {
+            return (ip, off1, r, 0);
+        }
+    }
+    found
+}
+
+/// `lazy.rt`'s: the longest match at `ip` in the tables, and whether it saves more than the one found so
+/// far, by more than `edge`
+#[inline(always)]
+fn longer<const N: usize, const FAR: bool>(
+    data: &[u8],
+    ip: usize,
+    end: usize,
+    edge: usize,
+    found: (usize, usize, usize, usize),
+    t: &mut Finder,
+) -> ((usize, usize, usize, usize), bool)
+where
+    LaneCount<N>: SupportedLaneCount,
+    requires {
+        (ip + 8 ≤ end) × (2 < N → ip + 16 ≤ end) × (end ≤ length data.now) × (end ≤ ip + 131072) × (edge ≤ 7)
+        × (found.2 ≤ 131072) × (found.3 ≤ 63) × (t.old.width ≡ N) × (t.old.next ≤ ip)
+    }
+    ensures { result.1 ≡ true → (result.0.0 ≡ ip) × specs.Found data.now ip end result.0 }
+    ensures next { (t.new.next ≤ ip + 1) × (t.new.width ≡ t.old.width) }
+{
+    let (m, d) = find_apart::<N, FAR>(data, ip, end, t);
+    if m < 4 {
+        return (found, false);
+    }
+    let cost = high(d + 3);
+    ((ip, d, m, cost), m * 4 + found.3 > found.2 * 4 + edge + cost)
+}
+
+/// The match found at `ip0`, or a better one that starts later: libzstd's loop for lazy and, if
+/// `twice`, lazy2
+#[inline(never)]
+fn better<const N: usize, const FAR: bool>(
+    data: &[u8],
+    ip0: usize,
+    end: usize,
+    off1: usize,
+    twice: bool,
+    first: (usize, usize, usize, usize),
+    t: &mut Finder,
+) -> (usize, usize, usize, usize)
+where
+    LaneCount<N>: SupportedLaneCount,
+    requires {
+        (end ≤ length data.now) × (end ≤ ip0 + 131072) × (off1 ≤ ip0) × (off1 < 2 ^ 32) × (t.old.width ≡ N)
+        × (t.old.next ≤ ip0 + 1)
+    }
+    requires found { specs.Found data.now ip0 end first }
+    ensures { specs.Found data.now ip0 end result }
+    ensures next { (t.new.next ≤ result.0 + result.2) × (t.new.width ≡ t.old.width) }
+{
+    let margin = margin(N);
+    let mut ip = ip0;
+    let mut found = first;
+    'deeper: while ip + margin < end {
+        ip += 1;
+        found = repeat(data, ip, end, off1, 3, found);
+        let (next, better) = longer::<N, FAR>(data, ip, end, 4, found, t);
+        if better {
+            found = next;
+            continue 'deeper;
+        }
+        if !twice || ip + margin >= end {
+            return found;
+        }
+        ip += 1;
+        found = repeat(data, ip, end, off1, 4, found);
+        let (next, better) = longer::<N, FAR>(data, ip, end, 7, found, t);
+        if !better {
+            return found;
+        }
+        found = next;
+    }
+    found
+}
+
+/// The match that libzstd's loop takes at `ip`, at a depth of 0 to 2: at 0, a repeat of `off1` at
+/// the next byte, or else the longest in the tables; deeper, the best of both and of those that
+/// `better` finds after it. One from the tables is moved back while it can be, not before
+/// `anchor`. Where it starts, how far back it is, how long, and whether it came from the tables; or
+/// a length of 0.
+#[inline(always)]
+fn choose<const N: usize, const FAR: bool>(
+    data: &[u8],
+    ip: usize,
+    end: usize,
+    off1: usize,
+    depth: usize,
+    anchor: usize,
+    t: &mut Finder,
+) -> (usize, usize, usize, bool)
+where
+    LaneCount<N>: SupportedLaneCount,
+    requires {
+        (anchor ≤ ip) × (ip + 9 ≤ end) × (2 < N → ip + 17 ≤ end) × (end ≤ length data.now) × (end ≤ ip + 131072) × (off1 ≤ ip)
+        × (off1 < 2 ^ 32) × (t.old.width ≡ N) × (t.old.next ≤ ip)
+    }
+    ensures {
+        0 < result.2 → (anchor ≤ result.0) × (1 ≤ result.1) × (result.1 ≤ result.0) × (result.1 < 2 ^ 32)
+            × (ip + 4 ≤ result.0 + result.2) × (result.0 + result.2 ≤ end)
+            × specs.Repeats data.now result.0 result.1 result.2
+    }
+    ensures next {
+        (t.new.width ≡ t.old.width) × (result.2 ≡ 0 → t.new.next ≤ ip + 1)
+        × (0 < result.2 → t.new.next ≤ result.0 + result.2)
+    }
+{
+    let mut r = 0;
+    if off1 > 0 && same4(data, ip + 1 - off1, ip + 1) {
+        r = extend(data, ip + 1, ip + 1 - off1, 4, end);
+        if depth == 0 {
+            return (ip + 1, off1, r, false);
+        }
+    }
+    let (m, d) = find::<N, FAR>(data, ip, end, t);
+    let mut found = (ip + 1, off1, r, 0);
+    if m > 3 && m > r {
+        found = (ip, d, m, high(d + 3));
+    } else if r == 0 {
+        return (ip, 0, 0, false);
+    }
+    if depth > 0 {
+        found = better::<N, FAR>(data, ip, end, off1, depth == 2, found, t);
+    }
+    let (s, d, m, cost) = found;
+    if cost == 0 {
+        return (s, d, m, false);
+    }
+    let (q, _, n) = catch_up(data, s, s - d, m, anchor, 0);
+    (q, d, n, true)
+}
+
+/// The same as `lazy.rt`'s `lazy`, by the tables of the width `N`, with libzstd's Offset_Values
+#[inline(never)]
+pub fn lazy<const N: usize, const FAR: bool>(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    t: &mut Finder,
+    depth: usize,
+    offsets: (usize, usize),
+    rep: (usize, usize, usize),
+) -> (Vec<u8>, Vec<(usize, usize, usize)>, (usize, usize, usize), (usize, usize))
+where
+    LaneCount<N>: SupportedLaneCount,
+    requires { (start ≤ end) × (end ≤ length data.now) × (end - start ≤ 131072) × (t.old.width ≡ N) × (t.old.next ≤ start) }
+    ensures { specs.Executes data.now start end rep result.2 result.0 result.1 }
+{
+    t.start(data, start);
+    let margin = margin(N);
+    let mut lits = Vec::with_capacity(131072);
+    let mut seqs = Vec::with_capacity(16384);
+    let mut reps = rep;
+    let mut anchor = start;
+    let mut ip = if start == 0 { 1 } else { start };
+    let (mut off1, mut off2, saved) = checked(ip, t.window, offsets);
+    'search: while ip + margin < end {
+        let (p, d, m, from_table) = choose::<N, FAR>(data, ip, end, off1, depth, anchor, t);
+        if m == 0 {
+            // further and further, the longer no match is found (kSearchStrength, kLazySkippingStep)
+            let step = ((ip - anchor) >> 8) + 1;
+            ip += step;
+            t.skip(step > 8);
+            continue 'search;
+        }
+        t.skip(false);
+        if from_table {
+            off2 = off1;
+            off1 = d;
+        }
+        append(&mut lits, data, anchor, p);
+        let (ov, after) = value_of::<true>(d, p - anchor, reps, from_table);
+        seqs.push((p - anchor, ov, m));
+        reps = after;
+        ip = p + m;
+        anchor = ip;
+        // Repeated_Offset2 right after the match, as long as it goes on
+        'again: while ip + margin <= end && off2 > 0 && same4(data, ip - off2, ip) {
+            let r = extend(data, ip, ip - off2, 4, end);
+            let swapped = off2;
+            off2 = off1;
+            off1 = swapped;
+            let (ov, after) = value_of::<true>(off1, 0, reps, false);
+            seqs.push((0, ov, r));
+            reps = after;
+            ip += r;
+            anchor = ip;
+        }
+    }
+    lits.extend_from_slice(&data[anchor..end]);
+    (lits, seqs, reps, kept(off1, off2, saved))
+}

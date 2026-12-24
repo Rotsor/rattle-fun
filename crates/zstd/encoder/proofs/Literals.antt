@@ -6,6 +6,7 @@ mod Literals {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 use Rattle.encoder.crate.needs {𝓁} as needs
 from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
+from Rattle.encoder.crate.proofs.Out use take-old, when-none, when-some
 from Rattle.encoder.crate.proofs.Bits use bits-append, bits-lsb
 from Rattle.encoder.crate.proofs.Bytes use bytes-front, length-little_endian, number-little_endian, read-get_or
 from Rattle.encoder.crate.proofs.Writer {𝓁} use bytes-of, closed, lsb-one, written-add, written-zero
@@ -15,22 +16,24 @@ from Rattle.encoder.crate.proofs.Reading use from_msb-lsb, length-reverse-lsb, s
 from Rattle.encoder.specs use Bits, Codebook, Coded, Prefix, little_endian, lsb, pack, written
 from Rattle.format.specs.Back use from_msb, padded, skip as back_skip
 from Rattle.format.specs.Bytes use bytes
-from Rattle.format.specs.Huffman use Code, fse_weights, direct_weights, symbol, tree, weights
-from Rattle.format.specs.Literals use four_streams, literals, sizes, stream as lit_stream
+from Rattle.format.specs.Huffman use Code, codes, of_weight, fse_weights, direct_weights, symbol, tree, weights
+from Rattle.format.specs.Literals use four_streams, literals, sizes, stream as lit_stream, tree_of
 from Rattle.format.specs.Parser use
     All, Parser, ◌leaving◌, and_then, lift, next, pure, times, with, if◌then◌else◌, ◌<?◌, ◌==◌, ◌>>=◌, ◌≤?◌
 from Rattle.format.specs.Parsing use then_gave
 from Rattle.encoder.crate.proofs.Stable use Stable, later, stable-bind, stable-if, stable-lift, stable-next, stable-pure
+from native.Decide use ℕ_discrete
 from native.List use
+    get_or-replicate, length-set, length-replicate, length-take, replicate, set, get_or-set-ne, get_or-set_same, take_of_length-le,
     drop, drop-append_of_le, drop-length, get_elem?, get_or, get_or-append, get_or-append_right, length, length-append,
     length-drop, length-eq-zero_iff, length-take_of_le, take, take-append-drop, take-append_of_le, take-take
 from native.Nat use min-eq_left, mod-eq_of_lt, mod-le, pow-le-pow_right
 from native.Nat use pow-suc
 from RattleLanguage.Target use address_space
-from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌, ◌≢◌
 from native.Bits use two-pow-pos
 from std.Bool use Bool, false, true
-from std.List use List, [], append_assoc, reverse, reverse-append, reverse-cons, reverse_aux, ◌++◌, ◌∷◌
+from std.List use List, [], append-nil, append_assoc, reverse, reverse-append, reverse-cons, reverse_aux, ◌++◌, ◌∷◌
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -181,49 +184,382 @@ entry-prefix c s weight mb k v shift first count A mb_is mb11 w_is w1 w_le k_is 
       (omega (k_is, w_le), omega (k_is, w1, mb_is), omega (k_is, w1, mb11), omega (k_is, w_is, mb_is), v_lt,
        λ r less. rw (j, ← f_is) (agree r (rw n_is (rw j at less))))
 
-pub literals-checked-symbols-preserved : needs.literals-checked-symbols-preserved-goal
-literals-checked-symbols-preserved known =
-    let c = known.args.code.now in
+
+ne-cases : (a b : ℕ) → (a ≡ b) ⊎ (a ≢ b)
+ne-cases a b = elim (ℕ_discrete a b) [
+  | yes same ↦ inl same
+  | no apart ↦ inr apart
+]
+
+below-of : (v w : ℕ) → v < suc w → w ≢ v → v < w
+below-of v w less apart =
+    let cases : (v < w) ⊎ (w ≡ v) = omega less in
+    elim cases [
+      | inl lt ↦ lt
+      | inr same ↦ absurd (apart same)
+    ]
+
+-- how many numbers the symbols of a weight begin among the first `s` weights
+abbrev many : (w s : ℕ) → List ℕ → ℕ
+many w s ws = length (of_weight w 0 (take s ws))
+
+of_weight-step : (w b s x : ℕ) (ws : List ℕ) → get_elem? ws s ≡ some x
+    → ((x ≡ w) → length (of_weight w b (take (suc s) ws)) ≡ length (of_weight w b (take s ws)) + 2 ^ (w - 1))
+    × ((x ≢ w) → length (of_weight w b (take (suc s) ws)) ≡ length (of_weight w b (take s ws)))
+unfolding of_weight if◌then◌else◌
+of_weight-step w b s x [] is = absurd cc
+of_weight-step w b zero x (y ∷ ws) is =
+    let same : y ≡ x = cc in
+    rw same
+      (λ here. let test : (x == w) ≡ true = grind here in
+         rw test (rw (append-nil, length-replicate) omega),
+       λ apart. let test : (x == w) ≡ false = grind apart in rw test refl)
+of_weight-step w b (suc s) x (y ∷ ws) is =
+    let (one, two) = of_weight-step w (suc b) s x ws is in
+    let front = if y == w then replicate (2 ^ (w - 1)) b else [] in
+    (λ here. rw (length-append front (of_weight w (suc b) (take (suc s) ws)), length-append front (of_weight w (suc b) (take s ws)))
+       (omega (one here)),
+     λ apart. rw (length-append front (of_weight w (suc b) (take (suc s) ws)), length-append front (of_weight w (suc b) (take s ws)))
+       (omega (two apart)))
+
+-- a symbol's numbers, after those of the symbols before it
+of_weight-at : (w b s r : ℕ) (ws : List ℕ) → get_elem? ws s ≡ some w → r < 2 ^ (w - 1)
+    → (length (of_weight w b (take s ws)) + r < length (of_weight w b ws))
+    × (get_or (of_weight w b ws) (length (of_weight w b (take s ws)) + r) 0 ≡ b + s)
+unfolding of_weight if◌then◌else◌
+of_weight-at w b s r [] is less = absurd cc
+of_weight-at w b zero r (y ∷ ws) is less =
+    let same : y ≡ w = cc in
+    let test : (w == w) ≡ true = grind in
+    let mine = replicate (2 ^ (w - 1)) b in
+    let len : length mine ≡ 2 ^ (w - 1) = length-replicate _ _ in
+    let start : 0 + r ≡ r = omega in
+    rw (same, test, start)
+      (rw (length-append mine (of_weight w (suc b) ws)) (omega (len, less)),
+       get_or-append mine (of_weight w (suc b) ws) 0 r (omega (len, less)) ∙ get_or-replicate b 0 (2 ^ (w - 1)) less ∙ omega)
+of_weight-at w b (suc s) r (y ∷ ws) is less =
+    let (inside, found) = of_weight-at w (suc b) s r ws is less in
+    let front = if y == w then replicate (2 ^ (w - 1)) b else [] in
+    let before = length (of_weight w (suc b) (take s ws)) in
+    let gone : length front + before + r - length front ≡ before + r = omega in
+    rw (length-append front (of_weight w (suc b) (take s ws)))
+      (rw (length-append front (of_weight w (suc b) ws)) (omega inside),
+       get_or-append_right front (of_weight w (suc b) ws) 0 (length front + before + r) omega
+         ∙ rw gone (found ∙ omega))
+
+-- a weight's numbers, after those of the weights below it
+codes-at : (a n i x : ℕ) (ws : List ℕ) → i < n → x < length (of_weight (a + i) 0 ws)
+    → get_or (codes a n ws) (length (codes a i ws) + x) 0 ≡ get_or (of_weight (a + i) 0 ws) x 0
+unfolding codes
+codes-at a zero i x ws less inside = absurd (omega less)
+codes-at a (suc n) zero x ws less inside =
+    let at : a + 0 ≡ a = omega in
+    let start : 0 + x ≡ x = omega in
+    rw (at, start) (get_or-append (of_weight a 0 ws) (codes (suc a) n ws) 0 x (rw at at inside))
+codes-at a (suc n) (suc i) x ws less inside =
+    let at : a + suc i ≡ suc a + i = omega in
+    let front = of_weight a 0 ws in
+    let before = length (codes (suc a) i ws) in
+    let gone : length front + before + x - length front ≡ before + x = omega in
+    rw (at, length-append front (codes (suc a) i ws))
+      (get_or-append_right front (codes (suc a) n ws) 0 (length front + before + x) omega
+         ∙ rw gone (codes-at (suc a) n i x ws (omega less) (rw at at inside)))
+
+codes-more : (a n : ℕ) (ws : List ℕ) → length (codes a (suc n) ws) ≡ length (codes a n ws) + length (of_weight (a + n) 0 ws)
+unfolding codes
+codes-more a zero ws = let at : a + 0 ≡ a = omega in rw (at, append-nil) omega
+codes-more a (suc n) ws =
+    let at : a + suc n ≡ suc a + n = omega in
+    let front = of_weight a 0 ws in
+    rw (length-append front (codes (suc a) (suc n) ws), length-append front (codes (suc a) n ws), at)
+      (omega (codes-more (suc a) n ws))
+
+-- none of these is large
+of_weight-small : (w b : ℕ) (ws : List ℕ) → w ≤ 16 → length (of_weight w b ws) ≤ length ws * 2 ^ 15
+unfolding of_weight if◌then◌else◌
+of_weight-small w b [] small = omega
+of_weight-small w b (y ∷ ws) small =
+    let rest = of_weight-small w (suc b) ws small in
+    let p : 2 ^ (w - 1) ≤ 2 ^ 15 = pow-le-pow_right {n = 2} omega {i = w - 1} {j = 15} (omega small) in
+    let front = if y == w then replicate (2 ^ (w - 1)) b else [] in
+    let len : length front ≤ 2 ^ 15 = front-small (y == w) (2 ^ (w - 1)) b p in
+    rw (length-append front (of_weight w (suc b) ws)) (omega (rest, len))
+  where
+    front-small : (t : Bool) (n b : ℕ) → n ≤ 2 ^ 15 → length (if t then replicate n b else []) ≤ 2 ^ 15
+    front-small true n b le = rw (length-replicate n b) le
+    front-small false n b le = omega
+
+codes-small : (a n : ℕ) (ws : List ℕ) → a + n ≤ 17 → length (codes a n ws) ≤ n * (length ws * 2 ^ 15)
+unfolding codes
+codes-small a zero ws small = omega
+codes-small a (suc n) ws small =
+    rw (length-append (of_weight a 0 ws) (codes (suc a) n ws))
+      (omega (of_weight-small a 0 ws (omega small), codes-small (suc a) n ws (omega small)))
+
+-- all the symbols of a weight are among the first `length ws`
+many-all : (w n : ℕ) (ws : List ℕ) → length ws ≤ n → many w n ws ≡ length (of_weight w 0 ws)
+many-all w n ws le = ap (λ l. length (of_weight w 0 l)) (take_of_length-le ws le)
+
+many-small : (w s : ℕ) (ws : List ℕ) → w ≤ 16 → length ws ≤ 256 → many w s ws ≤ 2 ^ 23
+many-small w s ws small few =
+    omega (of_weight-small w 0 (take s ws) small, length-take s ws, few)
+
+symbol-at : (w s r mb : ℕ) (ws : List ℕ) → get_elem? ws s ≡ some w → 1 ≤ w → w ≤ mb → r < 2 ^ (w - 1)
+    → get_or (codes 1 mb ws) (length (codes 1 (w - 1) ws) + many w s ws + r) 0 ≡ s
+symbol-at w s r mb ws is w1 w_le less =
+    let at : 1 + (w - 1) ≡ w = omega w1 in
+    let (inside, found) = of_weight-at w 0 s r ws is less in
+    let sum : length (codes 1 (w - 1) ws) + many w s ws + r ≡ length (codes 1 (w - 1) ws) + (many w s ws + r) = omega in
+    let there : get_or (of_weight (1 + (w - 1)) 0 ws) (many w s ws + r) 0 ≡ s = rw at (found ∙ omega) in
+    rw sum (codes-at 1 mb (w - 1) (many w s ws + r) ws (omega (w1, w_le)) (rw at inside) ∙ there)
+
+zeros : (n i : ℕ) → get_or {A = ℕ} (replicate n 0) i 0 ≡ 0
+unfolding replicate
+zeros zero i = refl
+zeros (suc n) zero = refl
+zeros (suc n) (suc i) = zeros n i
+
+mod _ where
+  unfolding of_weight
+
+  none-many : (w : ℕ) (ws : List ℕ) → many w 0 ws ≡ 0
+  none-many w ws = refl
+
+pub literals-codebook-counts-init : needs.literals-codebook-counts-init-goal
+literals-codebook-counts-init known w w1 w16 = zeros 16 w ∙ sym (none-many w known.args.weights.now)
+
+half : (w A : ℕ) → A ≡ 2 ^ 64 → w < 16 → (1 * 2 ^ w) % A / 2 ^ 1 ≤ 2 ^ 15
+half w A wide small =
+    let p : 2 ^ w ≤ 2 ^ 15 = pow-le-pow_right {n = 2} omega {i = w} {j = 15} (omega small) in
+    let m : (1 * 2 ^ w) % A ≤ 1 * 2 ^ w = mod-le _ _ in
+    omega (p, m)
+
+half-is : (w A : ℕ) → A ≡ 2 ^ 64 → 1 ≤ w → w < 16 → (1 * 2 ^ w) % A / 2 ^ 1 ≡ 2 ^ (w - 1)
+half-is zero A wide w1 small = absurd (omega w1)
+half-is (suc m) A wide w1 small =
+    let p : 2 ^ suc m ≤ 2 ^ 15 = pow-le-pow_right {n = 2} omega {i = suc m} {j = 15} (omega small) in
+    let whole : (1 * 2 ^ suc m) % A ≡ 1 * 2 ^ suc m = mod-eq_of_lt {n = 1 * 2 ^ suc m} {m = A} (omega (p, wide)) in
+    let at : suc m - 1 ≡ m = omega in
+    rw (whole, at) (omega (pow-suc 2 m))
+
+pub literals-codebook-overflow_add-count : needs.literals-codebook-overflow_add-count-goal
+literals-codebook-overflow_add-count known =
     let A = address_space known.target in
     let wide : A ≡ 2 ^ 64 = known.wide_words.address_space in
-    let (mb_is, mb11) = known.max_bits-max_bits.ensures.value in
-    let (len_is, old) = known.symbols.invariant in
-    let s = known.symbols.s in
-    let codes = known.symbols.codes in
-    let e = known.after-if-weight-ge1.entry in
-    let pushed : known.borrow-push.new ≡ codes ++ [ e ] = known.push.ensures.value in
-    let next : (s + 1) % A ≡ s + 1 = mod-eq_of_lt (omega (known.symbols-test.is, wide)) in
-    let fresh : 0 < e / 2 ^ 32 → Prefix c s (e % 2 ^ 32) (e / 2 ^ 32) =
-      elim known.after-if-weight-ge1.branch [
-        | inl way ↦ elim way.if-v-k.branch [
-            | inl way2 ↦ elim way2.after-if-first-max_bits.branch [
-                | inl way3 ↦ λ pos.
-                    let chain : e ≡ way.v.result + (way.k.result * 2 ^ 32) % A = way.entry-is ∙ way2.entry-is ∙ way3.entry-is in
-                    rw chain
-                      (entry-prefix c s known.weight-weight.result known.max_bits-max_bits.result way.k.result way.v.result
-                         way.shift.result way2.first.result ((1 * 2 ^ way.shift.result) % A) A mb_is mb11
-                         known.weight-weight.ensures.value way.if-weight-ge1.is way.if-weight-max_bits.is way.k.is way.shift.is
-                         wide way2.if-v-k.is (omega way.v.is) way2.first.is refl
-                         (way3.agrees.ensures.value way3.if-agrees.is))
-                | inr way3 ↦ λ pos. absurd (omega (pos, way.entry-is, way2.entry-is, way3.entry-is))
-              ]
-            | inr way2 ↦ λ pos. absurd (omega (pos, way.entry-is, way2.entry-is))
-          ]
-        | inr way ↦ λ pos. absurd (omega (pos, way.entry-is))
-      ] in
-    let len' : length (codes ++ [ e ]) ≡ s + 1 = rw (length-append codes [ e ], len_is) refl in
-    let at_s : get_or (codes ++ [ e ]) s 0 ≡ e =
-        let z : s - length codes ≡ 0 = omega len_is in
-        rw (get_or-append_right codes [ e ] 0 s (omega len_is), z) refl in
-    rw (pushed, next)
-      (len', λ j less pos.
-         let cases : (j < s) ⊎ (j ≡ s) = omega less in
+    let w = known.element-weights.value in
+    let w16 : w < 16 = known.if-w-ge16.is in
+    let h = half w A wide w16 in
+    let is : get_or known.counts.count w 0 ≡ known.element-count.value =
+        read-get_or known.counts.count w known.element-count.value (omega (known.ranges-counts.count-length, w16)) known.element-count.is in
+    let cases : (w ≡ 0) ⊎ (1 ≤ w) = omega in
+    elim cases [
+      | inl z ↦
+          let nil0 : (1 * 2 ^ w) % A / 2 ^ 1 ≡ 0 = rw (z, wide) omega in
+          rw nil0 (omega known.ranges-count.value)
+      | inr w1 ↦
+          let few = many-small w known.counts.s known.args.weights.now (omega w16) known.requires.1 in
+          let c = known.counts.invariant w w1 w16 in
+          omega (few, c, is, h, wide)
+    ]
+
+pub literals-codebook-counts-preserved : needs.literals-codebook-counts-preserved-goal
+literals-codebook-counts-preserved known w w1 w16 =
+    let ws = known.args.weights.now in
+    let A = address_space known.target in
+    let wide : A ≡ 2 ^ 64 = known.wide_words.address_space in
+    let x = known.element-weights.value in
+    let s = known.counts.s in
+    let next : (s + 1) % A ≡ suc s = mod-eq_of_lt (omega (known.counts-test.is, known.len.range)) ∙ omega in
+    let (one, two) = of_weight-step w 0 s x ws known.element-weights.is in
+    let old = known.counts.invariant w w1 w16 in
+    let add = known.element-count.value + (1 * 2 ^ x) % A / 2 ^ 1 in
+    let cases : (x ≡ w) ⊎ (x ≢ w) = ne-cases x w in
+    rw next (elim cases [
+      | inl same ↦
+          let is : get_or known.counts.count x 0 ≡ known.element-count.value =
+              read-get_or known.counts.count x known.element-count.value (omega (known.ranges-counts.count-length, known.if-w-ge16.is)) known.element-count.is in
+          let here : get_or (set known.counts.count x add) w 0 ≡ add =
+              rw (← same) (get_or-set_same known.counts.count x add 0 (omega (known.ranges-counts.count-length, known.if-w-ge16.is))) in
+          let h : (1 * 2 ^ x) % A / 2 ^ 1 ≡ 2 ^ (w - 1) = rw same (half-is w A wide w1 w16) in
+          let is' : get_or known.counts.count w 0 ≡ known.element-count.value = rw (← same) is in
+          here ∙ omega (h, one same, old, is')
+      | inr apart ↦ get_or-set-ne known.counts.count x w add 0 apart ∙ old ∙ sym (two apart)
+    ])
+
+pub literals-codebook-weights-init : needs.literals-codebook-weights-init-goal
+unfolding codes
+literals-codebook-weights-init known = (refl, λ w w1 less. absurd (omega (w1, less)))
+
+pub literals-codebook-overflow_add-first : needs.literals-codebook-overflow_add-first-goal
+literals-codebook-overflow_add-first known =
+    let ws = known.args.weights.now in
+    let wide = known.wide_words.address_space in
+    let w = known.weights.w in
+    let (mb11, few) = known.requires in
+    let w1 : 1 ≤ w = known.weights.is-between.0 in
+    let w12 : w < 12 = omega (known.weights-test.is, mb11) in
+    let is : get_or known.counts.count w 0 ≡ known.element-count.value =
+        read-get_or known.counts.count w known.element-count.value (omega (known.ranges-counts.count-length, w12)) known.element-count.is in
+    let c = known.counts.invariant w w1 (omega w12) in
+    let below = codes-small 1 (w - 1) ws (omega w12) in
+    let size : (w - 1) * (length ws * 2 ^ 15) ≤ 11 * (256 * 2 ^ 15) = grind (few, w12) in
+    omega (is, c, many-small w known.counts.s ws (omega w12) few, below, size, known.weights.invariant.0, wide)
+
+pub literals-codebook-weights-preserved : needs.literals-codebook-weights-preserved-goal
+literals-codebook-weights-preserved known =
+    let ws = known.args.weights.now in
+    let A = address_space known.target in
+    let wide = known.wide_words.address_space in
+    let w = known.weights.w in
+    let (mb11, few) = known.requires in
+    let (first_is, before) = known.weights.invariant in
+    let w1 : 1 ≤ w = known.weights.is-between.0 in
+    let w12 : w < 12 = omega (known.weights-test.is, mb11) in
+    let is : get_or known.counts.count w 0 ≡ known.element-count.value =
+        read-get_or known.counts.count w known.element-count.value (omega (known.ranges-counts.count-length, w12)) known.element-count.is in
+    let all : length (of_weight w 0 (take known.counts.s ws)) ≡ length (of_weight w 0 ws) =
+        many-all w known.counts.s ws (omega (known.counts-test.is, known.len.ensures.value)) in
+    let next : (w + 1) % A ≡ suc w = mod-eq_of_lt (omega (w12, wide)) ∙ omega in
+    let at : 1 + (w - 1) ≡ w = omega w1 in
+    let suc_at : suc w - 1 ≡ suc (w - 1) = omega w1 in
+    let more : length (codes 1 (suc (w - 1)) ws) ≡ length (codes 1 (w - 1) ws) + length (of_weight w 0 ws) =
+        codes-more 1 (w - 1) ws ∙ ap (λ v. length (codes 1 (w - 1) ws) + length (of_weight v 0 ws)) at in
+    rw next
+      (rw suc_at (omega (known.first.is, first_is, is, known.counts.invariant w w1 (omega w12), all, more)),
+       λ v v1 less.
+         let cases : (w ≡ v) ⊎ (w ≢ v) = ne-cases w v in
          elim cases [
-           | inl below ↦
-               let same : get_or (codes ++ [ e ]) j 0 ≡ get_or codes j 0 = get_or-append codes [ e ] 0 j (omega (below, len_is)) in
-               rw same (old j below (rw same at pos))
-           | inr here ↦ rw (here, at_s) (fresh (rw (here, at_s) at pos))
+           | inl same ↦ rw (← same)
+               (get_or-set_same known.weights.next w known.weights.first 0 (omega (known.ranges-weights.next-length, w12)) ∙ first_is)
+           | inr apart ↦ get_or-set-ne known.weights.next w v known.weights.first 0 apart ∙ before v v1 (below-of v w less apart)
          ])
+
+pub literals-codebook-symbols-init : needs.literals-codebook-symbols-init-goal
+literals-codebook-symbols-init known =
+    let ws = known.args.weights.now in
+    (λ w w1 le.
+       known.weights.invariant.1 w w1 (omega (le, known.weights-test.is))
+         ∙ omega (none-many w ws),
+     (length-replicate 256 0,
+      λ symbol less pos. absurd (omega (rw (zeros 256 symbol) at pos))))
+
+-- what the code reads from `next` for a symbol of weight w
+pub literals-codebook-overflow_add-next : needs.literals-codebook-overflow_add-next-goal
+literals-codebook-overflow_add-next known =
+    let ws = known.args.weights.now in
+    let wide = known.wide_words.address_space in
+    let w = known.element-weights.value in
+    let (mb11, few) = known.requires in
+    let w12 : w < 12 = omega (known.if-w-max_bits.is, mb11) in
+    let is : get_or known.symbols.next w 0 ≡ known.element-next.value =
+        read-get_or known.symbols.next w known.element-next.value (omega (known.ranges-symbols.next-length, w12)) known.element-next.is in
+    let n = known.symbols.invariant.0 w known.if-w-gt0.is known.if-w-max_bits.is in
+    let below = codes-small 1 (w - 1) ws (omega w12) in
+    let size : (w - 1) * (length ws * 2 ^ 15) ≤ 11 * (256 * 2 ^ 15) = grind (few, w12) in
+    let p : 2 ^ (w - 1) ≤ 2 ^ 10 = pow-le-pow_right {n = 2} omega {i = w - 1} {j = 10} (omega w12) in
+    let m : (1 * 2 ^ (w - 1)) % address_space known.target ≤ 1 * 2 ^ (w - 1) = mod-le _ _ in
+    omega (is, n, many-small w known.symbols.s ws (omega w12) few, below, size, p, m, wide)
+
+div-none : (v n : ℕ) → 0 < n → v / n ≡ 0 → v < n
+div-none v n pos zilch = grind (pos, zilch)
+
+code-small : (v k w mb A : ℕ) → A ≡ 2 ^ 64 → mb ≤ 11 → 1 ≤ w → k ≡ mb + 1 - w → v / 2 ^ k ≡ 0
+    → (v < 2 ^ k) × (v < 2048) × (v + (k * 2 ^ 32) % A < 2 ^ 64)
+code-small v k w mb A wide mb11 w1 k_is zilch =
+    let v_k = div-none v (2 ^ k) (two-pow-pos k) zilch in
+    let p : 2 ^ k ≤ 2 ^ 11 = pow-le-pow_right {n = 2} omega {i = k} {j = 11} (omega (k_is, w1, mb11)) in
+    let m : (k * 2 ^ 32) % A ≤ k * 2 ^ 32 = mod-le _ _ in
+    (v_k, omega (v_k, p), omega (v_k, p, m, k_is, w1, mb11))
+
+pub literals-codebook-overflow_add-codes : needs.literals-codebook-overflow_add-codes-goal
+literals-codebook-overflow_add-codes known =
+    let wide = known.wide_words.address_space in
+    let (_, _, small) = code-small known.v.result known.k.result known.element-weights.value known.args.max_bits
+        (address_space known.target) wide known.requires.0 known.if-w-gt0.is known.k.is known.if-v-ne0.is in
+    omega (small, wide)
+
+pub literals-codebook-cast-codes : needs.literals-codebook-cast-codes-goal
+literals-codebook-cast-codes known =
+    (code-small known.v.result known.k.result known.element-weights.value known.args.max_bits
+        (address_space known.target) known.wide_words.address_space known.requires.0 known.if-w-gt0.is known.k.is known.if-v-ne0.is).2
+
+pub literals-codebook-symbols-preserved : needs.literals-codebook-symbols-preserved-goal
+literals-codebook-symbols-preserved known =
+    let ws = known.args.weights.now in
+    let mb = known.args.max_bits in
+    let c : Code = (mb, ws, codes 1 mb ws) in
+    let A = address_space known.target in
+    let wide : A ≡ 2 ^ 64 = known.wide_words.address_space in
+    let (mb11, few) = known.requires in
+    let (nexts, (len, old)) = known.symbols.invariant in
+    let s = known.symbols.s in
+    let x = known.element-weights.value in
+    let s_in : s < length ws = omega (known.symbols-test.is, known.len-2.ensures.value) in
+    let suc_s : (s + 1) % A ≡ suc s = mod-eq_of_lt (omega (s_in, few, wide)) ∙ omega in
+    rw suc_s (elim known.after-if-w-gt0.branch [
+      | inl way ↦
+          let w1 : 1 ≤ x = way.if-w-gt0.is in
+          let x_le : x ≤ mb = way.if-w-max_bits.is in
+          let v = way.v.result in
+          let k = way.k.result in
+          let start = way.element-next.value in
+          let is : get_or known.symbols.next x 0 ≡ start =
+              read-get_or known.symbols.next x start (omega (known.ranges-symbols.next-length, x_le, mb11)) way.element-next.is in
+          let start_is : start ≡ length (codes 1 (x - 1) ws) + many x s ws = sym is ∙ nexts x w1 x_le in
+          let p : 2 ^ (x - 1) ≤ 2 ^ 10 = pow-le-pow_right {n = 2} omega {i = x - 1} {j = 10} (omega (x_le, mb11)) in
+          let power : (1 * 2 ^ (x - 1)) % A ≡ 2 ^ (x - 1) =
+              mod-eq_of_lt {n = 1 * 2 ^ (x - 1)} {m = A} (omega (p, wide)) ∙ omega in
+          let (v_k, v_small, _) = code-small v k x mb A wide mb11 w1 way.k.is way.if-v-ne0.is in
+          let pk : 2 ^ k ≤ 2 ^ 11 = pow-le-pow_right {n = 2} omega {i = k} {j = 11} (omega (way.k.is, w1, mb11)) in
+          let power_k : (1 * 2 ^ k) % A ≡ 2 ^ k = mod-eq_of_lt {n = 1 * 2 ^ k} {m = A} (omega (pk, wide)) ∙ omega in
+          let entry = v + (k * 2 ^ 32) % A in
+          let after = start + (1 * 2 ^ (x - 1)) % A in
+          let w_is : x ≡ get_or ws s 0 = sym (read-get_or ws s x s_in known.element-weights.is) in
+          let fresh : Prefix c s (entry % 2 ^ 32) (entry / 2 ^ 32) =
+              entry-prefix c s x mb k v (x - 1) start ((1 * 2 ^ (x - 1)) % A) A refl mb11 w_is w1 x_le way.k.is
+                (omega (way.k.is, w1, x_le)) wide (rw power_k v_k) v_small (sym way.if-v-start.is) refl
+                (λ r less. rw start_is (symbol-at x s r mb ws known.element-weights.is w1 x_le (rw power at less))) in
+          (λ w w1' le.
+             let (one, two) = of_weight-step w 0 s x ws known.element-weights.is in
+             let cases : (x ≡ w) ⊎ (x ≢ w) = ne-cases x w in
+             rw way.next-is (elim cases [
+               | inl same ↦
+                   let here : get_or (set known.symbols.next x after) w 0 ≡ after =
+                       rw (← same) (get_or-set_same known.symbols.next x after 0 (omega (known.ranges-symbols.next-length, x_le, mb11))) in
+                   let power' : (1 * 2 ^ (x - 1)) % A ≡ 2 ^ (w - 1) = rw (← same) power in
+                   let start' : start ≡ length (codes 1 (w - 1) ws) + many w s ws = rw (← same) start_is in
+                   here ∙ omega (power', start', one same)
+               | inr apart ↦
+                   get_or-set-ne known.symbols.next x w after 0 apart ∙ omega (nexts w w1' le, two apart)
+             ]),
+           (rw way.codes-is (length-set known.symbols.codes s entry ∙ len),
+           λ symbol less pos.
+             let cases : (s ≡ symbol) ⊎ (s ≢ symbol) = ne-cases s symbol in
+             let at : get_or known.after-if-w-gt0.codes symbol 0 ≡ get_or (set known.symbols.codes s entry) symbol 0 =
+                 ap (λ l. get_or l symbol 0) way.codes-is in
+             elim cases [
+               | inl same ↦
+                   let here : get_or known.after-if-w-gt0.codes symbol 0 ≡ entry =
+                       at ∙ rw (← same) (get_or-set_same known.symbols.codes s entry 0 (omega (len, s_in, few))) in
+                   rw (here, ← same) fresh
+               | inr apart ↦
+                   let here : get_or known.after-if-w-gt0.codes symbol 0 ≡ get_or known.symbols.codes symbol 0 =
+                       at ∙ get_or-set-ne known.symbols.codes s symbol entry 0 apart in
+                   rw here (old symbol less (rw here at pos))
+             ]))
+      | inr way ↦
+          (λ w w1 le.
+             let (one, two) = of_weight-step w 0 s x ws known.element-weights.is in
+             let apart : x ≢ w = elim way.not-then-w-gt0.branch [
+               | inl no0 ↦ λ same. omega (same, no0.if-w-gt0.is, w1)
+               | inr big ↦ λ same. omega (same, big.if-w-max_bits.is, le)
+             ] in
+             rw way.next-is (omega (nexts w w1 le, two apart)),
+           rw way.codes-is (len, old))
+    ])
+
+pub literals-codebook-returns : needs.literals-codebook-returns-goal
+literals-codebook-returns known words same = rw (← some-injective _ _ same) known.symbols.invariant.1
 
 -- ---- stream
 
@@ -245,37 +581,37 @@ one-more c part i x v k w found pre coded =
 pub literals-stream-fours-init : needs.literals-stream-fours-init-goal
 literals-stream-fours-init known =
     let part = known.args.part.now in
-    let buf = known.borrow-resize.new in
+    let buf = known.args.buffer.old in
     let n_is : known.len-len.result ≡ length part = known.len-len.ensures.value in
     let empty : drop known.len-len.result part ≡ [] = rw n_is (drop-length part) in
-    (omega n_is, omega, omega, two-pow-pos 0, rw (written-zero buf, empty) (coded-nil known.args.code.now))
+    (omega n_is, omega, omega, two-pow-pos 0, rw (written-zero buf, empty) (coded-nil known.args.codes.now))
 
 pub literals-stream-add-w1-requires : needs.literals-stream-add-w1-requires-goal
 literals-stream-add-w1-requires known =
     let (i_le, at_le, few, fits, coded) = known.fours.invariant in
-    let pa = code-of known.args.code.now known.args.codes.now known.element-part.value known.element-codes.value known.ka.result
-        known.requires known.ranges-part.value known.element-codes.is known.ka.is known.if-ka-eq0.is in
+    let pa = code-of known.args.codes.now known.fields_of-codes.words known.element-part.value known.element-codes-words.value known.ka.result
+        (rw known.fields_of-codes.is known.invariant_of-codes.right) known.ranges-part.value known.element-codes-words.is known.ka.is known.if-ka-eq0.is in
     (fits, pa.4, omega (few, pa.2))
 
 pub literals-stream-add-w2-requires : needs.literals-stream-add-w2-requires-goal
 literals-stream-add-w2-requires known =
     let (i_le, at_le, few, fits, coded) = known.fours.invariant in
-    let pa = code-of known.args.code.now known.args.codes.now known.element-part.value known.element-codes.value known.ka.result
-        known.requires known.ranges-part.value known.element-codes.is known.ka.is known.if-ka-eq0.is in
-    let pb = code-of known.args.code.now known.args.codes.now known.element-part-2.value known.element-codes-2.value known.kb.result
-        known.requires known.ranges-part-2.value known.element-codes-2.is known.kb.is known.if-kb-eq0.is in
+    let pa = code-of known.args.codes.now known.fields_of-codes.words known.element-part.value known.element-codes-words.value known.ka.result
+        (rw known.fields_of-codes.is known.invariant_of-codes.right) known.ranges-part.value known.element-codes-words.is known.ka.is known.if-ka-eq0.is in
+    let pb = code-of known.args.codes.now known.fields_of-codes.words known.element-part-2.value known.element-codes-words-2.value known.kb.result
+        (rw known.fields_of-codes.is known.invariant_of-codes.right) known.ranges-part-2.value known.element-codes-words-2.is known.kb.is known.if-kb-eq0.is in
     let (c1, f1, _) = known.add-w1.ensures.value in
     (f1, pb.4, omega (few, pa.2, pb.2, c1))
 
 pub literals-stream-add-w3-requires : needs.literals-stream-add-w3-requires-goal
 literals-stream-add-w3-requires known =
     let (i_le, at_le, few, fits, coded) = known.fours.invariant in
-    let pa = code-of known.args.code.now known.args.codes.now known.element-part.value known.element-codes.value known.ka.result
-        known.requires known.ranges-part.value known.element-codes.is known.ka.is known.if-ka-eq0.is in
-    let pb = code-of known.args.code.now known.args.codes.now known.element-part-2.value known.element-codes-2.value known.kb.result
-        known.requires known.ranges-part-2.value known.element-codes-2.is known.kb.is known.if-kb-eq0.is in
-    let pc = code-of known.args.code.now known.args.codes.now known.element-part-3.value known.element-codes-3.value known.kc.result
-        known.requires known.ranges-part-3.value known.element-codes-3.is known.kc.is known.if-kc-eq0.is in
+    let pa = code-of known.args.codes.now known.fields_of-codes.words known.element-part.value known.element-codes-words.value known.ka.result
+        (rw known.fields_of-codes.is known.invariant_of-codes.right) known.ranges-part.value known.element-codes-words.is known.ka.is known.if-ka-eq0.is in
+    let pb = code-of known.args.codes.now known.fields_of-codes.words known.element-part-2.value known.element-codes-words-2.value known.kb.result
+        (rw known.fields_of-codes.is known.invariant_of-codes.right) known.ranges-part-2.value known.element-codes-words-2.is known.kb.is known.if-kb-eq0.is in
+    let pc = code-of known.args.codes.now known.fields_of-codes.words known.element-part-3.value known.element-codes-words-3.value known.kc.result
+        (rw known.fields_of-codes.is known.invariant_of-codes.right) known.ranges-part-3.value known.element-codes-words-3.is known.kc.is known.if-kc-eq0.is in
     let (c1, f1, _) = known.add-w1.ensures.value in
     let (c2, f2, _) = known.add-w2.ensures.value in
     (f2, pc.4, omega (few, pa.2, pb.2, pc.2, c1, c2))
@@ -283,14 +619,14 @@ literals-stream-add-w3-requires known =
 pub literals-stream-add-w4-requires : needs.literals-stream-add-w4-requires-goal
 literals-stream-add-w4-requires known =
     let (i_le, at_le, few, fits, coded) = known.fours.invariant in
-    let pa = code-of known.args.code.now known.args.codes.now known.element-part.value known.element-codes.value known.ka.result
-        known.requires known.ranges-part.value known.element-codes.is known.ka.is known.if-ka-eq0.is in
-    let pb = code-of known.args.code.now known.args.codes.now known.element-part-2.value known.element-codes-2.value known.kb.result
-        known.requires known.ranges-part-2.value known.element-codes-2.is known.kb.is known.if-kb-eq0.is in
-    let pc = code-of known.args.code.now known.args.codes.now known.element-part-3.value known.element-codes-3.value known.kc.result
-        known.requires known.ranges-part-3.value known.element-codes-3.is known.kc.is known.if-kc-eq0.is in
-    let pd = code-of known.args.code.now known.args.codes.now known.element-part-4.value known.element-codes-4.value known.kd.result
-        known.requires known.ranges-part-4.value known.element-codes-4.is known.kd.is known.if-kd-eq0.is in
+    let pa = code-of known.args.codes.now known.fields_of-codes.words known.element-part.value known.element-codes-words.value known.ka.result
+        (rw known.fields_of-codes.is known.invariant_of-codes.right) known.ranges-part.value known.element-codes-words.is known.ka.is known.if-ka-eq0.is in
+    let pb = code-of known.args.codes.now known.fields_of-codes.words known.element-part-2.value known.element-codes-words-2.value known.kb.result
+        (rw known.fields_of-codes.is known.invariant_of-codes.right) known.ranges-part-2.value known.element-codes-words-2.is known.kb.is known.if-kb-eq0.is in
+    let pc = code-of known.args.codes.now known.fields_of-codes.words known.element-part-3.value known.element-codes-words-3.value known.kc.result
+        (rw known.fields_of-codes.is known.invariant_of-codes.right) known.ranges-part-3.value known.element-codes-words-3.is known.kc.is known.if-kc-eq0.is in
+    let pd = code-of known.args.codes.now known.fields_of-codes.words known.element-part-4.value known.element-codes-words-4.value known.kd.result
+        (rw known.fields_of-codes.is known.invariant_of-codes.right) known.ranges-part-4.value known.element-codes-words-4.is known.kd.is known.if-kd-eq0.is in
     let (c1, f1, _) = known.add-w1.ensures.value in
     let (c2, f2, _) = known.add-w2.ensures.value in
     let (c3, f3, _) = known.add-w3.ensures.value in
@@ -299,39 +635,39 @@ literals-stream-add-w4-requires known =
 pub literals-stream-flush-a5-requires : needs.literals-stream-flush-a5-requires-goal
 literals-stream-flush-a5-requires known =
     let (i_le, at_le, few, fits, coded) = known.fours.invariant in
-    let pa = code-of known.args.code.now known.args.codes.now known.element-part.value known.element-codes.value known.ka.result
-        known.requires known.ranges-part.value known.element-codes.is known.ka.is known.if-ka-eq0.is in
-    let pb = code-of known.args.code.now known.args.codes.now known.element-part-2.value known.element-codes-2.value known.kb.result
-        known.requires known.ranges-part-2.value known.element-codes-2.is known.kb.is known.if-kb-eq0.is in
-    let pc = code-of known.args.code.now known.args.codes.now known.element-part-3.value known.element-codes-3.value known.kc.result
-        known.requires known.ranges-part-3.value known.element-codes-3.is known.kc.is known.if-kc-eq0.is in
-    let pd = code-of known.args.code.now known.args.codes.now known.element-part-4.value known.element-codes-4.value known.kd.result
-        known.requires known.ranges-part-4.value known.element-codes-4.is known.kd.is known.if-kd-eq0.is in
+    let pa = code-of known.args.codes.now known.fields_of-codes.words known.element-part.value known.element-codes-words.value known.ka.result
+        (rw known.fields_of-codes.is known.invariant_of-codes.right) known.ranges-part.value known.element-codes-words.is known.ka.is known.if-ka-eq0.is in
+    let pb = code-of known.args.codes.now known.fields_of-codes.words known.element-part-2.value known.element-codes-words-2.value known.kb.result
+        (rw known.fields_of-codes.is known.invariant_of-codes.right) known.ranges-part-2.value known.element-codes-words-2.is known.kb.is known.if-kb-eq0.is in
+    let pc = code-of known.args.codes.now known.fields_of-codes.words known.element-part-3.value known.element-codes-words-3.value known.kc.result
+        (rw known.fields_of-codes.is known.invariant_of-codes.right) known.ranges-part-3.value known.element-codes-words-3.is known.kc.is known.if-kc-eq0.is in
+    let pd = code-of known.args.codes.now known.fields_of-codes.words known.element-part-4.value known.element-codes-words-4.value known.kd.result
+        (rw known.fields_of-codes.is known.invariant_of-codes.right) known.ranges-part-4.value known.element-codes-words-4.is known.kd.is known.if-kd-eq0.is in
     let (c1, f1, _) = known.add-w1.ensures.value in
     let (c2, f2, _) = known.add-w2.ensures.value in
     let (c3, f3, _) = known.add-w3.ensures.value in
     let (c4, f4, _) = known.add-w4.ensures.value in
-    let old : known.as_mut_slice.result.old ≡ known.fours.buffer = known.as_mut_slice.ensures.before in
-    (rw old (omega (known.if-at-len.is, known.len.ensures.value)), f4, omega (few, pa.2, pb.2, pc.2, pd.2, c1, c2, c3, c4))
+    let old : known.fours.buffer ≡ known.fours.buffer = refl in
+    (rw old (omega (known.if-at-len.is, known.len-2.ensures.value)), f4, omega (few, pa.2, pb.2, pc.2, pd.2, c1, c2, c3, c4))
 
 pub literals-stream-fours-preserved : needs.literals-stream-fours-preserved-goal
 literals-stream-fours-preserved known =
-    let c = known.args.code.now in
+    let c = known.args.codes.now in
     let part = known.args.part.now in
     let (i_le, at_le, few, fits, coded) = known.fours.invariant in
     let i = known.i.result in
-    let pa = code-of c known.args.codes.now known.element-part.value known.element-codes.value known.ka.result
-        known.requires known.ranges-part.value known.element-codes.is known.ka.is known.if-ka-eq0.is in
-    let pb = code-of c known.args.codes.now known.element-part-2.value known.element-codes-2.value known.kb.result
-        known.requires known.ranges-part-2.value known.element-codes-2.is known.kb.is known.if-kb-eq0.is in
-    let pc = code-of c known.args.codes.now known.element-part-3.value known.element-codes-3.value known.kc.result
-        known.requires known.ranges-part-3.value known.element-codes-3.is known.kc.is known.if-kc-eq0.is in
-    let pd = code-of c known.args.codes.now known.element-part-4.value known.element-codes-4.value known.kd.result
-        known.requires known.ranges-part-4.value known.element-codes-4.is known.kd.is known.if-kd-eq0.is in
-    let va = known.element-codes.value % ((1 * 2 ^ 32) % 2 ^ 64) in
-    let vb = known.element-codes-2.value % ((1 * 2 ^ 32) % 2 ^ 64) in
-    let vc = known.element-codes-3.value % ((1 * 2 ^ 32) % 2 ^ 64) in
-    let vd = known.element-codes-4.value % ((1 * 2 ^ 32) % 2 ^ 64) in
+    let pa = code-of c known.fields_of-codes.words known.element-part.value known.element-codes-words.value known.ka.result
+        (rw known.fields_of-codes.is known.invariant_of-codes.right) known.ranges-part.value known.element-codes-words.is known.ka.is known.if-ka-eq0.is in
+    let pb = code-of c known.fields_of-codes.words known.element-part-2.value known.element-codes-words-2.value known.kb.result
+        (rw known.fields_of-codes.is known.invariant_of-codes.right) known.ranges-part-2.value known.element-codes-words-2.is known.kb.is known.if-kb-eq0.is in
+    let pc = code-of c known.fields_of-codes.words known.element-part-3.value known.element-codes-words-3.value known.kc.result
+        (rw known.fields_of-codes.is known.invariant_of-codes.right) known.ranges-part-3.value known.element-codes-words-3.is known.kc.is known.if-kc-eq0.is in
+    let pd = code-of c known.fields_of-codes.words known.element-part-4.value known.element-codes-words-4.value known.kd.result
+        (rw known.fields_of-codes.is known.invariant_of-codes.right) known.ranges-part-4.value known.element-codes-words-4.is known.kd.is known.if-kd-eq0.is in
+    let va = known.element-codes-words.value % ((1 * 2 ^ 32) % 2 ^ 64) in
+    let vb = known.element-codes-words-2.value % ((1 * 2 ^ 32) % 2 ^ 64) in
+    let vc = known.element-codes-words-3.value % ((1 * 2 ^ 32) % 2 ^ 64) in
+    let vd = known.element-codes-words-4.value % ((1 * 2 ^ 32) % 2 ^ 64) in
     let buf = known.fours.buffer in
     let at = known.fours.at in
     let W = written buf at known.fours.word known.fours.count in
@@ -357,46 +693,46 @@ literals-stream-fours-preserved known =
     let s2 = one-more c part (i + 2) known.element-part-2.value vb known.kb.result Wa known.element-part-2.is pb (rw i3 s3) in
     let s1 = one-more c part (i + 1) known.element-part-3.value vc known.kc.result Wb known.element-part-3.is pc (rw i2 s2) in
     let s0 = one-more c part i known.element-part-4.value vd known.kd.result Wc known.element-part-4.is pd s1 in
-    let old : known.as_mut_slice.result.old ≡ buf = known.as_mut_slice.ensures.before in
+    let old : buf ≡ buf = refl in
     let a5 = known.flush-a5.result in
     let (p0, p1, p2, p3, p4, p5) = known.flush-a5.ensures.value in
-    let e5 : written known.borrow.new a5.0 a5.1 a5.2 ≡ written buf at w4.0 w4.1 = rw old at p4 in
-    let buf1 : known.borrow-as_mut_slice.new ≡ known.borrow.new = known.as_mut_slice.ensures.after ∙ known.end-value in
+    let e5 : written known.borrow-flush.new a5.0 a5.1 a5.2 ≡ written buf at w4.0 w4.1 = rw old at p4 in
+    let buf1 : known.borrow-flush.new ≡ known.borrow-flush.new = refl in
     let (c1, _, _) = known.add-w1.ensures.value in
     let (c2, _, _) = known.add-w2.ensures.value in
     let (c3, _, _) = known.add-w3.ensures.value in
     let (c4, _, _) = known.add-w4.ensures.value in
-    let len1 : length known.borrow-as_mut_slice.new ≡ length buf = rw (buf1, p3, old) refl in
+    let len1 : length known.borrow-flush.new ≡ length buf = rw (buf1, p3, old) refl in
     (omega (known.i.is, i_le),
-     rw len1 (omega (p0, c1, c2, c3, c4, few, pa.2, pb.2, pc.2, pd.2, known.if-at-len.is, known.len.ensures.value)),
+     rw len1 (omega (p0, c1, c2, c3, c4, few, pa.2, pb.2, pc.2, pd.2, known.if-at-len.is, known.len-2.ensures.value)),
      omega p1, p2,
      rw (buf1, e5, chain) s0)
 
 pub literals-stream-add-w1-2-requires : needs.literals-stream-add-w1-2-requires-goal
 literals-stream-add-w1-2-requires known =
     let (i_le, at_le, few, fits, coded) = known.ones.invariant in
-    let pa = code-of known.args.code.now known.args.codes.now known.element-part.value known.element-codes.value known.ka.result
-        known.requires known.ranges-part.value known.element-codes.is known.ka.is known.if-ka-eq0-2.is in
+    let pa = code-of known.args.codes.now known.fields_of-codes.words known.element-part.value known.element-codes-words.value known.ka.result
+        (rw known.fields_of-codes.is known.invariant_of-codes.right) known.ranges-part.value known.element-codes-words.is known.ka.is known.if-ka-eq0-2.is in
     (fits, pa.4, omega (few, pa.2))
 
 pub literals-stream-flush-a2-requires : needs.literals-stream-flush-a2-requires-goal
 literals-stream-flush-a2-requires known =
     let (i_le, at_le, few, fits, coded) = known.ones.invariant in
-    let pa = code-of known.args.code.now known.args.codes.now known.element-part.value known.element-codes.value known.ka.result
-        known.requires known.ranges-part.value known.element-codes.is known.ka.is known.if-ka-eq0-2.is in
+    let pa = code-of known.args.codes.now known.fields_of-codes.words known.element-part.value known.element-codes-words.value known.ka.result
+        (rw known.fields_of-codes.is known.invariant_of-codes.right) known.ranges-part.value known.element-codes-words.is known.ka.is known.if-ka-eq0-2.is in
     let (c1, f1, _) = known.add-w1-2.ensures.value in
-    let old : known.as_mut_slice-2.result.old ≡ known.ones.buffer = known.as_mut_slice-2.ensures.before in
-    (rw old (omega (known.if-at-len-2.is, known.len-2.ensures.value)), f1, omega (few, pa.2, c1))
+    let old : known.ones.buffer ≡ known.ones.buffer = refl in
+    (rw old (omega (known.if-at-len-2.is, known.len-3.ensures.value)), f1, omega (few, pa.2, c1))
 
 pub literals-stream-ones-preserved : needs.literals-stream-ones-preserved-goal
 literals-stream-ones-preserved known =
-    let c = known.args.code.now in
+    let c = known.args.codes.now in
     let part = known.args.part.now in
     let (i_le, at_le, few, fits, coded) = known.ones.invariant in
     let i = known.i.result in
-    let pa = code-of c known.args.codes.now known.element-part.value known.element-codes.value known.ka.result
-        known.requires known.ranges-part.value known.element-codes.is known.ka.is known.if-ka-eq0-2.is in
-    let va = known.element-codes.value % ((1 * 2 ^ 32) % 2 ^ 64) in
+    let pa = code-of c known.fields_of-codes.words known.element-part.value known.element-codes-words.value known.ka.result
+        (rw known.fields_of-codes.is known.invariant_of-codes.right) known.ranges-part.value known.element-codes-words.is known.ka.is known.if-ka-eq0-2.is in
+    let va = known.element-codes-words.value % ((1 * 2 ^ 32) % 2 ^ 64) in
     let buf = known.ones.buffer in
     let at = known.ones.at in
     let W = written buf at known.ones.word known.ones.count in
@@ -404,21 +740,25 @@ literals-stream-ones-preserved known =
     let e1 = written-add buf at known.ones.word known.ones.count w1.0 w1.1 known.ka.result va known.add-w1-2.ensures.value.2 in
     let i1 : drop (i + 1) part ≡ drop known.ones.i part = ap (λ k. drop k part) (omega (known.i.is, known.ones-test.is)) in
     let s0 = one-more c part i known.element-part.value va known.ka.result W known.element-part.is pa (rw i1 coded) in
-    let old : known.as_mut_slice-2.result.old ≡ buf = known.as_mut_slice-2.ensures.before in
+    let old : buf ≡ buf = refl in
     let a2 = known.flush-a2.result in
     let (p0, p1, p2, p3, p4, p5) = known.flush-a2.ensures.value in
-    let e2 : written known.borrow.new a2.0 a2.1 a2.2 ≡ written buf at w1.0 w1.1 = rw old at p4 in
-    let buf1 : known.borrow-as_mut_slice-2.new ≡ known.borrow.new = known.as_mut_slice-2.ensures.after ∙ known.end-value in
+    let e2 : written known.borrow-flush-2.new a2.0 a2.1 a2.2 ≡ written buf at w1.0 w1.1 = rw old at p4 in
+    let buf1 : known.borrow-flush-2.new ≡ known.borrow-flush-2.new = refl in
     let (c1, _, _) = known.add-w1-2.ensures.value in
-    let len1 : length known.borrow-as_mut_slice-2.new ≡ length buf = rw (buf1, p3, old) refl in
+    let len1 : length known.borrow-flush-2.new ≡ length buf = rw (buf1, p3, old) refl in
     (omega (known.i.is, i_le),
-     rw len1 (omega (p0, c1, few, pa.2, known.if-at-len-2.is, known.len-2.ensures.value)),
+     rw len1 (omega (p0, c1, few, pa.2, known.if-at-len-2.is, known.len-3.ensures.value)),
      omega p1, p2,
      rw (buf1, e2, e1) s0)
 
+which-le : {c a v : ℕ} → ((c ≤ 0) × (v ≡ a)) ⊎ ((0 < c) × (v ≡ a + 1)) → v ≤ a + 1
+which-le (inl w) = omega w.1
+which-le (inr w) = omega w.1
+
 pub literals-stream-returns : needs.literals-stream-returns-goal
-literals-stream-returns known bytes same =
-    let c = known.args.code.now in
+literals-stream-returns known size same =
+    let c = known.args.codes.now in
     let part = known.args.part.now in
     let (i_le, at_le, few, fits, coded) = known.ones.invariant in
     let zero : known.ones.i ≡ 0 = omega known.ones-test.is in
@@ -429,13 +769,11 @@ literals-stream-returns known bytes same =
     let w1 = known.add-w1-3.result in
     let e1 : written buf at w1.0 w1.1 ≡ W ++ [ 1 ] =
         rw lsb-one at (written-add buf at known.ones.word known.ones.count w1.0 w1.1 1 1 known.add-w1-3.ensures.value.2) in
-    let old : known.as_mut_slice-3.result.old ≡ buf = known.as_mut_slice-3.ensures.before in
+    let old : buf ≡ buf = refl in
     let a = known.flush-end.result in
     let (p0, p1, p2, p3, p4, p5) = known.flush-end.ensures.value in
-    let B = known.borrow.new in
+    let B = known.borrow-flush-3.new in
     let e2 : written B a.0 a.1 a.2 ≡ W ++ [ 1 ] = rw old at p4 ∙ e1 in
-    let bufB : known.borrow-as_mut_slice-3.new ≡ B = known.as_mut_slice-3.ensures.after ∙ known.end-value in
-    let out : known.borrow-truncate.new ≡ take known.if-left-gt0.value B = rw bufB at known.truncate.ensures.keeps in
     let which : ((a.2 ≤ 0) × (known.if-left-gt0.value ≡ a.0)) ⊎ ((0 < a.2) × (known.if-left-gt0.value ≡ a.0 + 1)) =
       elim known.if-left-gt0.branch [
         | inl way ↦ inr (way.if-left-gt0.is, way.value-is)
@@ -443,39 +781,32 @@ literals-stream-returns known bytes same =
       ] in
     let (c1, _, _) = known.add-w1-3.ensures.value in
     let lenB : length B ≡ length buf = p3 ∙ ap length old in
-    let inside : a.0 + 1 ≤ length B = rw lenB (omega (p0, c1, few, known.if-at-len-3.is, known.len-3.ensures.value)) in
+    let inside : a.0 + 1 ≤ length B = rw lenB (omega (p0, c1, few, known.if-at-len-3.is, known.len-4.ensures.value)) in
     let packed = closed B a.0 a.1 a.2 known.if-left-gt0.value W (omega p1) p2
-        (bytes-of B known.ranges-returned-value.value-items) inside p5 which e2 in
-    let is_bytes : known.borrow-truncate.new ≡ bytes = some-injective _ _ same in
-    (W, all, sym is_bytes ∙ out ∙ packed)
-
-pub literals-checked-overflow_add-first : needs.literals-checked-overflow_add-first-goal
-literals-checked-overflow_add-first known =
-    let wide = known.wide_words.address_space in
-    let (mb_is, mb11) = known.max_bits-max_bits.ensures.value in
-    let ps : 2 ^ known.shift.result ≤ 2 ^ 10 =
-        pow-le-pow_right {n = 2} omega {i = known.shift.result} {j = 10}
-          (omega (known.shift.is, known.k.is, known.if-weight-ge1.is, mb11)) in
-    let f_le : known.first.result ≤ known.v.result * 2 ^ known.shift.result = rw known.first.is (mod-le _ _) in
-    let c_le : (1 * 2 ^ known.shift.result) % address_space known.target ≤ 1 * 2 ^ known.shift.result = mod-le _ _ in
-    let v_small : known.v.result < 2048 = omega known.v.is in
-    let pv : known.v.result * 2 ^ known.shift.result ≤ 2047 * 2 ^ 10 = grind (v_small, ps) in
-    grind (f_le, c_le, ps, pv, wide)
-
-pub literals-checked-agrees-requires : needs.literals-checked-agrees-requires-goal
-literals-checked-agrees-requires known =
-    let (mb_is, mb11) = known.max_bits-max_bits.ensures.value in
-    let pm : 2 ^ known.max_bits-max_bits.result ≤ 2 ^ 11 =
-        pow-le-pow_right {n = 2} omega {i = known.max_bits-max_bits.result} {j = 11} mb11 in
-    let m_le : (1 * 2 ^ known.max_bits-max_bits.result) % address_space known.target ≤ 1 * 2 ^ known.max_bits-max_bits.result =
-        mod-le _ _ in
-    let top = known.if-first-max_bits.is in
-    (rw (← mb_is) (grind (top, m_le)), grind (top, m_le, pm))
+        (bytes-of B known.ranges-returned-buffer.buffer-items) inside p5 which e2 in
+    let is_size : known.if-left-gt0.value ≡ size = some-injective _ _ same in
+    let bufB : known.args.buffer.new ≡ B = known.end-buffer in
+    rw (← is_size, bufB) (omega (which-le which, inside), W, all, packed)
 
 -- ---- the block
 
--- 3.1.1.3.1: a Compressed_Literals_Block with Size_Format f, whose header gives the literals' count
--- and the size of the tree's description and the streams after it
+-- 3.1.1.3.1: a Compressed_Literals_Block (kind 2) or a Treeless_Literals_Block (3) with Size_Format f, whose
+-- header gives the literals' count and the size of the tree's description, if any, and the streams after it
+pub huffman-block : (kind f k hv : ℕ) (c : Code) (desc rest lits tail : List ℕ) (previous : Option Code)
+    → (kind <? 2) ≡ false
+    → (sizes f).1 ≡ suc k → hv < 256 ^ suc k
+    → hv % 256 % 4 ≡ kind → hv % 256 / 4 % 4 ≡ f
+    → hv / 2 ^ 4 % 2 ^ (sizes f).2 ≡ length lits
+    → hv / 2 ^ (4 + (sizes f).2) ≡ length (desc ++ rest)
+    → tree_of kind previous (desc ++ rest) ≡ some (some c, rest)
+    → (if (sizes f).0 == 1 then lit_stream c rest (length lits) else four_streams c rest (length lits)) ≡ some lits
+    → literals previous (little_endian (suc k) hv ++ ((desc ++ rest) ++ tail)) ≡ some ((lits, some c), tail)
+unfolding and_then with if◌then◌else◌
+huffman-block kind f k hv c desc rest lits tail previous coded hs big kind_is fmt regen comp tr streams =
+    let body = desc ++ rest in
+    rw (first-byte k hv (body ++ tail), kind_is, coded, fmt, hs, number-little_endian (suc k) hv (body ++ tail) big,
+        regen, comp, bytes-front body tail, tr, streams) refl
+
 literals-block : (f k hv : ℕ) (c : Code) (desc rest lits tail : List ℕ) (previous : Option Code)
     → (sizes f).1 ≡ suc k → hv < 256 ^ suc k
     → hv % 256 % 4 ≡ 2 → hv % 256 / 4 % 4 ≡ f
@@ -486,13 +817,11 @@ literals-block : (f k hv : ℕ) (c : Code) (desc rest lits tail : List ℕ) (pre
     → literals previous (little_endian (suc k) hv ++ ((desc ++ rest) ++ tail)) ≡ some ((lits, some c), tail)
 unfolding and_then with if◌then◌else◌
 literals-block f k hv c desc rest lits tail previous hs big kind fmt regen comp tr streams =
-    let body = desc ++ rest in
-    let notraw : (hv % 256 % 4 <? 2) ≡ false = grind kind in
-    rw (first-byte k hv (body ++ tail), notraw, kind, fmt, hs, number-little_endian (suc k) hv (body ++ tail) big,
-        regen, comp, bytes-front body tail, tree-append desc rest c tr, streams) refl
+    huffman-block 2 f k hv c desc rest lits tail previous refl hs big kind fmt regen comp
+      (rw (tree-append desc rest c tr) refl) streams
 
 -- 3.1.1.3.1.6: the Jump_Table, then the 4 streams
-four-read : (c : Code) (n : ℕ) (s1 s2 s3 s4 l1 l2 l3 l4 : List ℕ)
+pub four-read : (c : Code) (n : ℕ) (s1 s2 s3 s4 l1 l2 l3 l4 : List ℕ)
     → 3 * ((n + 3) / 4) ≤ n
     → length s1 < 65536 → length s2 < 65536 → length s3 < 65536
     → lit_stream c s1 ((n + 3) / 4) ≡ some l1 → lit_stream c s2 ((n + 3) / 4) ≡ some l2
@@ -508,7 +837,7 @@ four-read c n s1 s2 s3 s4 l1 l2 l3 l4 le b1 b2 b3 r1 r2 r3 r4 =
         bytes-front s2 (s3 ++ s4), r2, bytes-front s3 s4, r3, r4) refl
 
 -- the four parts of a list, the first three of a items
-split4 : (l : List ℕ) (a : ℕ) → 3 * a ≤ length l
+pub split4 : (l : List ℕ) (a : ℕ) → 3 * a ≤ length l
     → ((take a l ++ drop a (take (2 * a) l)) ++ drop (2 * a) (take (3 * a) l)) ++ drop (3 * a) l ≡ l
 split4 l a le =
     let t2 : take a (take (2 * a) l) ≡ take a l = take-take a (2 * a) l ∙ ap (λ m. take m l) (min-eq_left (omega)) in
@@ -519,14 +848,20 @@ split4 l a le =
     rw (two, three) (take-append-drop (3 * a) l)
 
 -- the literals' count, the sizes and the header of Size_Format 0
+pub part-length : {part all : List ℕ} {n : ℕ} → part ≡ take n all → n ≤ length all → length part ≡ n
+part-length {all} {n} is inside = ap length is ∙ length-take_of_le n all inside
+
 pub literals-one_stream-returns : needs.literals-one_stream-returns-goal
 unfolding if◌then◌else◌
-literals-one_stream-returns known out same tail =
-    let c = known.args.code.now in
+literals-one_stream-returns known =
+    let old = known.args.out.old in
+    let c = known.args.codes.now in
     let lits = known.args.lits.now in
     let desc = known.args.desc.now in
-    let s = known.in_ok-s.field-0 in
-    let (w, coded, s_is) = known.stream-s.ensures.value s known.in_ok-s.is in
+    let s = known.index.result.now in
+    let (s_in, w, coded, s_was) = known.stream-s.ensures.value known.in_ok-s.field-0 known.in_ok-s.is in
+    let s_is : s ≡ pack w = known.index.ensures.value ∙ s_was in
+    let s_len : length s ≡ known.in_ok-s.field-0 = part-length known.index.ensures.value s_in in
     let n = known.len-n.result in
     let n_is : n ≡ length lits = known.len-n.ensures.value in
     let st : lit_stream c s (length lits) ≡ some lits = rw s_is (coded-stream c lits w coded) in
@@ -534,33 +869,32 @@ literals-one_stream-returns known out same tail =
     let wide = known.wide_words.address_space in
     let size = known.size.result in
     let size_is : size ≡ length (desc ++ s) =
-        rw (length-append desc s) (omega (known.size.is, known.len.ensures.value, known.len-2.ensures.value)) in
+        rw (length-append desc s) (omega (known.size.is, known.len.ensures.value, s_len)) in
     let m14 : (size * 2 ^ 14) % A ≡ size * 16384 = mod-eq_of_lt {n = size * 2 ^ 14} {m = A} (grind (known.if-size-ge1024.is, wide)) ∙ grind in
     let hv = 2 + 16 * n + size * 16384 in
-    let header : known.borrow-put.new ≡ little_endian 3 hv =
-        rw (known.with_capacity-out.ensures.value, m14, front-nil) at known.put.ensures.value in
-    let d_is : known.deref.result.now ≡ s = known.deref.ensures.value in
-    let all : out ≡ (little_endian 3 hv ++ desc) ++ s =
-        sym (some-injective _ _ same)
-          ∙ rw (equal_appends known.extend_from_slice-2.ensures.value, equal_appends known.extend_from_slice.ensures.value,
-                header, d_is) refl in
+    let header : known.borrow-put.new ≡ old ++ little_endian 3 hv = rw m14 at known.put.ensures.value in
+    let bytes = (little_endian 3 hv ++ desc) ++ s in
+    let all : known.args.out.new ≡ old ++ bytes =
+        rw (equal_appends known.extend_from_slice-2.ensures.value, equal_appends known.extend_from_slice.ensures.value,
+            header) (simp (append_assoc)) in
     let few = known.if-n-ge1024.is in
     let small = known.if-size-ge1024.is in
-    (c, λ previous.
-       rw (all, append_assoc (little_endian 3 hv) desc s, append_assoc (little_endian 3 hv) (desc ++ s) tail)
+    (bytes, all, λ tail. (c, λ previous.
+       rw (append_assoc (little_endian 3 hv) desc s, append_assoc (little_endian 3 hv) (desc ++ s) tail)
          (literals-block 0 2 hv c desc s lits tail previous refl (omega (few, small))
-            (omega) (omega) (omega (few, n_is)) (omega (few, small, size_is)) known.requires.0 st))
+            (omega) (omega) (omega (few, n_is)) (omega (few, small, size_is)) known.requires st)))
 
 
-nine : (h d j1 j2 j3 a b c e t : List ℕ)
-    → ((((((((h ++ d) ++ j1) ++ j2) ++ j3) ++ a) ++ b) ++ c) ++ e) ++ t
-      ≡ h ++ ((d ++ (j1 ++ (j2 ++ (j3 ++ (a ++ (b ++ (c ++ e))))))) ++ t)
-nine h d j1 j2 j3 a b c e t = simp (append_assoc)
+pub nine : (o h d j1 j2 j3 a b c e : List ℕ)
+    → (((((((((o ++ h) ++ d) ++ j1) ++ j2) ++ j3) ++ a) ++ b) ++ c) ++ e)
+      ≡ o ++ (h ++ (d ++ (j1 ++ (j2 ++ (j3 ++ (a ++ (b ++ (c ++ e))))))))
+nine o h d j1 j2 j3 a b c e = simp (append_assoc)
 
 pub literals-four_streams-returns : needs.literals-four_streams-returns-goal
 unfolding if◌then◌else◌
-literals-four_streams-returns known out same tail =
-    let c = known.args.code.now in
+literals-four_streams-returns known =
+    let old = known.args.out.old in
+    let c = known.args.codes.now in
     let lits = known.args.lits.now in
     let desc = known.args.desc.now in
     let n = known.len-n.result in
@@ -569,18 +903,26 @@ literals-four_streams-returns known out same tail =
     let seg_is : seg ≡ (n + 3) / 4 = known.segment.is in
     let A = address_space known.target in
     let wide = known.wide_words.address_space in
-    let s1 = known.in_ok-s1.field-0 in
-    let s2 = known.in_ok-s2.field-0 in
-    let s3 = known.in_ok-s3.field-0 in
-    let s4 = known.in_ok-s4.field-0 in
+    let s1 = known.index-5.result.now in
+    let s2 = known.index-6.result.now in
+    let s3 = known.index-7.result.now in
+    let s4 = known.index-8.result.now in
     let p1 = known.index.result.now in
     let p2 = known.index-2.result.now in
     let p3 = known.index-3.result.now in
     let p4 = known.index-4.result.now in
-    let (w1, c1, e1) = known.stream-s1.ensures.value s1 known.in_ok-s1.is in
-    let (w2, c2, e2) = known.stream-s2.ensures.value s2 known.in_ok-s2.is in
-    let (w3, c3, e3) = known.stream-s3.ensures.value s3 known.in_ok-s3.is in
-    let (w4, c4, e4) = known.stream-s4.ensures.value s4 known.in_ok-s4.is in
+    let (i1, w1, c1, t1) = known.stream-s1.ensures.value known.in_ok-s1.field-0 known.in_ok-s1.is in
+    let e1 : s1 ≡ pack w1 = known.index-5.ensures.value ∙ t1 in
+    let n1 : length s1 ≡ known.in_ok-s1.field-0 = part-length known.index-5.ensures.value i1 in
+    let (i2, w2, c2, t2) = known.stream-s2.ensures.value known.in_ok-s2.field-0 known.in_ok-s2.is in
+    let e2 : s2 ≡ pack w2 = known.index-6.ensures.value ∙ t2 in
+    let n2 : length s2 ≡ known.in_ok-s2.field-0 = part-length known.index-6.ensures.value i2 in
+    let (i3, w3, c3, t3) = known.stream-s3.ensures.value known.in_ok-s3.field-0 known.in_ok-s3.is in
+    let e3 : s3 ≡ pack w3 = known.index-7.ensures.value ∙ t3 in
+    let n3 : length s3 ≡ known.in_ok-s3.field-0 = part-length known.index-7.ensures.value i3 in
+    let (i4, w4, c4, t4) = known.stream-s4.ensures.value known.in_ok-s4.field-0 known.in_ok-s4.is in
+    let e4 : s4 ≡ pack w4 = known.index-8.ensures.value ∙ t4 in
+    let n4 : length s4 ≡ known.in_ok-s4.field-0 = part-length known.index-8.ensures.value i4 in
     let p1_is : p1 ≡ take seg lits = known.index.ensures.value in
     let p2_is : p2 ≡ drop seg (take (2 * seg) lits) = known.index-2.ensures.value in
     let p3_is : p3 ≡ drop (2 * seg) (take (3 * seg) lits) = known.index-3.ensures.value in
@@ -596,27 +938,24 @@ literals-four_streams-returns known out same tail =
     let r2 : lit_stream c s2 ((n + 3) / 4) ≡ some p2 = rw (e2, ← len2) (coded-stream c p2 w2 c2) in
     let r3 : lit_stream c s3 ((n + 3) / 4) ≡ some p3 = rw (e3, ← len3) (coded-stream c p3 w3 c3) in
     let r4 : lit_stream c s4 (n - 3 * ((n + 3) / 4)) ≡ some p4 = rw (e4, ← len4) (coded-stream c p4 w4 c4) in
-    let b1 : length s1 < 65536 = omega (known.len.ensures.value, known.if-len-ge65536.is) in
-    let b2 : length s2 < 65536 =
-        omega (known.len-else-len-ge65536.ensures.value, known.if-len-ge65536-else-len-ge65536.is) in
-    let b3 : length s3 < 65536 =
-        omega (known.len-else-len-ge65536-2.ensures.value, known.if-len-ge65536-else-len-ge65536-2.is) in
+    let b1 : length s1 < 65536 = omega (n1, known.if-s1-ge65536.is) in
+    let b2 : length s2 < 65536 = omega (n2, known.if-s2-ge65536.is) in
+    let b3 : length s3 < 65536 = omega (n3, known.if-s3-ge65536.is) in
     let all_lits : ((p1 ++ p2) ++ p3) ++ p4 ≡ lits = rw (p1_is, p2_is, p3_is, p4_is) (split4 lits seg le3) in
     let rest = little_endian 2 (length s1) ++ (little_endian 2 (length s2) ++ (little_endian 2 (length s3)
         ++ (s1 ++ (s2 ++ (s3 ++ s4))))) in
     let read = four-read c n s1 s2 s3 s4 p1 p2 p3 p4 (omega (seg_is, le3, n_is)) b1 b2 b3 r1 r2 r3 r4 in
     let streams : four_streams c rest (length lits) ≡ some lits = rw (n_is, all_lits) at read in
-    let body : known.borrow-extend_from_slice-5.new
+    let body : known.args.out.new
         ≡ ((((((((known.after-if-n-lt16384.out ++ desc) ++ little_endian 2 (length s1)) ++ little_endian 2 (length s2))
             ++ little_endian 2 (length s3)) ++ s1) ++ s2) ++ s3) ++ s4) =
         rw (equal_appends known.extend_from_slice-5.ensures.value, equal_appends known.extend_from_slice-4.ensures.value,
             equal_appends known.extend_from_slice-3.ensures.value, equal_appends known.extend_from_slice-2.ensures.value,
             known.put-4.ensures.value, known.put-3.ensures.value, known.put-2.ensures.value,
             equal_appends known.extend_from_slice.ensures.value,
-            known.deref.ensures.value, known.deref-2.ensures.value, known.deref-3.ensures.value, known.deref-4.ensures.value,
-            known.len-7.ensures.value, known.len-8.ensures.value, known.len-9.ensures.value) refl in
-    let whole : out ++ tail ≡ known.after-if-n-lt16384.out ++ ((desc ++ rest) ++ tail) =
-        ap (λ l. l ++ tail) (sym (some-injective _ _ same) ∙ body) ∙ nine _ _ _ _ _ _ _ _ _ tail in
+            n1, n2, n3) refl in
+    let whole : (h : List ℕ) → known.after-if-n-lt16384.out ≡ old ++ h → known.args.out.new ≡ old ++ (h ++ (desc ++ rest)) =
+        λ h is. body ∙ rw is (nine old h desc _ _ _ _ _ _ _) in
     let size = known.size.result in
     let len_rest : length rest ≡ 6 + length s1 + length s2 + length s3 + length s4 =
         rw (length-append (little_endian 2 (length s1)) _, length-append (little_endian 2 (length s2)) _,
@@ -624,64 +963,78 @@ literals-four_streams-returns known out same tail =
             length-little_endian 2 (length s1), length-little_endian 2 (length s2), length-little_endian 2 (length s3)) omega in
     let size_is : size ≡ length (desc ++ rest) =
         rw (length-append desc rest, len_rest)
-          (omega (known.size.is, known.len-2.ensures.value, known.len-3.ensures.value, known.len-4.ensures.value,
-                  known.len-5.ensures.value, known.len-6.ensures.value)) in
+          (omega (known.size.is, known.len-2.ensures.value, n1, n2, n3, n4)) in
     let few = known.if-n-gt131072.is in
-    (c, λ previous. rw whole (elim known.after-if-n-lt16384.branch [
+    elim known.after-if-n-lt16384.branch [
         | inl way ↦
             let m18 : (size * 2 ^ 18) % A ≡ size * 262144 =
                 mod-eq_of_lt {n = size * 2 ^ 18} {m = A} (grind (way.if-size-lt16384.is, wide)) ∙ grind in
             let hv = 10 + 16 * n + size * 262144 in
-            let h : known.after-if-n-lt16384.out ≡ little_endian 4 hv =
-                way.out-is ∙ rw (known.with_capacity-out.ensures.value, m18, front-nil) at way.put.ensures.value in
+            let h : known.after-if-n-lt16384.out ≡ old ++ little_endian 4 hv =
+                way.out-is ∙ rw m18 at way.put.ensures.value in
             let small = way.if-size-lt16384.is in
             let fewer = way.if-n-lt16384.is in
-            rw h (literals-block 2 3 hv c desc rest lits tail previous refl (omega (small, fewer))
-                    (omega) (omega) (omega (fewer, n_is)) (omega (small, size_is)) known.requires.0 streams)
+            (little_endian 4 hv ++ (desc ++ rest), whole _ h, λ tail. (c, λ previous.
+              rw (append_assoc (little_endian 4 hv) (desc ++ rest) tail)
+                (literals-block 2 3 hv c desc rest lits tail previous refl (omega (small, fewer))
+                    (omega) (omega) (omega (fewer, n_is)) (omega (small, size_is)) known.requires streams)))
         | inr way ↦
             let small = way.if-size-ge262144.is in
             let m22 : (size * 2 ^ 22) % A ≡ size * 4194304 =
                 mod-eq_of_lt {n = size * 2 ^ 22} {m = A} (grind (small, wide)) ∙ grind in
             let hv = 14 + 16 * n + size * 4194304 in
-            let h : known.after-if-n-lt16384.out ≡ little_endian 5 hv =
-                way.out-is ∙ rw (known.with_capacity-out.ensures.value, m22, front-nil) at way.put-else-n-lt16384.ensures.value in
-            rw h (literals-block 3 4 hv c desc rest lits tail previous refl (omega (small, few))
-                    (omega) (omega) (omega (few, n_is)) (omega (small, few, size_is)) known.requires.0 streams)
-      ]))
+            let h : known.after-if-n-lt16384.out ≡ old ++ little_endian 5 hv =
+                way.out-is ∙ rw m22 at way.put-else-n-lt16384.ensures.value in
+            (little_endian 5 hv ++ (desc ++ rest), whole _ h, λ tail. (c, λ previous.
+              rw (append_assoc (little_endian 5 hv) (desc ++ rest) tail)
+                (literals-block 3 4 hv c desc rest lits tail previous refl (omega (small, few))
+                    (omega) (omega) (omega (few, n_is)) (omega (small, few, size_is)) known.requires streams)))
+      ]
 
 -- ---- compressed
 
+pub literals-codes_of-returns : needs.literals-codes_of-returns-goal
+literals-codes_of-returns known codes same =
+    let empty : known.borrow-tree_weights.new.now ≡ [] =
+        (length-eq-zero_iff known.borrow-tree_weights.new.now).0 (omega (known.len.ensures.value, known.if-len-ne0.is)) in
+    let found = known.in_ok-max_bits.field-0 in
+    let (_, _, reads) = known.tree_weights-max_bits.ensures.value found.0 found.1 known.in_ok-max_bits.is in
+    reads ∙ rw (empty, some-injective _ _ same) refl
+
 pub literals-compressed-one_stream-requires : needs.literals-compressed-one_stream-requires-goal
-unfolding ◌leaving◌
 literals-compressed-one_stream-requires known =
-    let empty : known.borrow-tree.new.now ≡ [] =
-        (length-eq-zero_iff known.borrow-tree.new.now).0 (omega (known.len.ensures.value, known.if-len-ne0.is)) in
-    let left_by = known.tree-code.ensures.value in
-    (rw (known.deref-then-n-lt1024.ensures.value, ← known.deref-input.ensures.value, ← left_by, known.in_ok-code.is, empty) refl,
-     rw known.deref-then-n-lt1024-2.ensures.value known.checked-codes.ensures.value)
+    rw (known.deref-then-n-lt1024.ensures.value ∙ sym known.deref.ensures.value)
+      (known.codes_of-codes.ensures.value _ known.in_ok-codes.is)
 
 pub literals-compressed-four_streams-requires : needs.literals-compressed-four_streams-requires-goal
-unfolding ◌leaving◌
 literals-compressed-four_streams-requires known =
-    let empty : known.borrow-tree.new.now ≡ [] =
-        (length-eq-zero_iff known.borrow-tree.new.now).0 (omega (known.len.ensures.value, known.if-len-ne0.is)) in
-    let left_by = known.tree-code.ensures.value in
-    (rw (known.deref-else-n-lt1024.ensures.value, ← known.deref-input.ensures.value, ← left_by, known.in_ok-code.is, empty) refl,
-     rw known.deref-else-n-lt1024-2.ensures.value known.checked-codes.ensures.value)
+    rw (known.deref-else-n-lt1024.ensures.value ∙ sym known.deref.ensures.value)
+      (known.codes_of-codes.ensures.value _ known.in_ok-codes.is)
 
 -- ---- section
 
 pub literals-section-returns-then-len-len : needs.literals-section-returns-then-len-len-goal
-literals-section-returns-then-len-len known previous =
-    let (c, reads) = known.compressed.ensures.value known.in-Some.field-0 known.in-Some.is known.args.tail.now in
-    (some c, reads previous)
+literals-section-returns-then-len-len known =
+    let (bytes, all, reads) = when-some known.compressed.result (sym known.is_some.ensures.value ∙ known.if-is_some.is)
+        known.compressed.ensures.value in
+    (bytes, known.end-out ∙ all, λ tail previous. let (c, read) = reads tail in (some c, read previous))
 
 pub literals-section-returns : needs.literals-section-returns-goal
-literals-section-returns known previous =
+literals-section-returns known =
+    let old = known.args.out.old in
     let lits = known.args.lits.now in
-    let tail = known.args.tail.now in
-    let header : known.borrow-put.new ≡ little_endian 3 (12 + 16 * length lits) =
-        rw (known.put.ensures.value, known.with_capacity-out.ensures.value, known.len-2.ensures.value) refl in
-    let all : known.borrow-extend_from_slice.new ≡ little_endian 3 (12 + 16 * length lits) ++ lits =
-        rw (equal_appends known.extend_from_slice.ensures.value, header) refl in
-    (previous, rw (all, append_assoc) (literals-raw previous lits tail known.requires))
+    let same : known.if-is_some.out ≡ old = elim known.if-is_some.branch [
+      | inl way ↦
+          let (bytes, all, _) = when-some known.compressed.result (sym known.is_some.ensures.value ∙ way.if-is_some.is)
+              known.compressed.ensures.value in
+          way.out-is ∙ way.truncate.ensures.keeps ∙ rw (known.len-mark.ensures.value, all) (take-old old bytes)
+      | inr way ↦
+          way.out-is ∙ when-none known.compressed.result (sym known.is_some.ensures.value ∙ way.if-is_some.is)
+              known.compressed.ensures.value
+    ] in
+    let header = little_endian 3 (12 + 16 * length lits) in
+    let all : known.args.out.new ≡ old ++ (header ++ lits) =
+        equal_appends known.extend_from_slice.ensures.value
+          ∙ rw (known.put.ensures.value, known.len-2.ensures.value, same) (append_assoc old header lits) in
+    (header ++ lits, all, λ tail previous.
+      (previous, rw (append_assoc) (literals-raw previous lits tail known.requires)))

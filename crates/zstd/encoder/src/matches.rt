@@ -212,6 +212,10 @@ pub(crate) fn offset_value(d: usize, ll: usize, rep: (usize, usize, usize)) -> (
     ensures { twin.offset result.0 ll (specs.recent rep) ≡ Some (d, specs.recent result.1) }
 {
     let (r0, r1, r2) = rep;
+    // most matches are at none of these, which takes one branch to know
+    if !((d == r0) | (d == r1) | (d == r2) | (d + 1 == r0)) {
+        return (d + 3, (d, r0, r1));
+    }
     if ll > 0 {
         if d == r0 {
             return (1, rep);

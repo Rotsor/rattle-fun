@@ -1576,26 +1576,9 @@ ml-default-points = refl
 mod _ where
   unfolding literals_length_default offset_default match_length_default
 
-  pub sequences-predefined-new-requires : needs.sequences-predefined-new-requires-goal
-  sequences-predefined-new-requires known =
-      let len : length (values tables-LITERALS_LENGTH_DEFAULT) ≡ 36 = refl in
-      rw (known.deref.ensures.value, known.values.ensures.value) (omega len, omega ll-default-points, omega)
-
-  pub sequences-predefined-new-2-requires : needs.sequences-predefined-new-2-requires-goal
-  sequences-predefined-new-2-requires known =
-      let len : length (values tables-OFFSET_DEFAULT) ≡ 29 = refl in
-      rw (known.deref-2.ensures.value, known.values-2.ensures.value) (omega len, omega of-default-points, omega)
-
-  pub sequences-predefined-new-3-requires : needs.sequences-predefined-new-3-requires-goal
-  sequences-predefined-new-3-requires known =
-      let len : length (values tables-MATCH_LENGTH_DEFAULT) ≡ 53 = refl in
-      rw (known.deref-3.ensures.value, known.values-3.ensures.value) (omega len, omega ml-default-points, omega)
-
-  pub sequences-predefined-returns : needs.sequences-predefined-returns-goal
-  sequences-predefined-returns known =
-      rw (known.new.ensures.value, known.deref.ensures.value, known.values.ensures.value,
-          known.new-2.ensures.value, known.deref-2.ensures.value, known.values-2.ensures.value,
-          known.new-3.ensures.value, known.deref-3.ensures.value, known.values-3.ensures.value) refl
+  pub sequences-predefined_values-returns : needs.sequences-predefined_values-returns-goal
+  sequences-predefined_values-returns known =
+      rw (known.values.ensures.value, known.values-2.ensures.value, known.values-3.ensures.value) refl
 
 sets-gave : {B : Type 0} {r : Option (Unit {0})} {b : B} {rest : List ℕ} {d : Option (B × List ℕ)}
     → (r sets b) leaving rest ≡ d → r ≡ some tt → d ≡ some (b, rest)

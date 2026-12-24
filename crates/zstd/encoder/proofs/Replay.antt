@@ -1,0 +1,106 @@
+-- The goals of `src/replay.rt`: what the sequences given do, counted again.
+from RattleGenerated.Prelude use ThisTarget
+mod Replay {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+use Rattle.encoder.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
+from Rattle.encoder.crate.proofs.Matches use
+    offset-new, offset-one, offset-one-0, offset-three, offset-three-0, offset-two, offset-two-0, ran-executes, ran-match
+from Rattle.encoder.specs use Repeats, recent
+from Rattle.format.specs.Sequences use offset, runs
+from native.List use drop, take
+from std.Bool use true, true≢false
+from std.List use [], ◌++◌, ◌∷◌
+from std.Option use some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub replay-offset_of-returns-then-ov-gt3 : needs.replay-offset_of-returns-then-ov-gt3-goal
+replay-offset_of-returns-then-ov-gt3 known one =
+    let r = known.args.rep in
+    let back : known.args.ov - 3 + 3 ≡ known.args.ov = omega known.if-ov-gt3.is in
+    rw back at (offset-new {𝓁} (known.args.ov - 3) known.args.ll r.0 r.1 r.2 one)
+
+pub replay-offset_of-returns-then-ov-eq1 : needs.replay-offset_of-returns-then-ov-eq1-goal
+replay-offset_of-returns-then-ov-eq1 known one =
+    let r = known.args.rep in
+    rw known.if-ov-eq1.is (offset-one {𝓁} known.args.ll r.0 r.0 r.1 r.2 known.if-ll-gt0.is one refl)
+
+pub replay-offset_of-returns-then-ov-eq2 : needs.replay-offset_of-returns-then-ov-eq2-goal
+replay-offset_of-returns-then-ov-eq2 known one =
+    let r = known.args.rep in
+    rw known.if-ov-eq2.is (offset-two {𝓁} known.args.ll r.1 r.0 r.1 r.2 known.if-ll-gt0.is one refl)
+
+pub replay-offset_of-returns-then-ll-gt0 : needs.replay-offset_of-returns-then-ll-gt0-goal
+replay-offset_of-returns-then-ll-gt0 known one =
+    let r = known.args.rep in
+    let three : known.args.ov ≡ 3 = omega (known.requires, known.if-ov-gt3.is, known.if-ov-eq1.is, known.if-ov-eq2.is) in
+    rw three (offset-three {𝓁} known.args.ll r.2 r.0 r.1 r.2 known.if-ll-gt0.is one refl)
+
+pub replay-offset_of-returns-then-ov-eq1-2 : needs.replay-offset_of-returns-then-ov-eq1-2-goal
+replay-offset_of-returns-then-ov-eq1-2 known one =
+    let r = known.args.rep in
+    rw known.if-ov-eq1-2.is (offset-one-0 {𝓁} known.args.ll r.1 r.0 r.1 r.2 (omega known.if-ll-gt0.is) one refl)
+
+pub replay-offset_of-returns-then-ov-eq2-2 : needs.replay-offset_of-returns-then-ov-eq2-2-goal
+replay-offset_of-returns-then-ov-eq2-2 known one =
+    let r = known.args.rep in
+    rw known.if-ov-eq2-2.is (offset-two-0 {𝓁} known.args.ll r.2 r.0 r.1 r.2 (omega known.if-ll-gt0.is) one refl)
+
+pub replay-offset_of-returns : needs.replay-offset_of-returns-goal
+replay-offset_of-returns known one =
+    let r = known.args.rep in
+    let three : known.args.ov ≡ 3 = omega (known.requires, known.if-ov-gt3.is, known.if-ov-eq1-2.is, known.if-ov-eq2-2.is) in
+    let d_is = known.saturating_sub-d.ensures.value in
+    rw three (offset-three-0 {𝓁} known.args.ll known.saturating_sub-d.result r.0 r.1 r.2 (omega known.if-ll-gt0.is) one
+      (omega (d_is, one)))
+
+pub replay-replay-sequences-init : needs.replay-replay-sequences-init-goal
+unfolding runs
+replay-replay-sequences-init known =
+    let (s_e, e_len, small) = known.requires in
+    (omega, s_e, e_len, small, λ rest. rw (known.with_capacity-lits.ensures.value, known.with_capacity-seqs.ensures.value) refl)
+
+pub replay-replay-sequences-preserved : needs.replay-replay-sequences-preserved-goal
+replay-replay-sequences-preserved known =
+    let source = known.args.data.now in
+    let (s_a, a_e, e_len, small, ran) = known.sequences.invariant in
+    let anchor = known.sequences.anchor in
+    let ll = known.element-given.value.0 in
+    let n = known.element-given.value.2 in
+    let d = known.offset_of-d.result.0 in
+    let s = known.s.result in
+    let to = known.value_for-value.result in
+    let a_s : anchor ≤ s = omega known.s.is in
+    let lits : s - anchor ≡ ll = omega known.s.is in
+    let s_e : s ≤ known.args.end = omega (known.s.is, known.if-ll-end.is, a_e) in
+    let inside : s + n ≤ known.args.end = omega (s_e, known.if-n-end.is) in
+    let dist : s - (s - d) ≡ d = omega known.if-d-s.is in
+    let same : Repeats source s d n = rw (dist, known.if-count-n.is) at known.count.ensures.value.1 in
+    let after = ran-match {𝓁} source known.args.start anchor s d n to.0
+        known.args.rep known.sequences.reps to.1 known.sequences.seqs known.sequences.lits s_a
+        a_s (omega (inside, e_len)) (omega (inside, small, s_a, a_s))
+        (omega known.if-d-eq0.is) known.if-d-s.is same (rw lits known.value_for-value.ensures.value) ran in
+    (omega (s_a, a_s, known.anchor.is), omega (inside, known.anchor.is), e_len, small,
+     rw (known.append.ensures.value, known.push.ensures.value, known.anchor.is) (rw lits at after))
+
+pub replay-replay-returns : needs.replay-replay-returns-goal
+replay-replay-returns known found same =
+    let source = known.args.data.now in
+    let (s_a, a_e, e_len, small, ran) = known.sequences.invariant in
+    let anchor = known.sequences.anchor in
+    let to = known.if-whole.to in
+    let bounds : (anchor ≤ to) × (to ≤ known.args.end) × (known.args.whole ≡ true → to ≡ known.args.end) =
+      elim known.if-whole.branch [
+        | inl way ↦ (omega (way.to-is, a_e), omega way.to-is, λ _. way.to-is)
+        | inr way ↦ (omega way.to-is, omega (way.to-is, a_e), λ yes. absurd (true≢false (sym yes ∙ way.if-whole.is)))
+      ] in
+    let (a_t, t_e, full) = bounds in
+    let part : known.index.result.now ≡ drop anchor (take to source) = known.index.ensures.value in
+    let lits : known.borrow-extend_from_slice.new ≡ known.sequences.lits ++ drop anchor (take to source) =
+        rw (← part) (equal_appends known.extend_from_slice.ensures.value) in
+    let all = ran-executes {𝓁} source known.args.start anchor to known.args.rep known.sequences.reps
+         known.sequences.seqs known.sequences.lits s_a a_t (omega (t_e, e_len)) (omega (small, t_e)) ran in
+    let is = some-injective _ _ same in
+    rw (← is) (omega (s_a, a_t), t_e, full, rw lits all)

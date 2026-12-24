@@ -1,0 +1,114 @@
+-- The goals of `src/rows.rt`: Rattle proves most by itself, and `lazy` is proved as in `Lazy.antt`.
+from RattleGenerated.Prelude use ThisTarget
+mod Rows {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from RattleLanguage.Target use address_space
+use Rattle.encoder.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Auto use with_powers
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
+from Rattle.encoder.crate.proofs.Fast use nothing
+from Rattle.encoder.crate.proofs.Matches use ran-executes, ran-match
+from Rattle.encoder.specs use Repeats, recent
+from Rattle.format.specs.Sequences use offset, runs
+from native.Bits use two-pow-pos
+from native.List use drop, length, take
+from std.List use [], append-nil, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Rows::new
+
+pub rows-impl-Rows-new-overflow_mul-result : needs.rows-impl-Rows-new-overflow_mul-result-goal
+rows-impl-Rows-new-overflow_mul-result known = grind with_powers
+
+pub rows-impl-Rows-new-vec!overflow_mul-result : needs.rows-impl-Rows-new-vec!overflow_mul-result-goal
+rows-impl-Rows-new-vec!overflow_mul-result known = grind with_powers
+
+pub rows-impl-Rows-new-zeros-requires : needs.rows-impl-Rows-new-zeros-requires-goal
+rows-impl-Rows-new-zeros-requires known = grind with_powers
+
+pub rows-impl-Rows-new-overflow_sub-result : needs.rows-impl-Rows-new-overflow_sub-result-goal
+rows-impl-Rows-new-overflow_sub-result known =
+    let some : 1 ≤ 2 ^ known.if-hlog-wide.log = two-pow-pos known.if-hlog-wide.log in
+    grind with_powers
+
+pub rows-impl-Rows-new-invariant_of-result : needs.rows-impl-Rows-new-invariant_of-result-goal
+rows-impl-Rows-new-invariant_of-result known =
+    let some : 1 ≤ 2 ^ known.if-hlog-wide.log = two-pow-pos known.if-hlog-wide.log in
+    record { fits = grind with_powers; }
+
+-- ---- lazy
+
+pub rows-lazy-search-init : needs.rows-lazy-search-init-goal
+unfolding runs
+rows-lazy-search-init g known =
+    let (s_e, e_len, small, _, width) = known.requires in
+    let (o1, w1, o2, w2) = known.checked-off1.ensures.value in
+    let (_, _, window, _, _) = known.ranges.r-invariant.fits in
+    let ip : (known.args.start ≤ known.if-start-eq0.ip) × (known.if-start-eq0.ip ≤ known.args.start + 1) =
+      elim known.if-start-eq0.branch [
+        | inl way ↦ (omega (way.ip-is, way.if-start-eq0.is), omega way.ip-is)
+        | inr way ↦ (omega way.ip-is, omega way.ip-is)
+      ] in
+    (width, omega, ip.0, omega (ip.1, s_e), s_e, e_len, small, o1, omega (w1, window), o2, omega (w2, window),
+     λ rest. rw (known.with_capacity-lits.ensures.value, known.with_capacity-seqs.ensures.value) refl)
+
+pub rows-lazy-again-init : needs.rows-lazy-again-init-goal
+rows-lazy-again-init g known =
+    let source = known.args.data.now in
+    let (wide, s_a, a_ip, ip_e, a_e, e_len, small, o1, w1, o2, w2, ran) = known.search.invariant in
+    let found = known.choose-p.result in
+    let anchor = known.search.anchor in
+    let (a_p, one, back, d32, grows, fits, same) = known.choose-p.ensures.value (omega known.if-m-eq0.is) in
+    let lits : known.borrow-append.new ≡ known.search.lits ++ drop anchor (take found.0 source) = known.append.ensures.value in
+    let after = ran-match {𝓁} source known.args.start anchor found.0 found.1 found.2 known.value_of-ov.result.0
+        known.args.rep known.search.reps known.value_of-ov.result.1 known.search.seqs known.search.lits s_a a_p
+        (omega (fits, e_len)) (omega (fits, small, s_a, a_p)) one back same known.value_of-ov.ensures.value ran in
+    let offs : (known.if-from_rows.off1 ≤ known.ip.result) × (known.if-from_rows.off1 < 2 ^ 32)
+          × (known.if-from_rows.off2 ≤ known.ip.result) × (known.if-from_rows.off2 < 2 ^ 32) =
+      elim known.if-from_rows.branch [
+        | inl way ↦ (omega (way.off1-is, known.ip.is, back), omega (way.off1-is, d32),
+                     omega (way.off2-is, known.ip.is, grows, o1), omega (way.off2-is, w1))
+        | inr way ↦ (omega (way.off1-is, known.ip.is, grows, o1), omega (way.off1-is, w1),
+                     omega (way.off2-is, known.ip.is, grows, o2), omega (way.off2-is, w2))
+      ] in
+    (known.choose-p.ensures.same ∙ wide, omega (s_a, a_p, known.ip.is), refl, omega known.ip.is, omega (known.ip.is, fits), e_len, small,
+     offs.0, offs.1, offs.2, offs.3, rw (lits, known.push.ensures.value, known.ip.is) after)
+
+pub rows-lazy-again-preserved : needs.rows-lazy-again-preserved-goal
+rows-lazy-again-preserved g known =
+    let source = known.args.data.now in
+    let (wide, s_a, a_ip, cur, a_e, e_len, small, o1, w1, o2, w2, ran) = known.again.invariant in
+    let ip = known.again.ip in
+    let anchor = known.again.anchor in
+    let off = known.again.off2 in
+    let r = known.extend-n.result in
+    let ov = known.value_of-ov-then-same4.result in
+    let (m_r, fits, same) = known.extend-n.ensures.value in
+    let dist : ip - (ip - off) ≡ off = omega o2 in
+    let none : ip - anchor ≡ 0 = omega a_ip in
+    let seqs : known.borrow-push-then-same4.new ≡ known.again.seqs ++ [ (ip - anchor, ov.0, r) ] =
+        rw none known.push-then-same4.ensures.value in
+    let off_ok : offset ov.0 (ip - anchor) (recent known.again.reps) ≡ some (off, recent ov.1) =
+        rw none known.value_of-ov-then-same4.ensures.value in
+    let after = ran-match {𝓁} source known.args.start anchor ip off r ov.0 known.args.rep known.again.reps ov.1
+        known.again.seqs known.borrow-append.new s_a (omega a_ip) (omega (fits, e_len))
+        (omega (fits, small, s_a, a_ip)) (omega known.if-off2-gt0.is) o2 (rw dist at same) off_ok ran in
+    let empty = nothing {𝓁} source anchor ip a_ip in
+    (wide, omega (s_a, a_ip, known.ip-2.is), refl, omega (cur, known.ip-2.is), omega (known.ip-2.is, fits), e_len, small,
+     omega (known.ip-2.is, o2), w2, omega (known.ip-2.is, o1), w1,
+     rw (seqs, known.ip-2.is) (rw (empty, append-nil) at after))
+
+pub rows-lazy-returns : needs.rows-lazy-returns-goal
+rows-lazy-returns g known =
+    let source = known.args.data.now in
+    let (wide, s_a, a_ip, ip_e, a_e, e_len, small, o1, w1, o2, w2, ran) = known.search.invariant in
+    let part : known.index.result.now ≡ drop known.search.anchor (take known.args.end source) =
+        known.index.ensures.value in
+    let lits : known.borrow-extend_from_slice.new ≡ known.search.lits ++ drop known.search.anchor (take known.args.end source) =
+        rw (← part) (equal_appends known.extend_from_slice.ensures.value) in
+    rw lits
+      (ran-executes {𝓁} source known.args.start known.search.anchor known.args.end known.args.rep known.search.reps
+         known.search.seqs known.search.lits s_a a_e e_len (omega small) ran)

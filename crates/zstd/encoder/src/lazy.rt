@@ -11,21 +11,38 @@
 //! the indexes start again from 0, the search only finds positions since they did.
 //!
 //! As in `fast.rt`, nothing is proved of the tables: each match is counted from its first byte.
+//! `find` puts positions after the one asked for in the tables too, and so finds the first candidate in the
+//! chain, not in the table. For the exact mode (`EXACT`), what is found is still what libzstd finds: `find` keeps the
+//! links that the positions ahead took the place of (`lost`), and `skip` takes back those positions that libzstd
+//! never puts in.
+//!
 //! Two things differ from libzstd, for speed, and can't change what is found: before it counts a
 //! candidate, `find` compares the 4 bytes that end where a longer match would, not only the last
 //! of them; and a candidate's first 8 bytes are counted without a call.
 
-use crate::fast::{catch_up, checked, count, extend, hash, kept, read32, read64, same4};
+use crate::fast::{append, catch_up, checked, count, extend, hash, kept, read32, read64, same4};
+use crate::fresh::zeros;
 use crate::matches::value_of;
+use crate::renumber::reduce;
 
-/// ZSTD_DUBT_UNSORTED_MARK
+ghost {
+  from RattleAssembly.Mnemonics use
+    and, at, eax, imul, indexed, machine_code, mov, prefetcht0, r10, r11, r8, r9, rax, rcx, rdi, rdx, ret, rsp, shrx, sub
+};
+ghost { from native.List use get_or };
+
+/// How many positions `find` puts in the tables at once: more than are asked for, so that the processor loads the table's entries side by side
+const AHEAD: usize = 128;
+/// Tables of more entries than this are worth asking for ahead (`hint`, and `advance` in `lazy157.rt`).
+pub const LARGE: usize = 1 << 19;
+/// ZSTD_DUBT_UNSORTED_MARK. In 1.4.8 it is also the index of the first position, and in 1.5.7 no position's.
 const UNSORTED: u32 = 1;
 
 ghost { from Rattle.core.specs.Numbers.Bits use little_endian };
 
 /// ZSTD_highbit32: the place of the highest 1 of x
 #[inline(always)]
-fn high(x: usize) -> usize
+pub fn high(x: usize) -> usize
     requires { 1 ≤ x }
     ensures { result ≤ 63 }
 {
@@ -34,7 +51,7 @@ fn high(x: usize) -> usize
 
 /// The lowest 32 bits
 #[inline(always)]
-fn low32(x: usize) -> u32
+pub fn low32(x: usize) -> u32
     ensures { result ≤ x }
 {
     (x % 4294967296) as u32
@@ -44,7 +61,8 @@ fn low32(x: usize) -> u32
 /// each hash of `key`. For chains, `chain` has the one before each index with its hash, by its
 /// lowest bits. For trees it has two links for each index: to one whose bytes are smaller, and to
 /// one whose bytes are larger; or, until it is sorted, the one before it with its hash, and
-/// `UNSORTED`. The positions before `next`, libzstd's `nextToUpdate`, are in them.
+/// `UNSORTED`. The positions before `next`, libzstd's `nextToUpdate`, are in them; and in `find::<true>`'s, those
+/// before `filled`, if that is more.
 #[derive(Drop)]
 pub struct Tables {
     table: Vec<u32>,
@@ -57,6 +75,11 @@ pub struct Tables {
     /// How many positions of a chain are tried
     tries: usize,
     next: usize,
+    filled: usize,
+    /// What marks an index in the trees that isn't sorted
+    pub unsorted: u32,
+    /// The links that the last `AHEAD` indexes put in the chains by `find::<true>` took the place of
+    lost: [u32; AHEAD],
     ghost fits: {
         (1 ≤ hlog) × (hlog ≤ 32) × (length table ≡ 2 ^ hlog) × (mask < length chain) × (mask % 2 ≡ 1) × (mask < 2 ^ 32)
         × (window < 2 ^ 31)
@@ -69,25 +92,49 @@ impl Tables {
         requires { (1 ≤ hlog) × (hlog ≤ 32) × (1 ≤ clog) × (clog ≤ 32) × (wlog ≤ 30) }
     {
         Tables {
-            table: vec![0; 1 << hlog],
-            chain: vec![0; 1 << clog],
+            table: zeros(1 << hlog),
+            chain: zeros(1 << clog),
             hlog,
             mask: (1 << clog) - 1,
             key,
             window: 1 << wlog,
             tries,
             next: 0,
+            filled: 0,
+            unsorted: UNSORTED,
+            lost: [0; AHEAD],
         }
     }
 
     /// ZSTD_buildSeqStore: before a block at `start`, after a very long match, only its last
     /// positions go in the tables.
-    pub fn skip(&mut self, start: usize) {
+    pub fn skip(&mut self, data: &[u8], start: usize) {
         let next = self.next;
         if next < start && start - next > 384 {
+            // the tables as they were before the positions ahead, the last first
+            let mut filled = self.filled;
+            let mask = self.mask;
+            let most = data.len().saturating_sub(7);
+            'back: while filled > next && filled <= most {
+                let h = hash(data, filled - 1, self.key, self.hlog);
+                self.table[h] = self.chain[filled & mask];
+                self.chain[filled & mask] = self.lost[filled % AHEAD];
+                filled -= 1;
+            }
             let more = start - next - 384;
             self.next = start - (if more < 192 { more } else { 192 });
+            self.filled = self.next;
         }
+    }
+}
+
+impl Tables {
+    /// Takes `by` from all positions in 1.5.7's trees (`renumber.rt`), but not from the mark
+    pub fn lower(&mut self, by: usize) {
+        reduce(self.table.as_mut_slice(), by, 0);
+        reduce(self.chain.as_mut_slice(), by, self.unsorted);
+        self.next = self.next.saturating_sub(by);
+        self.filled = self.filled.saturating_sub(by);
     }
 }
 
@@ -102,7 +149,7 @@ fn more(data: &[u8], c: usize, p: usize, end: usize) -> usize
 
 /// The same, `first` being the 8 bytes at `p`
 #[inline(always)]
-fn count_first(data: &[u8], c: usize, p: usize, end: usize, first: u64) -> usize
+pub fn count_first(data: &[u8], c: usize, p: usize, end: usize, first: u64) -> usize
     requires {
         (c < p) × (p + 8 ≤ end) × (end ≤ length data.now) × (little_endian 8 first ≡ take 8 (drop p data.now))
     }
@@ -116,41 +163,51 @@ fn count_first(data: &[u8], c: usize, p: usize, end: usize, first: u64) -> usize
 }
 
 /// ZSTD_HcFindBestMatch_generic: the longest match at `p` among the last positions with its hash,
-/// up to `tries` of them, and how far back it is; or a length of 3. First it puts the positions up
-/// to `p` in the tables.
+/// up to `tries` of them, if it is longer than `least`, and how far back it is; or a length of 3. First it puts the positions up
+/// to `p` in the tables, and some after it.
 #[inline(always)]
-fn find(data: &[u8], p: usize, end: usize, t: &mut Tables) -> (usize, usize)
-    requires { (p + 8 ≤ end) × (end ≤ length data.now) }
+fn find<const EXACT: bool>(data: &[u8], p: usize, end: usize, least: usize, t: &mut Tables) -> (usize, usize)
+    requires { (p + 8 ≤ end) × (end ≤ length data.now) × (3 ≤ least) }
     ensures {
         3 < result.0 → (1 ≤ result.1) × (result.1 ≤ p) × (result.1 < 2 ^ 32) × (p + result.0 ≤ end)
             × specs.Repeats data.now p result.1 result.0
     }
 {
     let (hlog, mask, key, window, tries) = (t.hlog, t.mask, t.key, t.window, t.tries);
-    let mut next = t.next;
-    t.next = p;
+    let mut next = if EXACT { t.filled } else { t.next };
     let table = t.table.as_mut_slice();
     let chain = t.chain.as_mut_slice();
-    'insert: while next < p {
-        let h = hash(data, next, key, hlog);
-        next += 1;
-        chain[next & mask] = table[h];
-        table[h] = low32(next);
+    if next <= p {
+        let to = if end - p > 8 + AHEAD { p + AHEAD } else { end - 7 };
+        'insert: while next < to {
+            let h = hash(data, next, key, hlog);
+            next += 1;
+            if EXACT {
+                t.lost[next % AHEAD] = chain[next & mask];
+            }
+            chain[next & mask] = table[h];
+            table[h] = low32(next);
+        }
+        if EXACT {
+            t.filled = next;
+        }
     }
-    let mut m = table[hash(data, p, key, hlog)] as usize;
+    t.next = if EXACT { p } else { next };
+    let mut m = chain[(p + 1) & mask] as usize;
     // the window, and the positions whose links are still in the chains, as indexes
     let curr = low32(p + 1) as usize;
     let most = if p < window { p } else { window };
     let low = if most < curr { curr - most } else { 0 };
     let span = curr - low;
-    let min_chain = if curr > mask + 1 { curr - (mask + 1) } else { 0 };
+    let newest = low32(next) as usize;
+    let min_chain = if newest > mask + 1 { newest - (mask + 1) } else { 0 };
     let first = read64(data, p);
-    let mut best = 3;
+    let mut best = if least < end - p { least } else { 3 };
     let mut far = 0;
     // a longer match has the best one's last 3 bytes and the byte after: those, and where they are
     // for the candidate of index 1
-    let mut want = read32(data, p);
-    let mut at = p + 1 - curr;
+    let mut want = read32(data, p + best - 3);
+    let mut at = p + best - 2 - curr;
     let mut left = tries;
     'chain: while left > 0 && m.wrapping_sub(low) < span {
         if read32(data, m + at - 1) == want {
@@ -167,24 +224,32 @@ fn find(data: &[u8], p: usize, end: usize, t: &mut Tables) -> (usize, usize)
             }
         }
         if m <= min_chain {
-            break 'chain;
+            // the link is lost to an index after `curr`, or for libzstd too
+            if !EXACT || m + mask < curr {
+                break 'chain;
+            }
+            m = t.lost[(m + mask + 1) % AHEAD] as usize;
+        } else {
+            m = chain[m & mask] as usize;
         }
-        m = chain[m & mask] as usize;
         left -= 1;
+    }
+    if far == 0 {
+        return (3, 0);
     }
     (best, far)
 }
 
 /// `find`, out of line, for `better`
 #[inline(never)]
-fn find_apart(data: &[u8], p: usize, end: usize, t: &mut Tables) -> (usize, usize)
-    requires { (p + 8 ≤ end) × (end ≤ length data.now) }
+fn find_apart<const EXACT: bool>(data: &[u8], p: usize, end: usize, least: usize, t: &mut Tables) -> (usize, usize)
+    requires { (p + 8 ≤ end) × (end ≤ length data.now) × (3 ≤ least) }
     ensures {
         3 < result.0 → (1 ≤ result.1) × (result.1 ≤ p) × (result.1 < 2 ^ 32) × (p + result.0 ≤ end)
             × specs.Repeats data.now p result.1 result.0
     }
 {
-    find(data, p, end, t)
+    find::<EXACT>(data, p, end, least, t)
 }
 
 /// ZSTD_insertDUBT1: sorts the index `curr`, of the position `p`, into the tree of those with its
@@ -249,19 +314,51 @@ fn sort(
     chain[larger] = 0;
 }
 
+/// Asks the processor for what the search of later positions will read, which Rattle can't: where the hash of the position
+/// `words[0] + 8` has its last position, and of the last one with the hash of `words[0] + 4`, its place in the tree and its
+/// bytes. The other words are 64 less the hash's bits, the key, the mask of the places in the tree, and what the
+/// tables' numbers are above positions. It changes nothing.
+#[total]
+asm fn ask(data: &[u8], table: &[u32], tree: &[u32], words: &[u64; 5])
+    requires {
+        let word : ℕ → ℕ = λ k. get_or words.now k 0 in
+        (word 0 + 16 ≤ length data.now) × (word 1 < 64) × (2 ^ (64 - word 1) ≤ length table.now)
+    }
+    for "x86-64-v3" {
+        machine_code [
+            mov r9 (at rsp 8), mov r10 (at r9 0), mov rcx (at r9 8), mov r11 (at r9 16),
+            mov rax (indexed rdi r10 1 8), imul rax r11, shrx rax rax rcx, prefetcht0 (indexed rdx rax 4 0),
+            mov rax (indexed rdi r10 1 4), imul rax r11, shrx rax rax rcx, mov eax (indexed rdx rax 4 0),
+            mov r11 rax, and r11 (at r9 24), prefetcht0 (indexed r8 r11 8 0),
+            sub rax (at r9 32), prefetcht0 (indexed rdi rax 1 0),
+            ret ]
+    }
+{
+}
+
+/// `ask` at `p`, unless the end is near, or the table small enough for the processor's nearer caches
+#[inline(always)]
+pub fn hint(data: &[u8], table: &[u32], tree: &[u32], p: usize, end: usize, base: usize, half: usize, hlog: usize, key: u64)
+    requires { (end ≤ length data.now) × (1 ≤ hlog) × (hlog ≤ 32) × (length table.now ≡ 2 ^ hlog) }
+{
+    if table.len() > LARGE && p < end && end - p >= 16 {
+        ask(data, table, tree, &[p as u64, (64 - hlog) as u64, key, half as u64, base as u64]);
+    }
+}
+
 /// ZSTD_BtFindBestMatch: as `find`, with the trees (libzstd's DUBT). First it puts the positions up
 /// to `p` in the tables, unsorted; then it sorts the last ones with the hash of `p`; then it looks for
 /// `p` in their tree, and sorts it in on the way. The bytes that a tree's order says are the same
 /// aren't compared, so at the end the match found is counted from its first byte.
 #[inline(never)]
-fn find_in_tree(data: &[u8], p: usize, end: usize, t: &mut Tables) -> (usize, usize)
+pub fn find_in_tree(data: &[u8], p: usize, end: usize, t: &mut Tables) -> (usize, usize)
     requires { (p + 8 ≤ end) × (end ≤ length data.now) × (end ≤ p + 131072) }
     ensures {
         3 < result.0 → (1 ≤ result.1) × (result.1 ≤ p) × (result.1 < 2 ^ 32) × (p + result.0 ≤ end)
             × specs.Repeats data.now p result.1 result.0
     }
 {
-    let (hlog, half, key, window, tries) = (t.hlog, t.mask / 2, t.key, t.window, t.tries);
+    let (hlog, half, key, window, tries, unsorted) = (t.hlog, t.mask / 2, t.key, t.window, t.tries, t.unsorted);
     let mut next = t.next;
     if p < next {
         return (0, 0);
@@ -273,9 +370,10 @@ fn find_in_tree(data: &[u8], p: usize, end: usize, t: &mut Tables) -> (usize, us
         next += 1;
         let slot = 2 * (next & half);
         chain[slot] = table[h];
-        chain[slot + 1] = UNSORTED;
+        chain[slot + 1] = unsorted;
         table[h] = low32(next);
     }
+    hint(data, table, chain, p, end, 1, half, hlog, key);
     let h = hash(data, p, key, hlog);
     let newest = table[h] as usize;
     let curr = low32(p + 1) as usize;
@@ -287,14 +385,14 @@ fn find_in_tree(data: &[u8], p: usize, end: usize, t: &mut Tables) -> (usize, us
     let mut m = newest;
     let mut before = 0;
     let mut left = tries;
-    'unsorted: while left > 1 && m > limit && m < curr && chain[2 * (m & half) + 1] == UNSORTED {
+    'unsorted: while left > 1 && m > limit && m < curr && chain[2 * (m & half) + 1] == unsorted {
         let slot = 2 * (m & half);
         chain[slot + 1] = before;
         before = m as u32;
         m = chain[slot] as usize;
         left -= 1;
     }
-    if m > limit && m < curr && chain[2 * (m & half) + 1] == UNSORTED {
+    if m > limit && m < curr && chain[2 * (m & half) + 1] == unsorted {
         let slot = 2 * (m & half);
         chain[slot] = 0;
         chain[slot + 1] = 0;
@@ -398,10 +496,21 @@ fn repeat(
     found
 }
 
+/// A length, at least 3, up to which no match saves more than the one found by more than `edge`, as its offset costs 2
+/// or more
+#[inline(always)]
+pub fn least(found: (usize, usize, usize, usize), edge: usize) -> usize
+    requires { (found.2 ≤ 131072) × (found.3 ≤ 63) × (edge ≤ 7) }
+    ensures { 3 ≤ result }
+{
+    let n = (found.2 * 4 + edge + 2).saturating_sub(found.3) / 4;
+    if n > 3 { n } else { 3 }
+}
+
 /// The longest match at `ip` in the chains or trees, and whether it saves more than the one found so
 /// far, by more than `edge`
 #[inline(always)]
-fn longer<const TREE: bool>(
+fn longer<const TREE: bool, const EXACT: bool>(
     data: &[u8],
     ip: usize,
     end: usize,
@@ -415,7 +524,11 @@ fn longer<const TREE: bool>(
     }
     ensures { result.1 ≡ true → specs.Found data.now ip end result.0 }
 {
-    let (m, d) = if TREE { find_in_tree(data, ip, end, t) } else { find_apart(data, ip, end, t) };
+    let (m, d) = if TREE {
+        find_in_tree(data, ip, end, t)
+    } else {
+        find_apart::<EXACT>(data, ip, end, least(found, edge), t)
+    };
     if m < 4 {
         return (found, false);
     }
@@ -426,7 +539,7 @@ fn longer<const TREE: bool>(
 /// The match found at `ip0`, or a better one that starts later: libzstd's loop for lazy and, if
 /// `twice`, lazy2
 #[inline(never)]
-fn better<const TREE: bool>(
+fn better<const TREE: bool, const EXACT: bool>(
     data: &[u8],
     ip0: usize,
     end: usize,
@@ -444,7 +557,7 @@ fn better<const TREE: bool>(
     'deeper: while ip + 8 < end {
         ip += 1;
         found = repeat(data, ip, end, off1, 3, found);
-        let (next, better) = longer::<TREE>(data, ip, end, 4, found, t);
+        let (next, better) = longer::<TREE, EXACT>(data, ip, end, 4, found, t);
         if better {
             found = next;
             continue 'deeper;
@@ -454,7 +567,7 @@ fn better<const TREE: bool>(
         }
         ip += 1;
         found = repeat(data, ip, end, off1, 4, found);
-        let (next, better) = longer::<TREE>(data, ip, end, 7, found, t);
+        let (next, better) = longer::<TREE, EXACT>(data, ip, end, 7, found, t);
         if !better {
             return found;
         }
@@ -469,7 +582,7 @@ fn better<const TREE: bool>(
 /// `anchor`. Where it starts, how far back it is, how long, and whether it came from the chains; or
 /// a length of 0.
 #[inline(always)]
-fn choose<const TREE: bool>(
+fn choose<const TREE: bool, const EXACT: bool>(
     data: &[u8],
     ip: usize,
     end: usize,
@@ -495,7 +608,7 @@ fn choose<const TREE: bool>(
             return (ip + 1, off1, r, false);
         }
     }
-    let (m, d) = if TREE { find_in_tree(data, ip, end, t) } else { find(data, ip, end, t) };
+    let (m, d) = if TREE { find_in_tree(data, ip, end, t) } else { find::<EXACT>(data, ip, end, 3, t) };
     let mut found = (ip + 1, off1, r, 0);
     if m > 3 && m > r {
         found = (ip, d, m, high(d + 3));
@@ -503,7 +616,7 @@ fn choose<const TREE: bool>(
         return (ip, 0, 0, false);
     }
     if depth > 0 {
-        found = better::<TREE>(data, ip, end, off1, depth == 2, found, t);
+        found = better::<TREE, EXACT>(data, ip, end, off1, depth == 2, found, t);
     }
     let (s, d, m, cost) = found;
     if cost == 0 {
@@ -536,7 +649,7 @@ pub fn lazy<const TREE: bool, const EXACT: bool>(
     let mut ip = if start == 0 { 1 } else { start };
     let (mut off1, mut off2, saved) = checked(ip, t.window, offsets);
     'search: while ip + 8 < end {
-        let (p, d, m, from_table) = choose::<TREE>(data, ip, end, off1, depth, anchor, t);
+        let (p, d, m, from_table) = choose::<TREE, EXACT>(data, ip, end, off1, depth, anchor, t);
         if m == 0 {
             // further and further, the longer no match is found (kSearchStrength)
             ip += ((ip - anchor) >> 8) + 1;
@@ -546,7 +659,7 @@ pub fn lazy<const TREE: bool, const EXACT: bool>(
             off2 = off1;
             off1 = d;
         }
-        lits.extend_from_slice(&data[anchor..p]);
+        append(&mut lits, data, anchor, p);
         let (ov, after) = value_of::<EXACT>(d, p - anchor, reps, from_table);
         seqs.push((p - anchor, ov, m));
         reps = after;

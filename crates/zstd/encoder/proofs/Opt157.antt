@@ -1,0 +1,23 @@
+-- The goals of `src/opt157.rt` and `src/ldm157.rt`: they end, and stay in bounds.
+from RattleGenerated.Prelude use ThisTarget
+mod Opt157 {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLanguage.Target use address_space
+use Rattle.encoder.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Auto use with_powers
+from native.Bits use two-pow-pos
+from native.Nat use div-lt_iff_lt-mul, pow-add
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+-- The high h bits of 32
+high-bits-32 : (x h : ℕ) → x < 2 ^ 32 → h ≤ 32 → x / 2 ^ (32 - h) < 2 ^ h
+high-bits-32 x h small le =
+    let e : 32 ≡ h + (32 - h) = omega in
+    let split : 2 ^ 32 ≡ 2 ^ h * 2 ^ (32 - h) = ap (λ k. 2 ^ k) e ∙ pow-add 2 h (32 - h) in
+    (div-lt_iff_lt-mul (two-pow-pos (32 - h))).1 (rw split at small)
+
+pub opt157-hash3-returns : needs.opt157-hash3-returns-goal
+opt157-hash3-returns known =
+    let (_, _, le) = known.requires in
+    high-bits-32 known.wrapping_mul.result known.args.hlog known.wrapping_mul.range (omega le)

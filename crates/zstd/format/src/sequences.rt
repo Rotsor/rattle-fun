@@ -146,19 +146,20 @@ fn choose(
     Some(())
 }
 
-/// The tables of Predefined_Mode for literals lengths, offsets and match lengths, for an encoder
-pub fn predefined() -> (Table, Table, Table)
+/// The distributions of Predefined_Mode for literals lengths, offsets and match lengths, for an encoder:
+/// each symbol's value (`fse`), and Accuracy_Log
+pub fn predefined_values() -> ((Vec<usize>, usize), (Vec<usize>, usize), (Vec<usize>, usize))
     ensures {
         result ≡ (
-            fse.table (twin.values statics.literals_length_default) statics.literals_length_default_log,
-            fse.table (twin.values statics.offset_default) statics.offset_default_log,
-            fse.table (twin.values statics.match_length_default) statics.match_length_default_log)
+            (twin.values statics.literals_length_default, statics.literals_length_default_log),
+            (twin.values statics.offset_default, statics.offset_default_log),
+            (twin.values statics.match_length_default, statics.match_length_default_log))
     }
 {
     (
-        Table::new(&values(&LITERALS_LENGTH_DEFAULT), LITERALS_LENGTH_DEFAULT_LOG),
-        Table::new(&values(&OFFSET_DEFAULT), OFFSET_DEFAULT_LOG),
-        Table::new(&values(&MATCH_LENGTH_DEFAULT), MATCH_LENGTH_DEFAULT_LOG),
+        (values(&LITERALS_LENGTH_DEFAULT), LITERALS_LENGTH_DEFAULT_LOG),
+        (values(&OFFSET_DEFAULT), OFFSET_DEFAULT_LOG),
+        (values(&MATCH_LENGTH_DEFAULT), MATCH_LENGTH_DEFAULT_LOG),
     )
 }
 

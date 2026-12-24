@@ -1,10 +1,18 @@
 load("@rattle//bazel:rules.bzl", "rattle_binary")
 
-# `compress`, from standard input to standard output, by `encoder::compress`. It reads and writes
-# through the zlib example's proved `cli` crate.
+# `compress`, from standard input to standard output, by `encoder::compress_level`. It reads and
+# writes with its own code, and states its contract with the specs of the zlib example's `cli` crate.
+#
+# `profile.txt` says how often each block of code ran, for the optimizer's choices of registers and
+# order only: the program computes the same without it. `../tests/profile/make.sh` remakes it. Its counts are
+# of functions compiled for the whole program, so without `whole_program` they fit none of the hot ones.
+exports_files(["profile.txt"])
+
 rattle_binary(
     name = "compress",
     o3 = True,
+    profile = "profile.txt",
+    whole_program = True,
     deps = [
         "//zstd/encoder",
         "//zstd/format",

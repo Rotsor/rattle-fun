@@ -14,7 +14,7 @@ from std.List use List
 from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
 
-bytes-gave : {n : ℕ} {input front rest : List ℕ}
+pub bytes-gave : {n : ℕ} {input front rest : List ℕ}
     → bytes n input ≡ some (front, rest)
     → (n ≤ length input) × (front ≡ take n input) × (rest ≡ drop n input)
 unfolding bytes if◌then◌else◌

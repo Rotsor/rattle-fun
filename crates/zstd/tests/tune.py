@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The score of `../TUNING.md`: how far our compressor is from libzstd 1.4.8's speed/size curve.
+"""The score of `../TUNING.md`: how far our compressor is from libzstd's speed/size curve: 1.5.7's,
+with 1.4.8's reported after it (until 2026-12-24 it was 1.4.8's alone).
 
 Usage, from crates/, after `python3 -I zstd/tests/corpus.py`:
 
@@ -12,10 +13,13 @@ Usage, from crates/, after `python3 -I zstd/tests/corpus.py`:
     python3 zstd/tests/tune.py NAME OTHER --validation "WHY"    # one look at validation, logged
     python3 zstd/tests/tune.py NAME --profile json/gsoc-2018.json --level 3
 
+    python3 zstd/tests/tune.py NAME --half 1        # only what was development until phase 9; 2: what was validation
+    python3 zstd/tests/tune.py NAME OTHER --validation "WHY" --set validation2   # the set of phases 9 and 10
+
 A build is a folder in `corpus/builds/` (or a path) with two programs: `compress`, the product, and
 `loop`, below. `--levels`, `--kinds` and `--rounds` make a run smaller or more careful.
 
-THE SCORE. For each file, libzstd 1.4.8's (time, size) at levels 1 to 15 are points in log time and
+THE SCORE. For each file, libzstd's (time, size) at levels 1 to 15 are points in log time and
 log size, and the reference is their lower convex hull, from the fastest point to the smallest. The
 score of a level of ours is our size over the reference's at our time. Slower than the hull's end, the
 reference is its smallest size. Faster than its start, it goes on with the slope between its two
@@ -26,25 +30,46 @@ of it, and `same level` has all files: our time over that of libzstd's same leve
 Averages are geometric: over a kind's files, then over kinds.
 
 THE TIMES. All programs are timed the same way, one at a time, pinned to one core (`--core`), each
-time the best of several rounds; in a round, the programs compared run one right after the other, in
+time the best of at least three rounds, or two if it is over 0.1 s; in a round, the programs compared run one right after the other, in
 an order that turns. A round is thrown away and run again if other processes used the machine or the
-program waited for its core; a job whose two best rounds disagree by more than 2% gets more of them.
+program waited for its core; a job whose two best rounds disagree by more than 2% (5% if long) gets more of them.
 
 - Files of 1 MB or more: the whole process, from standard input to /dev/null: `compress -LEVEL`, and
-  `zprocess.c` with libzstd. Both are static programs, and start and stop in about 0.5 ms.
-- Smaller files take less than a process does to start. They are compressed again and again in one
-  process, by `loop LEVEL REPS FILE`: `loop/src/main.rt` calls our `compress_level` and `zloop.c`
-  libzstd's `ZSTD_compress`, which both make their tables and their output anew each time, REPS (the
-  same for both) is enough for 6 ms, and each program reads the clock around its loop. `loop` is built
-  from the same `encoder` as `compress`, and the script checks that they write the same bytes.
+  `zprocess.c` with libzstd. Both are static programs, and start and stop in about 0.25 ms.
+- Smaller files take less than a process does to start. One process compresses all of them in turn,
+  several times over, and takes each file's least time by its own clock: `loop`, which calls our
+  `compress_level`, and `zloop.c`, which calls libzstd's `ZSTD_compress`. Both make their tables and
+  their output anew for each file. The files alternate because one alone, again and again, teaches the
+  processor's branch predictor its bytes: that took a third off the time of 5 KB files. So these are the
+  times of a warm process, and the large files' those of a cold one. `loop` is built from the same
+  `encoder` as `compress`, and the script checks that they write the same bytes.
+
+What isn't compressing is made the same for both sides, or it would hide or fake a difference:
+- `zprocess.c` reads its input as `compress` does. `zfilter.c`, which `bench.py` used before, takes 2 ms
+  longer for 8 MB, or 8% of the time at level 1.
+- glibc's `memset` clears blocks over 2 KB with `rep stosb`, which on this machine (Zen 3) seems to
+  leave them out of the caches. libzstd clears its tables so, and then took up to twice as long as with ordinary
+  stores, as ours are cleared, on files of 100 to 700 KB in a warm process (up to 13% on 1 MB in a cold
+  one). GLIBC_TUNABLES turns this off, so our reference is faster than libzstd usually is here.
+- `zloop.c` keeps the memory that it frees, as Rattle's allocator does.
 
 The curves are timed once and cached in `corpus/cache/` (`--curves` times them again). Absolute times
 can't be cached fairly, since the machine drifts by more than what we look for. So each run times
 1.4.8 again at the same level, next to ours, and our time on the cached curve is 1.4.8's cached time
-there times the ratio of the two. Only ratios between libzstd's own levels, timed together, come from
+there times the ratio of the two, for both versions' curves. Only ratios between libzstd's own levels, timed together, come from
 the cache. The newest libzstd's curve is timed together with 1.4.8's.
 
-VALIDATION prints scores by kind and nothing about single files, and each look adds a line to
+THE NOISE, from one build against itself on 2026-12-23, on an idle machine (3 runs at levels 1 to 15 and 4
+quick ones): the overall score changed by at most 0.0001, one level's by 0.0006, one kind's over all levels
+by 0.001, and one kind's at one level by 0.004 (95% of them by 0.001). In time at the same level: 0.2%
+overall, 0.9% for a level, 1.2% for a kind at a level (95%). Two builds that differed only in where their
+functions lie changed the overall score by 0.0001 too (in
+quick runs, with an earlier way of timing the small files). A run takes 4 minutes for one build and 6 for two;
+a quick one, under a minute.
+
+VALIDATION is `validation3` since the retest after phase 10. It was `validation2` in phases 9 and 10 (`--set validation2`),
+and before them what is now half 2 of development (`--half 2`). It
+prints scores by kind and nothing about single files, and each look adds a line to
 `validation.log` before it starts, with the reason. `--final` is the same for the sealed test set.
 """
 
@@ -73,9 +98,11 @@ BUILDS = os.path.join(CORPUS, "builds")
 LOG = os.path.join(HERE, "validation.log")
 
 LEVELS = list(range(1, 16))
+HALVES = ["development", "validation"]  # the manifest's names of the two halves of development
 QUICK = [1, 3, 5, 7, 9]
 LARGE = 1_000_000  # from here on, a file is timed as a process
-BATCH = 0.006  # seconds of work in a run of `loop`
+LONG = 0.1  # seconds: longer runs vary less, and get two rounds, or up to four if those disagree
+ENVIRONMENT = {"GLIBC_TUNABLES": "glibc.cpu.x86_rep_stosb_threshold=1000000000"}  # see above
 FLAT = 1.02  # a curve that spans less in size says nothing of the time at equal size
 OLD, NEW = "1.4.8", "1.5.7"
 LIBZSTD = {
@@ -83,6 +110,9 @@ LIBZSTD = {
           "32478297ca1500211008d596276f5367c54198495cf677e9439f4791a4c69f24"),
     NEW: ("https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz",
           "eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3"),
+    # for `final.py` only; the release's own zstd-1.6.0.tar.gz.sha256 says the same
+    "1.6.0": ("https://github.com/facebook/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz",
+              "2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8"),
 }
 # zstd's own Makefile has -O3. Static, as our programs are, so that they start alike.
 FLAGS = ["-O3", "-static-pie", "-fPIE"]
@@ -107,10 +137,16 @@ class Program:
         self.name, self.whole, self.loop, self.prefix = name, whole, loop, prefix
         self.key = hashlib.sha256((file_sha(whole) + file_sha(loop)).encode()).hexdigest()[:16]
 
-    def command(self, path, size, level, reps):
-        if size >= LARGE:
-            return [self.whole, f"{self.prefix}{level}"], path
-        return [self.loop, str(level), str(reps), path], None
+    def command(self, paths, level, passes):
+        """A command, and the path of its standard input. Without passes, it is for one large file."""
+        if passes:
+            return [self.loop, str(level), str(passes), *paths], None
+        return [self.whole, f"{self.prefix}{level}"], paths[0]
+
+
+def passes_at(level):
+    """How often `loop` goes over the small files, which take from 15 ms at level 1 to 0.5 s at 15"""
+    return 6 if level < 5 else 3 if level < 10 else 2
 
 
 def libzstd(version):
@@ -156,6 +192,9 @@ def save_build(name):
     folder = os.path.join(BUILDS, name)
     if os.path.exists(folder):
         sys.exit(f"{folder} is there already")
+    # `loop` is `manual`: after `bazel build //zstd/...` alone, an older one would be copied
+    subprocess.run([os.path.join(CRATES, "../bin/bazel"), "build", "//zstd/compress", "//zstd/decompress",
+                    "//zstd/tests/loop"], cwd=CRATES, check=True)
     os.makedirs(folder)
     with open(os.path.join(folder, "SHA256SUMS"), "w") as f:
         for program, source in (("compress", "compress/compress"), ("decompress", "decompress/decompress"),
@@ -270,8 +309,9 @@ class Clock:
                 break
         self.waited += time.perf_counter() - start - 0.5
 
-    def once(self, command, path, reps):
-        """Seconds for one compression, and whether the program had its core to itself."""
+    def once(self, command, path):
+        """The seconds that a program took, as a list: of the whole process, given a standard input, else
+        of each of its files, by its own clock. And whether it had its core to itself."""
         actions = [(os.POSIX_SPAWN_DUP2, self.null, 1)]
         source = os.open(path, os.O_RDONLY) if path else self.null
         actions.append((os.POSIX_SPAWN_DUP2, source, 0))
@@ -280,7 +320,7 @@ class Clock:
             self.note.truncate()
             actions.append((os.POSIX_SPAWN_DUP2, self.note.fileno(), 2))
         t = time.perf_counter()
-        pid = os.posix_spawn(command[0], command, {}, file_actions=actions)
+        pid = os.posix_spawn(command[0], command, ENVIRONMENT, file_actions=actions)
         _, status, used = os.wait4(pid, 0)
         t = time.perf_counter() - t
         self.runs += 1
@@ -289,19 +329,19 @@ class Clock:
         if status != 0:
             raise RuntimeError(f"{command} ended with status {status}")
         alone = t - (used.ru_utime + used.ru_stime) < 0.03 * t + 0.0015
-        if not path:
-            self.note.seek(0)
-            t = int(self.note.read()) / 1e9 / reps
-        return t, alone
+        if path:
+            return [t], alone
+        self.note.seek(0)
+        return [int(line) / 1e9 for line in self.note.read().split()], alone
 
     def round(self, jobs, turn):
         """One run of each of the jobs, right after each other, starting with a different one each
-        turn; run again when disturbed."""
+        turn, and backwards in every other one; run again when disturbed."""
         for attempt in range(6):
             since = self.busy()
-            out, fine = [0.0] * len(jobs), True
+            out, fine = [[]] * len(jobs), True
             for k in range(len(jobs)):
-                i = (k + turn) % len(jobs)
+                i = ((k if turn % 2 == 0 else -k) + turn) % len(jobs)
                 out[i], alone = self.once(*jobs[i])
                 fine = fine and alone
             # the machine's clock of work has ticks of 10 ms, which say nothing of a short round
@@ -313,37 +353,42 @@ class Clock:
         return out
 
 
-def measure(clock, programs, files, levels, reps, rounds, say):
-    """{(file, level): the best time of each program}"""
-    got = {(f["sha256"], l): [] for f in files for l in levels}
+def measure(clock, programs, files, levels, rounds, say):
+    """{(file, level): the least time of each program}"""
+    # what is timed together: a large file, or all of the small ones
+    groups = [[f] for f in files if f["size"] >= LARGE]
+    small = [f for f in files if f["size"] < LARGE]
+    if small:
+        groups.append(sorted(small, key=lambda f: f["sha256"]))
+    jobs = [(g, level) for g in groups for level in levels]
+    rows = [[] for _ in jobs]  # for each round, each program's list of times
 
-    def one(f, level, turn):
-        n = reps(f, level)
-        times = clock.round([(*p.command(f["path"], f["size"], level, n), n) for p in programs], turn)
-        got[f["sha256"], level].append(times)
-        return times
+    def one(j):
+        group, level = jobs[j]
+        passes = 0 if group[0]["size"] >= LARGE else passes_at(level)
+        paths = [f["path"] for f in group]
+        rows[j].append(clock.round([p.command(paths, level, passes) for p in programs], len(rows[j])))
 
-    def agree(rows):
-        for column in zip(*rows):
-            a, b = sorted(column)[:2]
-            if b > 1.02 * a:
-                return False
-        return True
+    def is_long(j):
+        return min(sum(times) for row in rows[j] for times in row) > LONG
+
+    def agree(j):
+        """Whether the two best rounds are close, for nine in ten of the files"""
+        within = 1.05 if is_long(j) else 1.02
+        pairs = [sorted(row[i][k] for row in rows[j])[:2] for i in range(len(programs)) for k in range(len(jobs[j][0]))]
+        return sum(b > within * a for a, b in pairs) <= len(pairs) / 10
 
     for turn in range(rounds):
         say(f"round {turn + 1} of {rounds}")
-        for f in files:
-            for level in levels:
-                if turn >= 2 and min(map(min, got[f["sha256"], level])) > 0.4:
-                    continue  # a long run needs fewer rounds
-                one(f, level, turn)
+        for j, (group, _) in enumerate(jobs):
+            if turn < 2 or len(group) > 1 or not is_long(j):
+                one(j)
     say("again where rounds disagree")
-    for f in files:
-        for level in levels:
-            rows = got[f["sha256"], level]
-            while not agree(rows) and len(rows) < 2 * rounds + 2:
-                one(f, level, len(rows))
-    return {key: [min(c) for c in zip(*rows)] for key, rows in got.items()}
+    for j in range(len(jobs)):
+        while not agree(j) and len(rows[j]) < (4 if is_long(j) else 2 * rounds + 2):
+            one(j)
+    return {(f["sha256"], level): [min(row[i][k] for row in rows[j]) for i in range(len(programs))]
+            for j, (group, level) in enumerate(jobs) for k, f in enumerate(group)}
 
 
 # ---- the reference curves
@@ -399,20 +444,11 @@ def curves(args, files, say):
         say(f"the reference curves of {len(missing)} files")
         bytes_of = {p.name: sizes(p, missing, LEVELS) for p in (old, new)}
         with Clock(args.core, args.patience) as clock:
-            n = {}
-            for f in missing:
-                for level in LEVELS:
-                    n[f["sha256"], level] = 1
-                    if f["size"] < LARGE:
-                        # a first run of the program is slower, so it counts too few
-                        t = min(clock.once(*old.command(f["path"], f["size"], level, k), k)[0] for k in (1, 8))
-                        n[f["sha256"], level] = max(2, math.ceil(BATCH / t))
-            best = measure(clock, [old, new], missing, LEVELS, lambda f, l: n[f["sha256"], l], args.rounds + 2, say)
+            best = measure(clock, [old, new], missing, LEVELS, args.rounds + 2, say)
         for f in missing:
             sha = f["sha256"]
             table[sha] = {p.name: {str(l): (best[sha, l][i], bytes_of[p.name][sha, l]) for l in LEVELS}
                           for i, p in enumerate((old, new))}
-            table[sha]["reps"] = {str(l): n[sha, l] for l in LEVELS}
         store(name, table)
         say(f"timed: {clock.thrown} rounds thrown away, {clock.waited:.0f} s of waiting")
     return {f["sha256"]: table[f["sha256"]] for f in files}
@@ -434,6 +470,20 @@ def score(points, files, levels, table, against):
             out[level][sha] = (s / curve.size_at(t), None if curve.is_flat else t / curve.time_at(s), curve.is_before(t),
                                t / reference[level][0])
     return out
+
+
+def print_halves(title, files, levels, values):
+    """The mean over kinds for each half of development by itself. `values`: [(name, value(level, file))]"""
+    print(f"\n{title}")
+    print(f"{'level':>5} " + " ".join(f"{name[:14] + ' ' + str(h):>18}" for name, _ in values for h in (1, 2)))
+    for level in [*levels, "all"]:
+        line = f"{level:>5} "
+        for _, value in values:
+            for half in HALVES:
+                part = [f for f in files if f["set"] == half]
+                means = [mean_of_kinds(by_kind(part, lambda sha: value(l, sha))) for l in (levels if level == "all" else [level])]
+                line += f"{geomean(means):18.4f} "
+        print(line)
 
 
 def by_kind(files, value):
@@ -480,8 +530,10 @@ def report(name, points, files, levels, table, against, secret):
         "score": table_by_kind(f"{name}: SCORE against libzstd {against} (our size over its size at our time; below 1 is better)",
                                files, levels, lambda l, f: s[l][f][0], secret),
         "time": table_by_kind(f"{name}: TIME at equal size, over libzstd {against}'s", files, levels, lambda l, f: s[l][f][1], secret),
-        "same_level": table_by_kind(f"{name}: time over libzstd {against}'s same level", files, levels, lambda l, f: s[l][f][3], secret),
     }
+    if name != "libzstd " + against:
+        result["same_level"] = table_by_kind(f"{name}: time over libzstd {against}'s same level", files, levels,
+                                             lambda l, f: s[l][f][3], secret)
     if any(before.values()):
         print("faster than the curve's start (<), files by level: " + ", ".join(f"{l}: {n}" for l, n in before.items() if n))
     return result
@@ -489,14 +541,17 @@ def report(name, points, files, levels, table, against, secret):
 
 # ---- what to run
 
-def corpus_files(group, kinds):
+def corpus_files(group, kinds, half=None, validation="validation3"):
+    """The files of a group. Since phase 9 development is what were the development and the validation files (halves
+    1 and 2, in the manifest under their old names), and validation is `validation2` or, since the retest, `validation3`."""
     path = os.path.join(CORPUS, "manifest.test.json" if group == "test" else "manifest.json")
     if not os.path.exists(path):
         sys.exit(f"no {path}; run corpus.py")
     with open(path) as f:
-        files = [f for f in json.load(f) if f["set"] == group and (not kinds or f["kind"] in kinds)]
+        sets = {"development": HALVES if half is None else [HALVES[half - 1]], "validation": [validation], "test": ["test"]}[group]
+        files = [f for f in json.load(f) if f["set"] in sets and (not kinds or f["kind"] in kinds)]
     for f in files:
-        f["path"] = os.path.join(CORPUS, group, f["kind"], f["name"])
+        f["path"] = os.path.join(CORPUS, f["set"], f["kind"], f["name"])
         if file_sha(f["path"]) != f["sha256"]:
             sys.exit(f"a file of {group} isn't the manifest's; run corpus.py")
     if not files:
@@ -509,22 +564,26 @@ def scores(args, programs, files, levels, secret, say):
     old, new = libzstd(OLD), libzstd(NEW)
     bytes_of = [sizes(p, files, levels) for p in programs]
     with Clock(args.core, args.patience) as clock:
-        best = measure(clock, [old] + programs, files, levels, lambda f, l: table[f["sha256"]]["reps"][str(l)], args.rounds, say)
+        best = measure(clock, [old] + programs, files, levels, args.rounds, say)
     # our times on the cached curves: by the ratio to 1.4.8's, timed next to them
     results, points = {}, []
     for i, p in enumerate(programs):
         points.append({(sha, l): (table[sha][old.name][str(l)][0] * best[sha, l][i + 1] / best[sha, l][0], bytes_of[i][sha, l])
                        for sha, l in best})
-        results[p.name] = {v: report(p.name, points[i], files, levels, table, v, secret) for v in ([OLD, NEW] if args.newest else [OLD])}
+        results[p.name] = {v: report(p.name, points[i], files, levels, table, v, secret) for v in (NEW, OLD)}
     if args.newest:
-        for p, against in ((old, OLD), (new, OLD), (old, NEW)):
+        for p, against in ((new, NEW), (old, NEW), (new, OLD), (old, OLD)):
             own = {(f["sha256"], l): table[f["sha256"]][p.name][str(l)] for f in files for l in levels}
             results.setdefault(p.name, {})[against] = report(p.name, own, files, levels, table, against, secret)
+    if {f["set"] for f in files} == set(HALVES):
+        own = [(p.name, score(points[i], files, levels, table, NEW)) for i, p in enumerate(programs)]
+        print_halves(f"SCORE against {NEW} by halves of development", files, levels,
+                     [(name, lambda l, f, q=q: q[l][f][0]) for name, q in own])
     if len(programs) == 2:
-        a, b = (score(q, files, levels, table, OLD) for q in points)
+        a, b = (score(q, files, levels, table, NEW) for q in points)
         first, second = programs[0].name, programs[1].name
         results["change"] = {
-            "score": table_by_kind(f"CHANGE: the score of {second} over {first}'s (below 1: {second} is better)", files, levels,
+            "score": table_by_kind(f"CHANGE: the score of {second} over {first}'s against {NEW} (below 1: {second} is better)", files, levels,
                                    lambda l, f: b[l][f][0] / a[l][f][0], secret),
             "time": table_by_kind(f"CHANGE in time, at the same level", files, levels,
                                   lambda l, f: points[1][f, l][0] / points[0][f, l][0], secret),
@@ -539,27 +598,25 @@ def scores(args, programs, files, levels, secret, say):
 
 
 def decompression(args, programs, files, levels, secret, say):
-    """The time libzstd 1.4.8 takes to decompress each program's frames, in one process, in turn."""
+    """The time libzstd 1.4.8 takes to decompress each program's frames, in one process that goes over all of them."""
     loop = libzstd(OLD).loop
     tmp = tempfile.mkdtemp(prefix="zstd-tune-")
     try:
         times = [{}, {}]
         with Clock(args.core, args.patience) as clock:
-            for f in files:
-                for level in levels:
-                    jobs = []
-                    for i, p in enumerate(programs):
-                        path = os.path.join(tmp, str(i))
+            for level in levels:
+                jobs = []
+                for i, p in enumerate(programs):
+                    paths = [os.path.join(tmp, f"{i}.{k}") for k in range(len(files))]
+                    for f, path in zip(files, paths):
                         with open(path, "wb") as g:
                             g.write(frame_of(p, f, level))
-                        n = 1 if not jobs else jobs[0][2]
-                        if not jobs:
-                            t = min(clock.once([loop, "d", str(k), path], None, k)[0] for k in (1, 4))
-                            n = max(2, math.ceil(BATCH / t))
-                        jobs.append(([loop, "d", str(n), path], None, n))
-                    rows = [clock.round(jobs, turn) for turn in range(args.rounds + 2)]
-                    for i in range(2):
-                        times[i][f["sha256"], level] = min(r[i] for r in rows)
+                    jobs.append(([loop, "d", "4", *paths], None))
+                clock.wait_for_quiet()
+                rows = [clock.round(jobs, turn) for turn in range(args.rounds + 1)]
+                for i in range(2):
+                    for k, f in enumerate(files):
+                        times[i][f["sha256"], level] = min(r[i][k] for r in rows)
         return {"decompress": table_by_kind(f"DECOMPRESSION: libzstd 1.4.8's time for {programs[1].name}'s frames over "
                                             f"{programs[0].name}'s", files, levels, lambda l, f: times[1][f, l] / times[0][f, l], secret)}
     finally:
@@ -567,7 +624,8 @@ def decompression(args, programs, files, levels, secret, say):
 
 
 def profile(args, program, files):
-    """Where our program and libzstd 1.4.8's spend their time on one file, by bench.py's sampler."""
+    """Where our program and libzstd 1.4.8's spend their time on one file, by bench.py's sampler: the
+    whole process for a large file, else `loop` with that file alone, 100 times."""
     sys.path.insert(0, HERE)
     import bench
     import bisect
@@ -578,25 +636,27 @@ def profile(args, program, files):
     tmp = tempfile.mkdtemp(prefix="zstd-tune-")
     try:
         sampler = bench.build_sampler(tmp)
-        for exe, prefix in ((program.whole, program.prefix), (libzstd(OLD).whole, "")):
-            table = bench.symbols(exe)
+        for p in (program, libzstd(OLD)):
+            passes = 0 if f["size"] >= LARGE else 100
+            command, _ = p.command([f["path"]], args.level, passes)
+            table = bench.symbols(command[0])
             starts = [a for a, _ in table]
             count = collections.Counter()
             took = 1e9
             for _ in range(args.profile_reps):
                 with open(f["path"], "rb") as i:
                     t = time.perf_counter()
-                    subprocess.run([exe, f"{prefix}{args.level}"], stdin=i, stdout=subprocess.DEVNULL)
-                    took = min(took, time.perf_counter() - t)
-                run = subprocess.run([sampler, f["path"], exe, f"{prefix}{args.level}"], capture_output=True, text=True)
+                    subprocess.run(command, stdin=i, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=ENVIRONMENT)
+                    took = min(took, (time.perf_counter() - t) / max(passes, 1))
+                run = subprocess.run([sampler, f["path"], *command], capture_output=True, text=True, env=ENVIRONMENT)
                 for a in run.stdout.split():
                     i = bisect.bisect_right(starts, int(a, 16)) - 1
                     # beyond the program itself is the kernel's page of code for it (vdso)
                     count[table[i][1] if 0 <= i < len(table) - 1 else "?"] += 1
             n = sum(count.values())
-            print(f"\n{exe} at level {args.level} on {args.profile}: {1000 * took:.2f} ms, {n} samples")
+            print(f"\n{p.name} at level {args.level} on {args.profile}: {1000 * took:.3f} ms, {n} samples")
             for name, k in count.most_common(args.top):
-                print(f"{100 * k / n:5.1f}% {1000 * took * k / n:7.2f} ms  {name[:110]}")
+                print(f"{100 * k / n:5.1f}% {1000 * took * k / n:8.3f} ms  {name[:110]}")
     finally:
         shutil.rmtree(tmp)
 
@@ -608,10 +668,11 @@ def main():
     parser.add_argument("--quick", action="store_true", help=f"only levels {', '.join(map(str, QUICK))}")
     parser.add_argument("--levels", help="only these levels, as 1,3,5")
     parser.add_argument("--kinds", help="only these kinds of development files, as json,csv")
+    parser.add_argument("--half", type=int, choices=(1, 2), help="only the old development files (1) or the old validation files (2)")
     parser.add_argument("--rounds", type=int, default=3, help="the least rounds of each timing, of which the best counts")
     parser.add_argument("--core", type=int, default=4, help="the core to time on")
     parser.add_argument("--patience", type=float, default=600, help="how many seconds to wait for a quiet machine at a time")
-    parser.add_argument("--newest", action="store_true", help=f"also score against libzstd {NEW}, and score both libzstds")
+    parser.add_argument("--newest", action="store_true", help="score both libzstds too")
     parser.add_argument("--curves", action="store_true", help="time the reference curves again")
     parser.add_argument("--decompress", action="store_true", help="time decompressing two builds' frames, not compressing")
     parser.add_argument("--profile", metavar="KIND/NAME", help="profile a development file at --level")
@@ -620,6 +681,7 @@ def main():
     parser.add_argument("--profile-reps", type=int, default=10)
     parser.add_argument("--json", metavar="FILE", help="also write a development run's numbers, with each file's")
     parser.add_argument("--validation", metavar="WHY", help="score on validation, and log the look with this reason")
+    parser.add_argument("--set", choices=("validation2", "validation3"), default="validation3", help="the set that --validation takes")
     parser.add_argument("--final", action="store_true", help="score on the sealed test set, once the code is frozen")
     args = parser.parse_args()
     if args.save:
@@ -627,8 +689,8 @@ def main():
         return
     if args.validation is not None and not args.validation.strip():
         sys.exit("--validation needs a reason")
-    if (args.validation or args.final) and (args.kinds or args.profile or args.json):
-        sys.exit("validation and the test set are only scored whole: no --kinds, --profile or --json")
+    if (args.validation or args.final) and (args.kinds or args.half or args.profile or args.json):
+        sys.exit("validation and the test set are only scored whole: no --kinds, --half, --profile or --json")
     if not 1 <= len(args.builds) <= 2 or args.decompress and len(args.builds) != 2:
         sys.exit("name one build, or two to compare (--decompress needs two)")
     programs = [build_named(b) for b in args.builds]
@@ -637,7 +699,7 @@ def main():
     levels = [int(l) for l in args.levels.split(",")] if args.levels else QUICK if args.quick else LEVELS
     group = "test" if args.final else "validation" if args.validation else "development"
     secret = group == "validation"
-    files = corpus_files(group, args.kinds.split(",") if args.kinds else None)
+    files = corpus_files(group, args.kinds.split(",") if args.kinds else None, args.half, args.set)
     if args.profile:
         profile(args, programs[0], files)
         return
@@ -649,11 +711,12 @@ def main():
             print(f"\r\033[K[{time.perf_counter() - start:4.0f} s] {text}", end="", file=sys.stderr, flush=True)
 
     now = datetime.datetime.now().isoformat(timespec="seconds")
+    named = args.set if group == "validation" else group
     if group != "development":
         with open(LOG, "a") as f:
-            f.write(f"{now} START {group} builds={','.join(f'{p.name}:{p.key}' for p in programs)} levels={min(levels)}-{max(levels)}"
+            f.write(f"{now} START {named} builds={','.join(f'{p.name}:{p.key}' for p in programs)} levels={min(levels)}-{max(levels)}"
                     f"({len(levels)}) decompress={args.decompress} why={(args.validation or 'the final run')!r}\n")
-    print(f"{group}: {len(files)} files, {sum(f['size'] for f in files) / 1e6:.0f} MB; levels {', '.join(map(str, levels))}; "
+    print(f"{named}: {len(files)} files, {sum(f['size'] for f in files) / 1e6:.0f} MB; levels {', '.join(map(str, levels))}; "
           + "; ".join(f"{p.name} is {p.key}" for p in programs))
     results = (decompression if args.decompress else scores)(args, programs, files, levels, secret, say)
     say("")
@@ -663,8 +726,8 @@ def main():
             def overall(name):
                 if args.decompress:
                     return f"decompress={results['decompress']['all']['all']:.4f}"
-                return f"{name}={results[name][OLD]['score']['all']['all']:.4f}"
-            f.write(f"{now} DONE  {' '.join(dict.fromkeys(overall(p.name) for p in programs))}"
+                return f"{name}={results[name][NEW]['score']['all']['all']:.4f} ({results[name][OLD]['score']['all']['all']:.4f} against {OLD})"
+            f.write(f"{datetime.datetime.now().isoformat(timespec='seconds')} DONE  {' '.join(dict.fromkeys(overall(p.name) for p in programs))}"
                     + (f" change={results['change']['score']['all']['all']:.4f}" if "change" in results else "") + "\n")
     if args.json:
         with open(args.json, "w") as f:

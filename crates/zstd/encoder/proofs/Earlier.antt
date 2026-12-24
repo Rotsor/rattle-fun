@@ -1,0 +1,48 @@
+-- What the tables of the fast searches hold: 0, or positions before the one searched.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.encoder.crate.proofs.Bytes use read-get_or
+from Rattle.encoder.specs use Below
+from native.Decide use ℕ_discrete
+from native.List use get_elem?, get_or, get_or-set-ne, get_or-set_same, length, length-set, replicate, set
+from std.List use List, []
+from std.Option use some
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+pub below-more : {t : List ℕ} {a b : ℕ} → a ≤ b → Below t a → Below t b
+below-more a_b below j some_j = omega (a_b, below j some_j)
+
+-- a position put in
+pub below-put : {t : List ℕ} {b : ℕ} (i v : ℕ) → i < length t → v < b → Below t b → Below (set t i v) b
+below-put {t} {b} i v inside v_b below j some_j =
+    elim (ℕ_discrete i j) [
+      | yes same ↦
+          let is : get_or (set t i v) j 0 ≡ v = rw (← same) (get_or-set_same t i v 0 inside) in
+          rw is v_b
+      | no other ↦
+          let is : get_or (set t i v) j 0 ≡ get_or t j 0 = get_or-set-ne t i j v 0 other in
+          rw is (below j (rw is at some_j))
+    ]
+
+-- an entry read
+pub below-read : {t : List ℕ} {b : ℕ} (i x v : ℕ) → i < length t → get_elem? t i ≡ some x → v ≡ x → Below t b → 0 < v → v < b
+below-read {t} i x v inside read v_x below some_v =
+    let is : get_or t i 0 ≡ v = read-get_or t i x inside read ∙ omega v_x in
+    rw is at (below i (rw is some_v))
+
+pub below-two : {t : List ℕ} {b : ℕ} (i x j y : ℕ) → i < length t → j < length t → x < b → y < b → Below t b
+    → Below (set (set t i x) j y) b
+below-two {t} i x j y i_in j_in x_b y_b below =
+    below-put j y (rw length-set j_in) y_b (below-put i x i_in x_b below)
+
+-- A fresh table holds nothing.
+zeros : (n j : ℕ) → get_or {A = ℕ} (replicate n 0) j 0 ≡ 0
+unfolding replicate
+zeros zero _ = refl
+zeros (suc _) zero = refl
+zeros (suc n) (suc j) = zeros n j
+
+pub below-fresh : (n b : ℕ) → Below (replicate n 0) b
+below-fresh n b j some_j = absurd (omega (some_j, zeros n j))
+
+pub below-none : (b : ℕ) → Below [] b
+below-none b _ some_j = absurd (omega some_j)

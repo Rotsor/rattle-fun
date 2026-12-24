@@ -1,0 +1,329 @@
+-- `ahead` of `src/rows.rt`: that the machine code does what the loop does. Both put values at places, one after the other:
+-- `Placed` says so of what is there after some of them, and it leaves one answer (`placed-only`).
+from RattleGenerated.Prelude use ThisTarget
+mod Ahead {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use bit_and, cond, eqb, false, inl, inr, leb, ltb, true, ◌&&◌, ◌⊎◌
+use Rattle.encoder.crate.assembly {𝓁} as assembly
+use Rattle.encoder.crate.needs {𝓁} as needs
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.encoder.crate.invariants {𝓁} use Placed, hash_at
+from RattleAssembly.Body use Argument, by_value, passed, shared_slice, unique, unique_slice, unsigned, array
+from RattleAssembly.Calls use Entry, Passed, registers_at, saved
+from RattleAssembly.Machine use Instruction
+from RattleAssembly.Proofs.Filling use get_or-tabulated, is_tabulated, length-tabulated, tabulated
+from RattleAssembly.Proofs.Lanes use joined-cong, lane-first
+from RattleAssembly.Proofs.Running use Contents, From, Job, begin, job, run, stored, within
+from RattleAssembly.State use Registers, joined, lane, r8, r9, r10, r11, rax, rcx, rdi, rdx, rsi, rsp, size32, size64, size8
+from native.Bits use bit_and-le_right, bit_and-two-pow-sub-one
+from native.List use drop, get_or, get_or-set-ne, get_or-set_same, length, length-set, set, take
+from native.Nat use mod-eq_of_lt
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use none
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Values at places
+
+-- Whether one of the places from `from` on is `j`
+sought : (place : ℕ → ℕ) (from n j : ℕ)
+    → ((k : ℕ) × (from ≤ k) × (k < from + n) × (place k ≡ j)) ⊎ ((k : ℕ) → from ≤ k → k < from + n → place k ≢ j)
+sought place from zero j = inr λ k low high. absurd omega
+sought place from (suc n) j =
+    let here : (place (from + n) ≡ j) ⊎ (place (from + n) ≢ j) = omega in
+    elim (sought place from n j) [
+      | inl (k, low, high, same) ↦ inl (k, low, omega high, same)
+      | inr nowhere ↦ elim here [
+          | inl same ↦ inl (from + n, omega, omega, same)
+          | inr other ↦ inr λ k low high.
+              let cases : (k < from + n) ⊎ (k ≡ from + n) = omega in
+              elim cases [ inl less ↦ nowhere k low less | inr last ↦ rw last other ]
+        ]
+    ]
+
+mod _ (place value : ℕ → ℕ) (from count : ℕ) (before : ℕ → ℕ) where
+  pub placed-only : (i : ℕ) (one other : ℕ → ℕ)
+      → Placed place value from i count before one
+      → Placed place value from i count before other
+      → (j : ℕ) → j < count → one j ≡ other j
+  placed-only i one other (those, rest) (those', rest') j is_in =
+      elim (sought place from (i - from) j) [
+        | inl (k, low, high, same) ↦
+            rw (← same) (those k low omega ∙ sym (those' k low omega))
+        | inr nowhere ↦
+            let none_of : (k : ℕ) → from ≤ k → k < i → place k ≢ j = λ k low high. nowhere k low omega in
+            rest j is_in none_of ∙ sym (rest' j is_in none_of)
+      ]
+
+  pub placed-first : Placed place value from from count before before
+  placed-first = (λ k low high. absurd omega, λ j is_in _. refl)
+
+  -- One more, if a place that comes again gets the same value
+  pub placed-next : (i : ℕ) (now next : ℕ → ℕ)
+      → from ≤ i
+      → ((k : ℕ) → from ≤ k → k < i → place k ≡ place i → value k ≡ value i)
+      → next (place i) ≡ value i
+      → ((j : ℕ) → j ≢ place i → next j ≡ now j)
+      → Placed place value from i count before now
+      → Placed place value from (i + 1) count before next
+  placed-next i now next low again here others (those, rest) =
+      (λ k is_past is_before.
+        let same : (place k ≡ place i) ⊎ (place k ≢ place i) = omega in
+        let cases : (k < i) ⊎ (k ≡ i) = omega in
+        elim cases [
+          | inl less ↦ elim same [
+              | inl at_it ↦ rw at_it here ∙ sym (again k is_past less at_it)
+              | inr apart ↦ others (place k) apart ∙ those k is_past less
+            ]
+          | inr last ↦ rw last here
+        ],
+       λ j is_in nowhere.
+         others j (λ same. nowhere i low omega (sym same)) ∙ rest j is_in (λ k is_past less. nowhere k is_past omega))
+
+  -- What is there in the end, as a function
+  pub answer : ℕ → ℕ → ℕ
+  answer zero j = before j
+  answer (suc n) j = cond (eqb j (place (from + n))) (value (from + n)) (answer n j)
+
+  pub answers : (n : ℕ) → ((i k : ℕ) → from ≤ k → k < i → i < from + n → place k ≡ place i → value k ≡ value i)
+      → Placed place value from (from + n) count before (answer n)
+  unfolding answer
+  answers zero again =
+      let none_yet : from + 0 ≡ from = omega in rw none_yet placed-first
+  answers (suc n) again =
+      let one_more : from + suc n ≡ from + n + 1 = omega in
+      rw one_more (placed-next (from + n) (answer n) (answer (suc n)) omega (λ k low high. again (from + n) k low high omega) grind_qf
+        (λ j apart. grind_qf) (answers n λ i k low high less. again i k low high omega))
+
+  pub answer-lt : (most : ℕ) → ((k : ℕ) → value k < most) → (n j : ℕ) → before j < most → answer n j < most
+  unfolding answer
+  answer-lt most values zero j first = first
+  answer-lt most values (suc n) j first =
+      let earlier = answer-lt most values n j first in
+      let new = values (from + n) in
+      grind_qf only (earlier, new)
+
+-- ---- Bytes as a number
+
+pub back : (n w : ℕ) → of_little_endian (little_endian n w) ≡ w % 256 ^ n
+back zero w = omega
+back (suc n) w = rw (back n (w / 256)) grind
+
+joined-8 : (f : ℕ → ℕ) → joined size8 8 f
+    ≡ f 0 % 256 + 256 * (f 1 % 256 + 256 * (f 2 % 256 + 256 * (f 3 % 256 + 256 * (f 4 % 256 + 256 * (f 5 % 256
+      + 256 * (f 6 % 256 + 256 * (f 7 % 256)))))))
+unfolding joined
+joined-8 f = omega
+
+next-byte : (p : ℕ) (all : List ℕ) → p < length all → drop p all ≡ get_or all p 0 ∷ drop (suc p) all
+next-byte p [] is_in = absurd omega
+next-byte zero (x ∷ rest) is_in = refl
+next-byte (suc p) (x ∷ rest) is_in = next-byte p rest omega
+
+-- The 8 bytes that the machine reads are the number that the contract means.
+pub read-8 : (source : List ℕ) (p : ℕ) → p + 8 ≤ length source → ((i : ℕ) → i < length source → get_or source i 0 < 256)
+    → joined size8 8 (λ k. get_or source (p + k) 0) ≡ of_little_endian (take 8 (drop p source))
+read-8 source p fits small =
+    let d = λ (k : ℕ) (is_in : p + k < length source). next-byte (p + k) source is_in in
+    let all : drop p source ≡ get_or source p 0 ∷ get_or source (p + 1) 0 ∷ get_or source (p + 2) 0
+          ∷ get_or source (p + 3) 0 ∷ get_or source (p + 4) 0 ∷ get_or source (p + 5) 0 ∷ get_or source (p + 6) 0
+          ∷ get_or source (p + 7) 0 ∷ drop (p + 8) source =
+        grind only (d 0 omega, d 1 omega, d 2 omega, d 3 omega, d 4 omega, d 5 omega, d 6 omega, d 7 omega) in
+    let none_more : p + 0 ≡ p = omega in
+    rw (all, joined-8, none_more)
+      (omega (small p omega, small (p + 1) omega, small (p + 2) omega, small (p + 3) omega, small (p + 4) omega,
+         small (p + 5) omega, small (p + 6) omega, small (p + 7) omega))
+
+-- One element stored
+pub stored-here : (place value : ℕ) (now : ℕ → ℕ) → stored size32 place 1 value now place ≡ value % 2 ^ 32
+stored-here place value now =
+    let first : place - place ≡ 0 = omega in
+    let inside : leb place place && ltb place (place + 1) ≡ true = grind in
+    unfold stored in rw (inside, first) (lane-first size32 0 value omega)
+
+pub stored-apart : (place value j : ℕ) (now : ℕ → ℕ) → j ≢ place → stored size32 place 1 value now j ≡ now j
+stored-apart place value j now apart =
+    let outside : leb place j && ltb j (place + 1) ≡ false = grind in
+    unfold stored in rw outside refl
+
+mod _ (source table hashes : List ℕ) (from to mask shift key : ℕ) where
+  abbrev arguments : List Argument
+  arguments = [ shared_slice (unsigned size8) source, shared_slice (unsigned size32) table,
+      unique (array (unsigned size32) 128) hashes, by_value (unsigned size64) from, by_value (unsigned size64) to,
+      by_value (unsigned size64) mask, by_value (unsigned size64) shift, by_value (unsigned size64) key ]
+
+  abbrev hash : ℕ → ℕ
+  hash = hash_at source key shift
+
+  abbrev rings : ℕ → ℕ
+  rings = answer (λ k. k % 128) hash from 128 (λ j. get_or hashes j 0) (to - from)
+
+  abbrev call : List Passed
+  call = passed arguments (tabulated 128 rings, tt)
+
+  mod _ (entry : Entry) (bounds : (from ≤ to) × (to + 7 ≤ length source) × (to ≤ from + 128) × (shift < 64)
+        × (entry.general rdi + length source < 2 ^ 64)
+        × (entry.general r8 + 512 < 2 ^ 64)
+        × (entry.general rsp + 40 < 2 ^ 64))
+      (small : (i : ℕ) → i < length source → get_or source i 0 < 256) where
+    abbrev this : Job
+    this = job (assembly.rows-ahead-body).code call none entry
+
+    -- What holds after the positions before `i`
+    record Progress (i : ℕ) (s : Registers) (c : Contents) : Type 0 where
+      kept : saved s ≡ saved (registers_at entry)
+      registers :
+          (s.general rdi ≡ entry.general rdi) × (s.general rdx ≡ entry.general rdx)
+          × (s.general r8 ≡ entry.general r8) × (s.general r9 ≡ i) × (s.general rsi ≡ mask)
+          × (s.general rcx ≡ shift) × (s.general rsp ≡ entry.general rsp) × (s.general r10 ≡ key)
+      within_ : (from ≤ i) × (i ≤ to)
+      has_source : (j : ℕ) → c 0 j ≡ get_or source j 0
+      has_to : c 4 0 ≡ to
+      has_hashes : Placed (λ k. k % 128) hash from i 128 (λ j. get_or hashes j 0) (c 2)
+
+    -- Among 128 positions, no two have the same place in the ring.
+    ring-apart : (i k : ℕ) → from ≤ k → k < i → i < from + (to - from) → k % 128 ≡ i % 128 → hash k ≡ hash i
+    ring-apart i k low high less same =
+        let near : i < k + 128 = omega bounds in
+        absurd (omega (near, high, same))
+
+    finishes : (s : Registers) (c : Contents) → Progress to s c → From this 1 s c
+    finishes s c now = 
+        let done : from + (to - from) ≡ to = omega bounds in
+        let ring = answers (λ k. k % 128) hash from 128 (λ j. get_or hashes j 0) (to - from) ring-apart in
+        run (now.kept, tt,
+          (λ j is_in. placed-only (λ k. k % 128) hash from 128 _ to _ _ now.has_hashes (rw done at ring) j is_in
+              ∙ sym (get_or-tabulated _ rings j is_in),
+           tt))
+
+
+    loops : (left i : ℕ) (s : Registers) (c : Contents) → to ≤ i + left → i < to → Progress i s c → From this 0 s c
+    loops zero i s c enough more now = absurd omega
+    loops (suc left) i s c enough more now = 
+        let registers = now.registers in
+        let read : joined size8 8 (λ k. c 0 (i + k)) ≡ of_little_endian (take 8 (drop i source)) =
+          joined-cong size8 8 _ _ (λ k _. now.has_source (i + k)) ∙ read-8 source i omega small in
+        let ring : bit_and (s.general r9) 127 ≡ i % 128 =
+          ap (λ x. bit_and x 127) omega ∙ bit_and-two-pow-sub-one 7 i in
+        let amount : s.general rcx % 64 ≡ shift = omega in
+        let made : joined size8 8 (λ k. c 0 (i + k)) * s.general r10 % 2 ^ 64 / 2 ^ (s.general rcx % 64) % 2 ^ 32 ≡ hash i =
+          rw (amount, read, registers.7) refl in
+        let written = joined size8 8 (λ k. c 0 (i + k)) * s.general r10 % 2 ^ 64 / 2 ^ (s.general rcx % 64) % 2 ^ 32 in
+        let small_hash : written % 2 ^ 32 ≡ hash i = omega only made in
+        let ring_filled : Placed (λ k. k % 128) hash from (i + 1) 128 (λ j. get_or hashes j 0)
+              (stored size32 (i % 128) 1 written (c 2)) =
+          placed-next (λ k. k % 128) hash from 128 _ i (c 2) _ now.within_.0
+            (λ k low high. ring-apart i k low high omega)
+            (stored-here (i % 128) written (c 2) ∙ small_hash)
+            (λ j apart. stored-apart (i % 128) written j (c 2) apart) now.has_hashes in
+        run (within 0 i omega (within 2 (i % 128) (omega ring, omega, refl) (
+            within 4 0 omega (
+              λ again. loops left (i + 1) _ _ omega grind_qf (record {
+                kept = now.kept;
+                registers = omega;
+                within_ = omega;
+                has_source = now.has_source;
+                has_to = now.has_to;
+                has_hashes = ring_filled;
+              }),
+              λ is_done.
+                let ended : i + 1 ≡ to = grind_qf in
+                finishes _ _ (record {
+                  kept = now.kept;
+                  registers = omega;
+                  within_ = omega;
+                  has_source = now.has_source;
+                  has_to = now.has_to;
+                  has_hashes = subst (λ i. Placed (λ k. k % 128) hash from i 128 (λ j. get_or hashes j 0) _) ended ring_filled;
+                })))))
+
+-- What is left in the ring, as the contract says it
+mod _ (source table hashes : List ℕ) (from to mask shift key : ℕ) (in_order : from ≤ to) (near : to ≤ from + 128) where
+  apart_ring : (i k : ℕ) → from ≤ k → k < i → i < from + (to - from) → k % 128 ≡ i % 128
+      → hash_at source key shift k ≡ hash_at source key shift i
+  apart_ring i k low high less same =
+      let close : i < k + 128 = omega in
+      absurd (omega (close, high, same))
+
+  ringed : Placed (λ k. k % 128) (hash_at source key shift) from to 128 (λ j. get_or hashes j 0)
+      (rings source table hashes from to mask shift key)
+  ringed =
+      let done : from + (to - from) ≡ to = omega in
+      rw done at (answers (λ k. k % 128) (hash_at source key shift) from 128 (λ j. get_or hashes j 0) (to - from) apart_ring)
+
+pub rows-ahead-asm-by_hand : assembly.rows-ahead
+rows-ahead-asm-by_hand this-call source table hashes from to mask shift key valid known =
+    let (in_order, fits, near, shifts) = known in
+    let ring = rings source.now table.now hashes.old from to mask shift key in
+    let ring_is = ringed source.now table.now hashes.old from to mask shift key in_order near in
+    let hash = hash_at source.now key shift in
+    record {
+      result = tt;
+      left = (tabulated 128 ring, tt);
+      is_valid =
+          (tt, ((length-tabulated _ _, λ i is_in.
+             rw (get_or-tabulated 128 ring i is_in)
+               (answer-lt (λ k. k % 128) hash from 128 (λ j. get_or hashes.old j 0) (2 ^ 32) (λ k. omega) (to - from) i
+                 (valid.1.1.0.1 i is_in))),
+           tt));
+      is_allowed =
+          (λ k low high. get_or-tabulated 128 ring (k % 128) omega ∙ ring_is.0 k low high,
+           λ j is_in nowhere. get_or-tabulated 128 ring j is_in ∙ ring_is.1 j is_in nowhere);
+      is_only = λ _ others good ensures.
+          let rings' = is_tabulated 128 ring others.0 good.1.0.0 (λ j is_in.
+            placed-only _ hash from 128 (λ j. get_or hashes.old j 0) to _ _
+              ensures ring_is j is_in) in
+          (refl, λ i. (rings' i, tt));
+      computes = begin omega λ entry entered.
+          let passes = entered.passes in
+          let bounds : (from ≤ to) × (to + 7 ≤ length source.now) × (to ≤ from + 128) × (shift < 64)
+                × (entry.general rdi + length source.now < 2 ^ 64)
+                × (entry.general r8 + 512 < 2 ^ 64)
+                × (entry.general rsp + 40 < 2 ^ 64) =
+            (in_order, fits, near, shifts, omega, omega, omega) in
+          let small = valid.0.1 in
+          within 4 1 omega (within 4 2 omega (within 4 3 omega (within 4 0 omega (
+            λ is_done.
+              let ended : from ≡ to = grind_qf in
+              finishes source.now table.now hashes.old from to mask shift key entry bounds small _ _ (record {
+                kept = refl;
+                registers = omega;
+                within_ = omega;
+                has_source = λ _. refl;
+                has_to = omega;
+                has_hashes = subst (λ i. Placed (λ k. k % 128) hash from i 128 (λ j. get_or hashes.old j 0) (λ j. get_or hashes.old j 0)) ended
+                  (placed-first (λ k. k % 128) hash from 128 (λ j. get_or hashes.old j 0));
+              }),
+            λ has_more.
+              loops source.now table.now hashes.old from to mask shift key entry bounds small (to - from) from _ _ omega grind_qf
+                (record {
+                  kept = refl;
+                  registers = omega;
+                  within_ = omega;
+                  has_source = λ _. refl;
+                  has_to = omega;
+                  has_hashes = placed-first (λ k. k % 128) hash from 128 (λ j. get_or hashes.old j 0);
+                })))));
+    }
+
+-- The loop that the machine code stands for
+pub rows-ahead-loop-i-preserved : needs.rows-ahead-loop-i-preserved-goal
+rows-ahead-loop-i-preserved known =
+    let (low, high, long, ring) = known.loop-i.invariant in
+    let source = known.args.data.now in
+    let from = known.args.from in
+    let i = known.loop-i.i in
+    let hash = hash_at source known.args.key known.args.shift in
+    let more = known.loop-i-test.is in
+    let read : known.read64.result ≡ of_little_endian (take 8 (drop i source)) =
+      sym (mod-eq_of_lt known.read64.range) ∙ sym (back 8 known.read64.result)
+        ∙ ap of_little_endian known.read64.ensures.value in
+    let next : known.i.result ≡ i + 1 = known.i.is in
+    let value = known.wrapping_mul.result / 2 ^ known.args.shift % 4294967296 in
+    let made : value ≡ hash i = rw (known.wrapping_mul.ensures.value, read) refl in
+    rw next (omega, omega, length-set _ _ _ ∙ long,
+      placed-next (λ k. k % 128) hash from 128 _ i _ _ low
+        (λ k is_past is_before same. let close : i < k + 128 = omega in absurd (omega (close, is_before, same)))
+        (get_or-set_same known.loop-i.hashes (i % 128) value 0 omega ∙ made)
+        (λ j apart. get_or-set-ne known.loop-i.hashes (i % 128) j value 0 omega) ring)

@@ -1,34 +1,52 @@
-//! Compression levels, libzstd 1.4.8's: its parameters, chosen by the input's size as
-//! `ZSTD_getCParams` and `ZSTD_adjustCParams_internal` do (`lib/compress/zstd_compress.c`), with its
-//! fast and double fast searches (`fast.rt`) and its greedy, lazy and lazy2 ones (`lazy.rt`).
-//! Our own hash chains (`matches.rt`) serve levels 1 to 4 for inputs of 4 GiB or more, whose
-//! positions don't fit the fast searches' tables. Level 0 is the default, 3, as in libzstd, and
-//! levels above 15 are 15.
+//! Compression levels. Levels 1 to 4 are libzstd 1.4.8's fast and double fast searches (`fast.rt`) with parameters of our
+//! own (`FASTER`). Levels 5 to 10 are, for inputs of up to 256 KB, its greedy, lazy and lazy2 ones (`lazy.rt`) with its
+//! parameters (`LIBZSTD`), chosen by the input's size as `ZSTD_getCParams` and `ZSTD_adjustCParams_internal` do
+//! (`lib/compress/zstd_compress.c`). For larger ones, levels 5 to 9 are the same loop on rows (`rows.rt`, `ROWS`); and 10,
+//! and 11 to 15 for all inputs, are our own search for the cheapest way (`cheapest.rt`, `CHEAPEST_ROWS`). Inputs of
+//! 4 GiB or more, whose positions don't fit the tables of the fast searches, have our own hash chains (`matches.rt`) at
+//! levels 1 to 4. Over 256 KB, the hashes of levels 1 to 9 are of more or fewer bytes by what a literal has cost so far (`Matcher::priced`). Level 0 is the default, 3, as in libzstd, and levels above 15 are 15.
+//!
+//! The byte-exact mode (`exact.rt`) has libzstd's searches and parameters at all levels it covers, 1.4.8's or
+//! 1.5.7's (`fast157.rt`, `lazy157.rt`, `opt157.rt`, `LIBZSTD_157`, and `NEGATIVE_157` for its levels below 0).
 
-use crate::fast::{double_fast, fast, KEY4, KEY5, KEY6, KEY7};
+use crate::cheapest::{cheapest, Parser};
+use crate::fast::{double_fast, fast, KEY4, KEY5, KEY6, KEY7, KEY8};
+use crate::fast157;
+use crate::fresh::zeros;
 use crate::lazy::{lazy, Tables};
+use crate::lazy157::{self, Finder};
+use crate::ldm157::Far;
 use crate::matches::{matches, TABLE};
+use crate::opt157::Optimal;
+use crate::renumber::{lowered, reduce, Limits};
+use crate::rows::{self, Rows};
+use core::slice::copy_chunk_at;
 
 /// The level of `compress`: libzstd's default, ZSTD_CLEVEL_DEFAULT
 pub const DEFAULT_LEVEL: usize = 3;
 /// The highest level
 pub const MAX_LEVEL: usize = 15;
 
-const FAST: usize = 1;
-const DOUBLE_FAST: usize = 2;
-const GREEDY: usize = 3;
+pub const FAST: usize = 1;
+pub const DOUBLE_FAST: usize = 2;
+pub const GREEDY: usize = 3;
 pub const LAZY: usize = 4;
 const LAZY2: usize = 5;
 const BTLAZY2: usize = 6;
+pub const BTOPT: usize = 7;
+pub const BTULTRA: usize = 8;
+pub const BTULTRA2: usize = 9;
 /// Our own hash chains, at no level of libzstd's
-const CHAINS: usize = 7;
+const CHAINS: usize = 10;
+/// Our own search for the cheapest way, at no level of libzstd's
+const CHEAPEST: usize = 11;
 
 /// ZSTD_defaultCParameters for levels 1 to 15, by the input's size: over 256 KB, up to 256 KB, up
 /// to 128 KB and up to 16 KB. Each is windowLog, chainLog (for double fast, the small table's
 /// log), hashLog, searchLog, minMatch, and the strategy. Where libzstd's strategy isn't ported,
 /// another stands in: at level 4 up to 256 KB, and up to 16 KB, double fast with the same logs for
 /// greedy.
-const PARAMETERS: [[(usize, usize, usize, usize, usize, usize); 15]; 4] = [
+const LIBZSTD: [[(usize, usize, usize, usize, usize, usize); 15]; 4] = [
     [
         (19, 13, 14, 1, 7, FAST),
         (20, 15, 16, 1, 6, FAST),
@@ -99,14 +117,150 @@ const PARAMETERS: [[(usize, usize, usize, usize, usize, usize); 15]; 4] = [
     ],
 ];
 
+/// The same for 1.5.7 and its levels 1 to 22, with targetLength after minMatch
+const LIBZSTD_157: [[(usize, usize, usize, usize, usize, usize, usize); 22]; 4] = [
+    [
+        (19, 13, 14, 1, 7, 0, FAST),
+        (20, 15, 16, 1, 6, 0, FAST),
+        (21, 16, 17, 1, 5, 0, DOUBLE_FAST),
+        (21, 18, 18, 1, 5, 0, DOUBLE_FAST),
+        (21, 18, 19, 3, 5, 2, GREEDY),
+        (21, 18, 19, 3, 5, 4, LAZY),
+        (21, 19, 20, 4, 5, 8, LAZY),
+        (21, 19, 20, 4, 5, 16, LAZY2),
+        (22, 20, 21, 4, 5, 16, LAZY2),
+        (22, 21, 22, 5, 5, 16, LAZY2),
+        (22, 21, 22, 6, 5, 16, LAZY2),
+        (22, 22, 23, 6, 5, 32, LAZY2),
+        (22, 22, 22, 4, 5, 32, BTLAZY2),
+        (22, 22, 23, 5, 5, 32, BTLAZY2),
+        (22, 23, 23, 6, 5, 32, BTLAZY2),
+        (22, 22, 22, 5, 5, 48, BTOPT),
+        (23, 23, 22, 5, 4, 64, BTOPT),
+        (23, 23, 22, 6, 3, 64, BTULTRA),
+        (23, 24, 22, 7, 3, 256, BTULTRA2),
+        (25, 25, 23, 7, 3, 256, BTULTRA2),
+        (26, 26, 24, 7, 3, 512, BTULTRA2),
+        (27, 27, 25, 9, 3, 999, BTULTRA2),
+    ],
+    [
+        (18, 13, 14, 1, 6, 0, FAST),
+        (18, 14, 14, 1, 5, 0, DOUBLE_FAST),
+        (18, 16, 16, 1, 4, 0, DOUBLE_FAST),
+        (18, 16, 17, 3, 5, 2, GREEDY),
+        (18, 17, 18, 5, 5, 2, GREEDY),
+        (18, 18, 19, 3, 5, 4, LAZY),
+        (18, 18, 19, 4, 4, 4, LAZY),
+        (18, 18, 19, 4, 4, 8, LAZY2),
+        (18, 18, 19, 5, 4, 8, LAZY2),
+        (18, 18, 19, 6, 4, 8, LAZY2),
+        (18, 18, 19, 5, 4, 12, BTLAZY2),
+        (18, 19, 19, 7, 4, 12, BTLAZY2),
+        (18, 18, 19, 4, 4, 16, BTOPT),
+        (18, 18, 19, 4, 3, 32, BTOPT),
+        (18, 18, 19, 6, 3, 128, BTOPT),
+        (18, 19, 19, 6, 3, 128, BTULTRA),
+        (18, 19, 19, 8, 3, 256, BTULTRA),
+        (18, 19, 19, 6, 3, 128, BTULTRA2),
+        (18, 19, 19, 8, 3, 256, BTULTRA2),
+        (18, 19, 19, 10, 3, 512, BTULTRA2),
+        (18, 19, 19, 12, 3, 512, BTULTRA2),
+        (18, 19, 19, 13, 3, 999, BTULTRA2),
+    ],
+    [
+        (17, 12, 13, 1, 6, 0, FAST),
+        (17, 13, 15, 1, 5, 0, FAST),
+        (17, 15, 16, 2, 5, 0, DOUBLE_FAST),
+        (17, 17, 17, 2, 4, 0, DOUBLE_FAST),
+        (17, 16, 17, 3, 4, 2, GREEDY),
+        (17, 16, 17, 3, 4, 4, LAZY),
+        (17, 16, 17, 3, 4, 8, LAZY2),
+        (17, 16, 17, 4, 4, 8, LAZY2),
+        (17, 16, 17, 5, 4, 8, LAZY2),
+        (17, 16, 17, 6, 4, 8, LAZY2),
+        (17, 17, 17, 5, 4, 8, BTLAZY2),
+        (17, 18, 17, 7, 4, 12, BTLAZY2),
+        (17, 18, 17, 3, 4, 12, BTOPT),
+        (17, 18, 17, 4, 3, 32, BTOPT),
+        (17, 18, 17, 6, 3, 256, BTOPT),
+        (17, 18, 17, 6, 3, 128, BTULTRA),
+        (17, 18, 17, 8, 3, 256, BTULTRA),
+        (17, 18, 17, 10, 3, 512, BTULTRA),
+        (17, 18, 17, 5, 3, 256, BTULTRA2),
+        (17, 18, 17, 7, 3, 512, BTULTRA2),
+        (17, 18, 17, 9, 3, 512, BTULTRA2),
+        (17, 18, 17, 11, 3, 999, BTULTRA2),
+    ],
+    [
+        (14, 14, 15, 1, 5, 0, FAST),
+        (14, 14, 15, 1, 4, 0, FAST),
+        (14, 14, 15, 2, 4, 0, DOUBLE_FAST),
+        (14, 14, 14, 4, 4, 2, GREEDY),
+        (14, 14, 14, 3, 4, 4, LAZY),
+        (14, 14, 14, 4, 4, 8, LAZY2),
+        (14, 14, 14, 6, 4, 8, LAZY2),
+        (14, 14, 14, 8, 4, 8, LAZY2),
+        (14, 15, 14, 5, 4, 8, BTLAZY2),
+        (14, 15, 14, 9, 4, 8, BTLAZY2),
+        (14, 15, 14, 3, 4, 12, BTOPT),
+        (14, 15, 14, 4, 3, 24, BTOPT),
+        (14, 15, 14, 5, 3, 32, BTULTRA),
+        (14, 15, 15, 6, 3, 64, BTULTRA),
+        (14, 15, 15, 7, 3, 256, BTULTRA),
+        (14, 15, 15, 5, 3, 48, BTULTRA2),
+        (14, 15, 15, 6, 3, 128, BTULTRA2),
+        (14, 15, 15, 7, 3, 256, BTULTRA2),
+        (14, 15, 15, 8, 3, 256, BTULTRA2),
+        (14, 15, 15, 8, 3, 512, BTULTRA2),
+        (14, 15, 15, 9, 3, 512, BTULTRA2),
+        (14, 15, 15, 10, 3, 999, BTULTRA2),
+    ],
+];
+
+/// Our own parameters for levels 1 to 4, by the input's size. For large inputs the window is the header's, 2^23 bytes, since a
+/// shorter one saves no time; the tables are mostly smaller than libzstd's, above all the small one of double fast, which
+/// then stays in a processor's first cache
+const FASTER: [[(usize, usize, usize, usize, usize, usize); 4]; 4] = [
+    [(23, 13, 15, 1, 7, FAST), (23, 13, 15, 1, 6, FAST), (23, 13, 17, 1, 5, DOUBLE_FAST), (23, 13, 18, 1, 5, DOUBLE_FAST)],
+    [(18, 13, 15, 1, 6, FAST), (18, 13, 16, 1, 5, FAST), (18, 16, 16, 1, 5, DOUBLE_FAST), (18, 16, 17, 1, 5, DOUBLE_FAST)],
+    [(17, 12, 13, 1, 6, FAST), (17, 13, 15, 1, 5, FAST), (17, 14, 14, 1, 5, DOUBLE_FAST), (17, 14, 15, 1, 5, DOUBLE_FAST)],
+    [(14, 13, 13, 1, 5, FAST), (14, 14, 14, 1, 5, FAST), (14, 13, 13, 1, 5, DOUBLE_FAST), (14, 14, 14, 1, 5, DOUBLE_FAST)],
+];
+
+/// The windowLog of the searches on rows: that of libzstd's levels 10 to 15
+const WINDOW_LOG: usize = 22;
+/// The searches on rows of levels 5 to 9, for inputs over 256 KB: the logs of the number of positions in all rows and in
+/// one, how many are tried, and the strategy
+const ROWS: [(usize, usize, usize, usize); 5] =
+    [(18, 4, 16, LAZY), (18, 4, 16, LAZY2), (19, 4, 16, LAZY2), (20, 4, 16, LAZY2), (20, 5, 32, LAZY2)];
+/// Those for the cheapest way of levels 10 to 15: the same logs, how many are tried, and by how much the next byte has to
+/// be dearer for matches to be looked for here, in 256ths of a bit
+const CHEAPEST_ROWS: [(usize, usize, usize, u32); 6] =
+    [(19, 4, 8, 1024), (20, 4, 16, 1024), (20, 4, 16, 512), (20, 5, 32, 512), (20, 5, 32, 0), (21, 5, 32, 0)];
+
+/// What a literal costs, in 256ths of a bit, above which it is dear, below which it is cheap, and between the two below which it is
+/// rather cheap: 6.5, 4.3 and 5.2 bits. Where literals are dear, as in machine code and in pictures, a match of 4 bytes
+/// saves something; where they are cheap, as in text and in logs, it doesn't, and long matches are found sooner by a hash of more bytes.
+const DEAR: usize = 1664;
+const CHEAP: usize = 1100;
+const RATHER_CHEAP: usize = 1331;
+/// Of 128 times 16 bytes at even distances, how many values make the literals dear before the first block. Text has up to about
+/// 120, and most else over 160.
+const MANY_VALUES: usize = 130;
+
 /// What the search of a level keeps from block to block: its parameters, its tables, and
-/// libzstd's two repeat offsets
+/// libzstd's two repeat offsets, for the lazy searches
 #[derive(Drop)]
 pub struct Matcher {
     /// libzstd's ZSTD_strategy
     pub strategy: usize,
+    /// Whether the fast and double fast searches are libzstd 1.5.7's (`fast157.rt`) or 1.4.8's (`fast.rt`).
+    /// Its lazy ones are 1.5.7's if there is a `finder`.
+    pub newer: bool,
     /// windowLog
     pub wlog: usize,
+    /// N at 1.5.7's level -N, and else 0: `fast` then starts with a step of N + 1, and literals aren't compressed
+    pub leap: usize,
     hlog: usize,
     slog: usize,
     key: u64,
@@ -114,10 +268,31 @@ pub struct Matcher {
     small: Vec<u32>,
     /// The lazy searches' hash tables or trees
     tables: Tables,
+    /// The lazy searches' tables if they are 1.5.7's
+    finder: Option<Finder>,
     /// Our own hash chains
     chains: Vec<usize>,
+    /// The tables of our own searches: the lazy ones', and the one for the cheapest way
+    rows: Option<Rows>,
+    parser: Option<Parser>,
+    /// Those of 1.5.7's optimal parsers, and its long-distance matching
+    pub optimal: Option<Box<Optimal>>,
+    pub far: Far,
     /// libzstd's `rep[0]` and `rep[1]`, which a block that is written raw leaves as they were
     pub offsets: (usize, usize),
+    /// Where the bytes start that the fast searches haven't seen: what their tables hold is before it, so a
+    /// candidate from them needs no test to be before the position
+    next: usize,
+    /// For 1.5.7, how many of the input's first bytes the positions in all tables but the long-distance one leave out
+    /// (`renumber.rt`)
+    pub from: usize,
+    /// ZSTD_CURRENT_MAX, or 0 if nothing is ever renumbered
+    most: usize,
+    /// The level's own key, if the key is chosen anew after each block (`priced`), or 0
+    base: u64,
+    /// What a literal has cost in the blocks before, a mean that forgets, in 256ths of a bit; or 0 before the first
+    price: usize,
+    ghost earlier: { specs.Below long next × specs.Below small next },
 }
 
 /// How many bits x takes: ZSTD_highbit32(x) + 1 for x > 0
@@ -140,7 +315,7 @@ fn key_of(mls: usize) -> u64 {
     }
 }
 
-/// Which of the `PARAMETERS` are for inputs of `size` bytes (ZSTD_getCParams_internal)
+/// Which of `LIBZSTD`'s parameters are for inputs of `size` bytes (ZSTD_getCParams_internal)
 fn class(size: usize) -> usize
     ensures { result < 4 }
 {
@@ -159,9 +334,64 @@ fn class(size: usize) -> usize
 pub fn matcher(level: usize, size: usize) -> Matcher {
     let level = if level == 0 { DEFAULT_LEVEL } else { level };
     let level = if level > MAX_LEVEL { MAX_LEVEL } else { level };
-    // the fast searches' tables hold positions of 32 bits
-    let too_long = size >= 1 << 32 && level < 5;
-    make(PARAMETERS[class(size)][(level - 1) % 15], size, too_long)
+    let table = class(size);
+    let place = (level - 1) % 15;
+    if place >= 10 || (table == 0 && place == 9) {
+        let (hlog, wide, tries, skip) = CHEAPEST_ROWS[place - 9];
+        return on_rows(hlog, wide, tries, CHEAPEST, skip, size);
+    }
+    if table == 0 && place >= 4 {
+        let (hlog, wide, tries, strategy) = ROWS[place - 4];
+        let mut found = on_rows(hlog, wide, tries, strategy, 0, size);
+        found.base = KEY6;
+        return found;
+    }
+    if size >= 1 << 32 {
+        // the fast searches' tables hold positions of 32 bits
+        return make(LIBZSTD[table][place], size, true, false, 0);
+    }
+    let mut found = make(if place < 4 { FASTER[table][place] } else { LIBZSTD[table][place] }, size, false, false, 0);
+    if table == 0 {
+        found.base = found.key;
+    }
+    found
+}
+
+/// A search on 2^hlog positions in rows of 2^wide, for an input of `size` bytes: `CHEAPEST`, with `skip`, or a lazy one. The window
+/// is no larger than the input, but at least 1 KiB, and there are at most twice as many positions.
+fn on_rows(hlog: usize, wide: usize, tries: usize, strategy: usize, skip: u32, size: usize) -> Matcher
+    requires { (1 ≤ hlog) × (hlog ≤ 24) × (wide ≤ 5) }
+{
+    let src_log = if size < 1 << 10 { 10 } else { bits(size - 1) };
+    let wlog = if src_log < WINDOW_LOG { src_log } else { WINDOW_LOG };
+    let hlog = if hlog > wlog + 1 { wlog + 1 } else { hlog };
+    let rows = Rows::new(hlog, wide, wlog, tries);
+    let (rows, parser) =
+        if strategy == CHEAPEST { (None, Some(Parser::new(rows, hlog, wlog, skip))) } else { (Some(rows), None) };
+    Matcher {
+        strategy,
+        newer: false,
+        wlog,
+        leap: 0,
+        hlog,
+        slog: 1,
+        key: KEY6,
+        long: Vec::new(),
+        small: Vec::new(),
+        tables: Tables::new(1, 1, KEY6, wlog, 0),
+        finder: None,
+        chains: Vec::new(),
+        rows,
+        parser,
+        optimal: None,
+        far: Far::new(false, 0, 0),
+        offsets: (1, 4),
+        next: 0,
+        from: 0,
+        most: 0,
+        base: 0,
+        price: 0,
+    }
 }
 
 /// Whether the search of the level for an input of `size` bytes is one of libzstd's that are ported:
@@ -172,8 +402,8 @@ pub fn is_ported(level: usize, size: usize) -> bool {
     level <= [15, 12, 12, 10][class(size)] && size < 3 << 29 | 1 << 31
 }
 
-/// The same as `matcher`, but the one that libzstd uses, also at level 4, where `matcher` has another
-/// for inputs of up to 16 KB and of 128 to 256 KB; or none if it isn't ported
+/// The search that libzstd uses, also at level 4, where `LIBZSTD` has another for inputs of up to
+/// 16 KB and of 128 to 256 KB; or none if it isn't ported
 pub fn exact_matcher(level: usize, size: usize) -> Option<Matcher> {
     if !is_ported(level, size) {
         return None;
@@ -185,67 +415,337 @@ pub fn exact_matcher(level: usize, size: usize) -> Option<Matcher> {
     } else if level == 4 && table == 1 {
         (18, 16, 17, 2, 5, GREEDY)
     } else {
-        PARAMETERS[table][level.wrapping_sub(1) % 15]
+        LIBZSTD[table][level.wrapping_sub(1) % 15]
     };
-    Some(make(parameters, size, false))
+    Some(make(parameters, size, false, false, 0))
 }
 
-/// The search with the parameters, adjusted to an input of `size` bytes
-fn make(parameters: (usize, usize, usize, usize, usize, usize), size: usize, too_long: bool) -> Matcher
+/// Whether the level is one of libzstd 1.5.7's, all of which are ported, for inputs of any size
+pub fn is_ported_157(level: usize) -> bool {
+    level <= 22
+}
+
+/// ZSTD_defaultCParameters' row 0, "base for negative levels", by the input's size as in `LIBZSTD_157`: windowLog, chainLog, hashLog,
+/// searchLog, minMatch and strategy
+const NEGATIVE_157: [(usize, usize, usize, usize, usize, usize); 4] =
+    [(19, 12, 13, 1, 6, FAST), (18, 12, 13, 1, 5, FAST), (17, 12, 12, 1, 5, FAST), (14, 12, 13, 1, 5, FAST)];
+
+/// The search of libzstd 1.5.7's level -`leap`, or none if that is 0. Below ZSTD_minCLevel, -131072, the levels are that one.
+pub fn exact_matcher_fast_157(leap: usize, size: usize, limits: Limits) -> Option<Matcher> {
+    if leap == 0 {
+        return None;
+    }
+    let (wlog, clog, hlog, search_log, mls, strategy) = NEGATIVE_157[class(size)];
+    let wlog = capped(wlog, limits.window);
+    let mut matcher = make((wlog, clog, hlog, search_log, mls, strategy), size, false, true, limits.index);
+    matcher.leap = if leap > 131072 { 131072 } else { leap };
+    Some(matcher)
+}
+
+/// The search that libzstd 1.5.7 uses, or none if there is no such level
+pub fn exact_matcher_157(level: usize, size: usize, limits: Limits) -> Option<Matcher> {
+    if !is_ported_157(level) {
+        return None;
+    }
+    let level = if level == 0 { DEFAULT_LEVEL } else { level };
+    let (wlog, clog, hlog, search_log, mls, enough, strategy) = LIBZSTD_157[class(size)][level.wrapping_sub(1) % 22];
+    let wlog = capped(wlog, limits.window);
+    if strategy >= BTOPT {
+        return Some(optimal_matcher(wlog, clog, hlog, search_log, mls, enough, strategy, size, limits));
+    }
+    Some(make((wlog, clog, hlog, search_log, mls, strategy), size, false, true, limits.index))
+}
+
+/// A windowLog of at most `most`, if that is one
+fn capped(wlog: usize, most: usize) -> usize
+    ensures { (1 ≤ wlog → 1 ≤ result) × (result ≤ wlog) }
+{
+    if most < wlog && most >= 10 { most } else { wlog }
+}
+
+/// The logs adjusted to an input of `size` bytes, as ZSTD_adjustCParams_internal does: a window no larger than the input, tables no larger
+/// than the window, and then a window of at least 1 KiB. With `tree`, `clog` is that of a tree, which has two links for each position
+/// (ZSTD_cycleLog).
+fn adjusted(wlog: usize, clog: usize, hlog: usize, tree: bool, size: usize) -> (usize, usize, usize)
+    requires { (1 ≤ wlog) × (wlog ≤ 30) × (1 ≤ clog) × (clog ≤ 30) × (1 ≤ hlog) × (hlog ≤ 30) }
+    ensures {
+        (1 ≤ result.0) × (result.0 ≤ 30) × (1 ≤ result.1) × (result.1 ≤ 30) × (1 ≤ result.2) × (result.2 ≤ 30)
+        × (result.1 ≤ result.0 + 1) × (result.2 ≤ result.0 + 1)
+    }
+{
+    let src_log = if size < 64 { 6 } else { bits(size - 1) };
+    let wlog = if wlog > src_log { src_log } else { wlog };
+    let hlog = if hlog > wlog + 1 { wlog + 1 } else { hlog };
+    let most = if tree { wlog + 1 } else { wlog };
+    let clog = if clog > most { most } else { clog };
+    (if wlog < 10 { 10 } else { wlog }, clog, hlog)
+}
+
+/// One of 1.5.7's optimal parsers, with its parameters for an input of `size` bytes
+fn optimal_matcher(
+    wlog: usize,
+    clog: usize,
+    hlog: usize,
+    search_log: usize,
+    mls: usize,
+    enough: usize,
+    strategy: usize,
+    size: usize,
+    limits: Limits,
+) -> Matcher
+    requires {
+        (1 ≤ wlog) × (wlog ≤ 30) × (1 ≤ clog) × (clog ≤ 30) × (1 ≤ hlog) × (hlog ≤ 30) × (search_log ≤ 30) × (enough ≤ 999)
+    }
+{
+    let (wlog, clog, hlog) = adjusted(wlog, clog, hlog, true, size);
+    let key = key_of(mls);
+    let ultra = strategy >= BTULTRA;
+    let parser = Optimal::new(hlog, clog, search_log, key, mls == 3, wlog, enough, ultra, strategy == BTULTRA2);
+    Matcher {
+        strategy,
+        newer: true,
+        wlog,
+        leap: 0,
+        hlog,
+        slog: clog,
+        key,
+        long: Vec::new(),
+        small: Vec::new(),
+        tables: Tables::new(1, 1, key, wlog, 0),
+        finder: None,
+        chains: Vec::new(),
+        rows: None,
+        parser: None,
+        optimal: Some(Box::new(parser)),
+        // ZSTD_resolveEnableLdm: "Wlog >= 27 and strategy >= btopt"
+        far: Far::new(wlog >= limits.far, wlog, limits.index),
+        offsets: (1, 4),
+        next: 0,
+        from: 0,
+        most: limits.index,
+        base: 0,
+        price: 0,
+    }
+}
+
+/// The search with the parameters, adjusted to an input of `size` bytes, for indexes of up to `most` (`Matcher::most`)
+fn make(
+    parameters: (usize, usize, usize, usize, usize, usize),
+    size: usize,
+    too_long: bool,
+    newer: bool,
+    most: usize,
+) -> Matcher
     requires {
         (1 ≤ parameters.0) × (parameters.0 ≤ 30) × (1 ≤ parameters.1) × (parameters.1 ≤ 30) × (1 ≤ parameters.2)
         × (parameters.2 ≤ 30) × (parameters.3 ≤ 30)
     }
 {
-    let (mut wlog, mut clog, mut hlog, search_log, mls, strategy) = parameters;
-    // ZSTD_adjustCParams_internal: a window no larger than the input, tables no larger than the
-    // window, and a window of at least 1 KiB
-    let src_log = if size < 64 { 6 } else { bits(size - 1) };
-    if wlog > src_log {
-        wlog = src_log;
-    }
-    if hlog > wlog + 1 {
-        hlog = wlog + 1;
-    }
-    // a tree has two links for each position (ZSTD_cycleLog)
-    let most = if strategy == BTLAZY2 { wlog + 1 } else { wlog };
-    if clog > most {
-        clog = most;
-    }
-    if wlog < 10 {
-        wlog = 10;
-    }
+    let (wlog, clog, hlog, search_log, mls, strategy) = parameters;
+    let (wlog, clog, hlog) = adjusted(wlog, clog, hlog, strategy == BTLAZY2, size);
     let key = key_of(mls);
-    // the trees aren't made for indexes that start again from 0
+    // `lazy.rt`'s trees aren't made for indexes that start again from 0, which only `newer` prevents
     let strategy = if too_long {
         CHAINS
-    } else if strategy == BTLAZY2 && size >= 1 << 32 {
+    } else if strategy == BTLAZY2 && size >= 1 << 32 && !newer {
         LAZY2
     } else {
         strategy
     };
     let fast = strategy == FAST || strategy == DOUBLE_FAST;
+    let is_lazy = newer && strategy >= GREEDY && strategy <= BTLAZY2;
     Matcher {
         strategy,
+        newer,
         wlog,
+        leap: 0,
         hlog,
         slog: clog,
         key,
-        long: if fast { vec![0; 1 << hlog] } else { Vec::new() },
-        small: if strategy == DOUBLE_FAST { vec![0; 1 << clog] } else { Vec::new() },
-        tables: if fast || too_long {
+        long: if fast { zeros(1 << hlog) } else { Vec::new() },
+        small: if strategy == DOUBLE_FAST { zeros(1 << clog) } else { Vec::new() },
+        tables: if fast || too_long || is_lazy {
             Tables::new(1, 1, key, wlog, 0)
         } else {
             Tables::new(hlog, clog, key, wlog, 1 << search_log)
         },
+        finder: if is_lazy { Some(Finder::new(strategy == BTLAZY2, hlog, clog, search_log, key, mls, wlog)) } else { None },
         chains: if too_long { vec![0; TABLE] } else { Vec::new() },
+        rows: None,
+        parser: None,
+        optimal: None,
+        far: Far::new(false, 0, 0),
         offsets: (1, 4),
+        next: 0,
+        from: 0,
+        most,
+        base: 0,
+        price: 0,
     }
+}
+
+impl Matcher {
+    /// Before the first block: chooses the key for dear literals, if a sample of the first 128 KiB has many values.
+    pub fn sample(&mut self, data: &[u8])
+        ensures { self.new.strategy ≡ self.old.strategy }
+    {
+        if self.base == 0 || data.len() < 131072 {
+            return;
+        }
+        let mut seen = [0u8; 256];
+        'groups: for i in 0..128 {
+            let group: [u8; 16] = copy_chunk_at(data, i * 1024);
+            'bytes: for byte in group {
+                seen[byte as usize] = 1;
+            }
+        }
+        let mut values = 0usize;
+        'values: for one in seen {
+            values = values.wrapping_add(one as usize);
+        }
+        if values >= MANY_VALUES {
+            self.key = self.key_at(DEAR + 1);
+            if let Some(rows) = &mut self.rows {
+                rows.start_short();
+            }
+        }
+    }
+
+    /// After a block whose `literals` took `bytes`: chooses the key of the next block's hashes by what a literal costs. What the tables
+    /// of the fast searches hold stays where it was.
+    pub fn priced(&mut self, data: &[u8], literals: usize, bytes: usize)
+        ensures { self.new.strategy ≡ self.old.strategy }
+    {
+        // few literals say little, and those that don't get shorter say nothing of matches
+        if self.base == 0 || literals < 1024 || bytes >= literals {
+            return;
+        }
+        let now = bytes.saturating_mul(2048) / literals;
+        let price = if self.price == 0 { now } else { self.price.saturating_mul(3).saturating_add(now) / 4 };
+        self.price = price;
+        self.key = self.key_at(price);
+        if let Some(rows) = &mut self.rows {
+            rows.rekey(data, self.key);
+        }
+    }
+
+    /// The key for literals of the price
+    fn key_at(&self, price: usize) -> u64 {
+        if self.strategy == FAST {
+            // level 1 or 2
+            if self.base == KEY7 {
+                if price > DEAR {
+                    KEY6
+                } else if price < CHEAP {
+                    KEY8
+                } else {
+                    KEY7
+                }
+            } else if price < RATHER_CHEAP {
+                KEY7
+            } else {
+                KEY6
+            }
+        } else if price > DEAR {
+            KEY4
+        } else if price < CHEAP {
+            KEY7
+        } else if self.strategy != DOUBLE_FAST || price < RATHER_CHEAP {
+            KEY6
+        } else {
+            KEY5
+        }
+    }
+
+    /// Whether blocks are split where the data changes (`presplit.rt`), as libzstd 1.5.7 does: from level 5
+    pub fn splits(&self) -> bool {
+        self.strategy >= GREEDY && self.strategy != CHAINS
+    }
+
+    /// ZSTD_overflowCorrectIfNeeded, before the block from `start` to `end`: if its end's index is too large, lowers all that the
+    /// tables hold, so that the positions leave out more of the input's first bytes. For 1.5.7 only.
+    #[inline(always)]
+    pub fn renumber(&mut self, start: usize, end: usize)
+        requires { (start ≤ end) × (end < 2 ^ 63) }
+        ensures { self.new.strategy ≡ self.old.strategy }
+    {
+        // an index is at most 131074 more than its position
+        if self.most > 0 && end.saturating_sub(self.from) > self.most.saturating_sub(131074) {
+            self.renumber_now(start, end);
+        }
+    }
+
+    #[inline(never)]
+    fn renumber_now(&mut self, start: usize, end: usize)
+        requires { (start ≤ end) × (end < 2 ^ 63) }
+        ensures { self.new.strategy ≡ self.old.strategy }
+    {
+        let from = self.from;
+        if start < from {
+            return;
+        }
+        // libzstd's index of `start`, 2 more than its position, and more for btultra2, which has its first block twice
+        let twice = match &self.optimal {
+            Some(parser) => parser.ahead(),
+            None => 0,
+        };
+        let at = start - from + 2 + twice;
+        if at + (end - start) <= self.most || self.wlog > 30 || self.slog > 30 {
+            return;
+        }
+        // ZSTD_cycleLog
+        let cycle_log = if self.strategy >= BTLAZY2 { self.slog.saturating_sub(1) } else { self.slog };
+        let to = lowered(at, cycle_log, self.wlog);
+        // the window's start isn't before the input's, but for limits that are too low
+        if to >= at || to - 2 > start - from {
+            return;
+        }
+        let by = at - to;
+        let moved = start - (to - 2);
+        reduce(self.long.as_mut_slice(), by, 0);
+        reduce(self.small.as_mut_slice(), by, 0);
+        self.next = self.next.saturating_sub(by);
+        if let Some(finder) = &mut self.finder {
+            finder.lower(by);
+        }
+        if let Some(parser) = &mut self.optimal {
+            parser.lower(by, moved - from);
+        }
+        self.from = moved;
+    }
+}
+
+/// `search::<true>` in the bytes that the matcher's positions are counted in
+pub fn search_exact(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    m: &mut Matcher,
+    rep: (usize, usize, usize),
+) -> Option<(Vec<u8>, Vec<(usize, usize, usize)>, (usize, usize, usize))>
+    requires { (start ≤ end) × (end ≤ length data.now) × (end - start ≤ 131072) }
+    ensures {
+        (found : List ℕ × List (ℕ × ℕ × ℕ) × specs.Rep) → result ≡ Some found
+            → (real : specs.Rep) → specs.Known (specs.is_fast m.old.strategy) rep real
+            → (after : specs.Rep) × specs.Known (specs.is_fast m.old.strategy) found.2 after
+                × specs.Executes data.now start end real after found.0 found.1
+    }
+    ensures same { m.new.strategy ≡ m.old.strategy }
+{
+    let from = m.from;
+    if from > start {
+        return None;
+    }
+    // no further than the block, since 1.5.7's searches want fewer than 2^32 bytes; 1.4.8's chains look ahead of it
+    let to = if m.newer { end } else { data.len() };
+    search::<true>(&data[from..to], start - from, end - from, m, rep)
 }
 
 /// The literals and the sequences of the bytes from `start` to `end`, and the recent offsets after
 /// them, from `rep` before, by the matcher's search; or none if its tables aren't as they should
-/// be, which doesn't happen. With `EXACT`, the Offset_Values are libzstd's (`matches::value_of`).
+/// be, which doesn't happen. With `EXACT`, the Offset_Values are libzstd's (`matches::value_of`), as
+/// those of the strategies `FAST` and `DOUBLE_FAST` always are. These two know the decoder's first two
+/// recent offsets only, and give 0 for the third (`specs.Known`); so `m.offsets` isn't for them.
 pub fn search<const EXACT: bool>(
     data: &[u8],
     start: usize,
@@ -256,8 +756,11 @@ pub fn search<const EXACT: bool>(
     requires { (start ≤ end) × (end ≤ length data.now) × (end - start ≤ 131072) }
     ensures {
         (found : List ℕ × List (ℕ × ℕ × ℕ) × specs.Rep) → result ≡ Some found
-            → specs.Executes data.now start end rep found.2 found.0 found.1
+            → (real : specs.Rep) → specs.Known (specs.is_fast m.old.strategy) rep real
+            → (after : specs.Rep) × specs.Known (specs.is_fast m.old.strategy) found.2 after
+                × specs.Executes data.now start end real after found.0 found.1
     }
+    ensures same { m.new.strategy ≡ m.old.strategy }
 {
     let strategy = m.strategy;
     let offsets = m.offsets;
@@ -267,8 +770,16 @@ pub fn search<const EXACT: bool>(
         }
         return Some(matches(data, start, end, &mut m.chains, rep));
     }
+    if strategy == CHEAPEST {
+        let parser = m.parser.as_mut()?;
+        return match parser.width() {
+            8 => Some(cheapest::<8>(data, start, end, parser, rep)),
+            16 => Some(cheapest::<16>(data, start, end, parser, rep)),
+            32 => Some(cheapest::<32>(data, start, end, parser, rep)),
+            _ => None,
+        };
+    }
     if strategy != FAST && strategy != DOUBLE_FAST {
-        m.tables.skip(start);
         let depth = if strategy == GREEDY {
             0
         } else if strategy == LAZY {
@@ -276,6 +787,36 @@ pub fn search<const EXACT: bool>(
         } else {
             2
         };
+        if let Some(finder) = &mut m.finder {
+            if finder.next > start {
+                return None;
+            }
+            let far = finder.is_large();
+            let (lits, seqs, after, kept) = match finder.width {
+                1 => lazy157::lazy::<1, false>(data, start, end, finder, depth, offsets, rep),
+                2 => lazy157::lazy::<2, false>(data, start, end, finder, depth, offsets, rep),
+                16 if far => lazy157::lazy::<16, true>(data, start, end, finder, depth, offsets, rep),
+                16 => lazy157::lazy::<16, false>(data, start, end, finder, depth, offsets, rep),
+                32 if far => lazy157::lazy::<32, true>(data, start, end, finder, depth, offsets, rep),
+                32 => lazy157::lazy::<32, false>(data, start, end, finder, depth, offsets, rep),
+                64 if far => lazy157::lazy::<64, true>(data, start, end, finder, depth, offsets, rep),
+                64 => lazy157::lazy::<64, false>(data, start, end, finder, depth, offsets, rep),
+                _ => return None,
+            };
+            m.offsets = kept;
+            return Some((lits, seqs, after));
+        }
+        if let Some(rows) = &mut m.rows {
+            let (lits, seqs, after, kept) = match rows.width {
+                8 => rows::lazy::<8>(data, start, end, rows, strategy == LAZY2, offsets, rep),
+                16 => rows::lazy::<16>(data, start, end, rows, strategy == LAZY2, offsets, rep),
+                32 => rows::lazy::<32>(data, start, end, rows, strategy == LAZY2, offsets, rep),
+                _ => return None,
+            };
+            m.offsets = kept;
+            return Some((lits, seqs, after));
+        }
+        m.tables.skip(data, start);
         let (lits, seqs, after, kept) = if strategy == BTLAZY2 {
             lazy::<true, EXACT>(data, start, end, &mut m.tables, 2, offsets, rep)
         } else {
@@ -285,30 +826,58 @@ pub fn search<const EXACT: bool>(
         return Some((lits, seqs, after));
     }
     let (wlog, hlog, slog, key) = (m.wlog, m.hlog, m.slog, m.key);
-    if data.len() >= 1 << 32 || hlog < 1 || hlog > 32 || wlog > 30 || m.long.len() != 1 << hlog {
+    // the first recent offset is a match's, so it reaches back to a byte before `start`, or it is still 1
+    if rep.0 == 0 || (rep.0 > start && rep.0 != 1) {
+        return None;
+    }
+    if start < m.next || data.len() >= 1 << 32 || hlog < 1 || hlog > 32 || wlog > 30 || m.long.len() != 1 << hlog {
         return None;
     }
     if strategy == FAST {
-        let (lits, seqs, after, kept) = fast::<EXACT>(data, start, end, m.long.as_mut_slice(), hlog, key, wlog, offsets, rep);
-        m.offsets = kept;
-        return Some((lits, seqs, after));
+        let (lits, seqs, after) = if m.newer {
+            let rep = (rep.0, rep.1);
+            if m.leap > 0 && m.leap <= 131072 {
+                // stepSize
+                fast157::fast::<true>(data, start, end, m.long.as_mut_slice(), hlog, key, wlog, rep, m.leap + 1)
+            } else {
+                fast157::fast::<false>(data, start, end, m.long.as_mut_slice(), hlog, key, wlog, rep, 2)
+            }
+        } else {
+            fast(data, start, end, m.long.as_mut_slice(), hlog, key, wlog, (rep.0, rep.1))
+        };
+        m.next = end;
+        return Some((lits, seqs, (after.0, after.1, 0)));
     }
     if slog < 1 || slog > 32 || m.small.len() != 1 << slog {
         return None;
     }
-    let (lits, seqs, after, kept) = double_fast::<EXACT>(
-        data,
-        start,
-        end,
-        m.long.as_mut_slice(),
-        hlog,
-        m.small.as_mut_slice(),
-        slog,
-        key,
-        wlog,
-        offsets,
-        rep,
-    );
-    m.offsets = kept;
-    Some((lits, seqs, after))
+    let (lits, seqs, after) = if m.newer {
+        fast157::double_fast(
+            data,
+            start,
+            end,
+            m.long.as_mut_slice(),
+            hlog,
+            m.small.as_mut_slice(),
+            slog,
+            key,
+            wlog,
+            (rep.0, rep.1),
+        )
+    } else {
+        double_fast::<EXACT>(
+            data,
+            start,
+            end,
+            m.long.as_mut_slice(),
+            hlog,
+            m.small.as_mut_slice(),
+            slog,
+            key,
+            wlog,
+            (rep.0, rep.1),
+        )
+    };
+    m.next = end;
+    Some((lits, seqs, (after.0, after.1, 0)))
 }

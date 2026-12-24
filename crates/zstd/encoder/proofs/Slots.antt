@@ -1,0 +1,89 @@
+-- Lists written into the first slots, one after the other.
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Holes use contents_filled
+from Rattle.core.specs.Unsafe.Slot use AreFull, contents, filled
+from native.List use
+    drop, drop-drop, get_elem?, length, length-append, length-map, length-take_of_le, map-take, set,
+    set-eq-take-append-cons-drop, take, take-add, take-append, take-append_of_le, take-take, take_left,
+    take_of_length-le
+from std.List use List, [], append-nil, append_assoc, map-append, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ {A : Type 0} where
+  pub same_values : (first second : List A) → filled first ≡ filled second → first ≡ second
+  same_values first second same = sym (contents_filled first) ∙ ap contents same ∙ contents_filled second
+
+  pub are_full : (values : List A) → AreFull (filled values)
+  are_full [] _ found = absurd (grind only found)
+  are_full (_ ∷ _) zero found = absurd (grind only found)
+  are_full (_ ∷ rest) (suc i) found = are_full rest i found
+
+  pub full_as : {slots : List (Option A)} (values : List A) → slots ≡ filled values → AreFull slots
+  full_as values is = rw is (are_full values)
+
+  pub filled-append : (front rear : List A) → filled (front ++ rear) ≡ filled front ++ filled rear
+  filled-append [] _ = refl
+  filled-append (x ∷ rest) rear = ap (λ r. some x ∷ r) (filled-append rest rear)
+
+  -- After `middle` is written at `at`, the slots before its end
+  pub up_to : (slots middle rest : List (Option A)) (at : ℕ) → at ≤ length slots
+      → take (at + length middle) (take at slots ++ middle ++ rest) ≡ take at slots ++ middle
+  up_to slots middle rest at fits =
+      let front : length (take at slots) ≡ at = length-take_of_le at slots fits in
+      let total : at + length middle ≡ length (take at slots ++ middle) =
+          rw (length-append (take at slots) middle, front) refl in
+      rw total (take_left (take at slots ++ middle) rest)
+
+  -- One value put after the first n
+  pub one_more : (slots : List (Option A)) (n : ℕ) (values : List A) (x : A) → n < length slots
+      → take n slots ≡ filled values → take (n + 1) (set slots n (some x)) ≡ filled (values ++ [ x ])
+  one_more slots n values x fits so_far =
+      rw (set-eq-take-append-cons-drop slots n (some x) fits, filled-append values [ x ])
+        (ap (take (n + 1)) (sym (append_assoc (take n slots) [ some x ] (drop (suc n) slots)))
+          ∙ up_to slots [ some x ] (drop (suc n) slots) n (omega fits) ∙ ap (λ r. r ++ [ some x ]) so_far)
+
+  -- Values from `list`, some already at `at` and the next at `at + i`
+  pub next_values : (slots old : List (Option A)) (list values : List A) (at i m : ℕ) (rest : List (Option A))
+      → at + i ≤ length slots
+      → take (at + i) slots ≡ take at old ++ filled (take i list) → length values ≡ m → values ≡ take m (drop i list)
+      → take (at + (i + m)) (take (at + i) slots ++ filled values ++ rest) ≡ take at old ++ filled (take (i + m) list)
+  next_values slots old list values at i m rest fits so_far long is =
+      let len : length (filled values) ≡ m = length-map values some ∙ long in
+      let total : at + (i + m) ≡ at + i + length (filled values) = omega len in
+      rw (total) (up_to slots (filled values) rest (at + i) fits)
+        ∙ ap (λ r. r ++ filled values) so_far
+        ∙ append_assoc (take at old) (filled (take i list)) (filled values)
+        ∙ ap (λ r. take at old ++ r)
+            (sym (filled-append (take i list) values) ∙ ap filled (ap (λ r. take i list ++ r) is ∙ sym (take-add i m list)))
+
+  -- Of i values, or more, that were written, the first n
+  pub first_of_them : (slots old : List (Option A)) (list : List A) (at i n : ℕ) → n ≤ i → at ≤ length old
+      → take (at + i) slots ≡ take at old ++ filled (take i list)
+      → take (at + n) slots ≡ take at old ++ filled (take n list)
+  first_of_them slots old list at i n less fits written =
+      let front : length (take at old) ≡ at = length-take_of_le at old fits in
+      let cut : min (at + n) (at + i) ≡ at + n = omega less in
+      let past : at + n - length (take at old) ≡ n = omega front in
+      let few : min n i ≡ n = omega less in
+      sym (ap (λ k. take k slots) cut) ∙ sym (take-take (at + n) (at + i) slots) ∙ ap (take (at + n)) written
+        ∙ take-append (at + n) (take at old) (filled (take i list))
+        ∙ rw (take_of_length-le (take at old) {i = at + n} (omega front), past, sym (map-take some n (take i list)),
+              take-take n i list, few) refl
+
+  one_there : (list : List A) (j : ℕ) (x : A) → get_elem? list j ≡ some x → [ x ] ≡ take 1 (drop j list)
+  one_there [] _ _ found = absurd (grind only found)
+  one_there (y ∷ rest) zero x found = grind only found
+  one_there (_ ∷ rest) (suc j) x found = one_there rest j x found
+
+  -- One of them put at `at + i`
+  pub next_value : (slots old : List (Option A)) (source : List A) (x : A) (at from i : ℕ) → at + i < length slots
+      → take (at + i) slots ≡ take at old ++ filled (take i (drop from source)) → get_elem? source (from + i) ≡ some x
+      → take (at + (i + 1)) (set slots (at + i) (some x)) ≡ take at old ++ filled (take (i + 1) (drop from source))
+  next_value slots old source x at from i fits so_far found =
+      let there : [ x ] ≡ take 1 (drop i (drop from source)) =
+          one_there source (from + i) x found ∙ ap (take 1) (sym (drop-drop i from source)) in
+      ap (take (at + (i + 1)))
+          (set-eq-take-append-cons-drop slots (at + i) (some x) fits
+            ∙ sym (append_assoc (take (at + i) slots) [ some x ] (drop (suc (at + i)) slots)))
+        ∙ next_values slots old (drop from source) [ x ] at i 1 (drop (suc (at + i)) slots) (omega fits) so_far refl there

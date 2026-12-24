@@ -1,0 +1,48 @@
+-- Bytes added to `out` in place: taken back, and a Block_Header filled in after its block; and what a
+-- result with or without a value says of the contracts that end in `elim result`.
+mod Out where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from native.List use length, set, take
+from std.Bool use false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub when-some : {A P Q : Type 0} (r : Option A)
+    → elim r [ some _ ↦ true | none ↦ false ] ≡ true
+    → elim r [ some _ ↦ P | none ↦ Q ] → P
+when-some (some _) _ given = given
+when-some none is _ = absurd cc
+
+pub when-none : {A P Q : Type 0} (r : Option A)
+    → elim r [ some _ ↦ true | none ↦ false ] ≡ false
+    → elim r [ some _ ↦ P | none ↦ Q ] → Q
+when-none (some _) is _ = absurd cc
+when-none none _ given = given
+
+-- the same from `is_none`
+pub is_some : {A : Type 0} (r : Option A) → elim r [ some _ ↦ false | none ↦ true ] ≡ false
+    → elim r [ some _ ↦ true | none ↦ false ] ≡ true
+is_some (some _) _ = refl
+is_some none is = absurd cc
+
+pub not_none : {A : Type 0} (r : Option A) → elim r [ some _ ↦ false | none ↦ true ] ≡ true
+    → elim r [ some _ ↦ true | none ↦ false ] ≡ false
+not_none (some _) is = absurd cc
+not_none none _ = refl
+
+pub take-old : (old new : List ℕ) → take (length old) (old ++ new) ≡ old
+take-old [] [] = refl
+take-old [] (_ ∷ _) = refl
+take-old (x ∷ old) new = ap (λ l. x ∷ l) (take-old old new)
+
+-- three bytes written over those after `old`
+pub filled : (old : List ℕ) (x y z a b c : ℕ) (rest : List ℕ)
+    → set (set (set (old ++ x ∷ y ∷ z ∷ rest) (length old) a) (length old + 1) b) (length old + 2) c
+      ≡ old ++ a ∷ b ∷ c ∷ rest
+filled [] x y z a b c rest = refl
+filled (o ∷ old) x y z a b c rest =
+    let one : suc (length old) + 1 ≡ suc (length old + 1) = omega in
+    let two : suc (length old) + 2 ≡ suc (length old + 2) = omega in
+    rw (one, two) (ap (λ l. o ∷ l) (filled old x y z a b c rest))

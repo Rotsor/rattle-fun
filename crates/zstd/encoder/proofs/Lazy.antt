@@ -98,9 +98,7 @@ lazy-lazy-again-init g known =
     let found = known.choose-p.result in
     let anchor = known.search.anchor in
     let (a_p, one, back, d32, grows, fits, same) = known.choose-p.ensures.value (omega known.if-m-eq0.is) in
-    let part : known.index.result.now ≡ drop anchor (take found.0 source) = known.index.ensures.value in
-    let lits : known.borrow-extend_from_slice.new ≡ known.search.lits ++ drop anchor (take found.0 source) =
-        rw (← part) (equal_appends known.extend_from_slice.ensures.value) in
+    let lits : known.borrow-append.new ≡ known.search.lits ++ drop anchor (take found.0 source) = known.append.ensures.value in
     let after = ran-match {𝓁} source known.args.start anchor found.0 found.1 found.2 known.value_of-ov.result.0
         known.args.rep known.search.reps known.value_of-ov.result.1 known.search.seqs known.search.lits s_a a_p
         (omega (fits, e_len)) (omega (fits, small, s_a, a_p)) one back same known.value_of-ov.ensures.value ran in
@@ -132,7 +130,7 @@ lazy-lazy-again-preserved g known =
     let off_ok : offset ov.0 (ip - anchor) (recent known.again.reps) ≡ some (off, recent ov.1) =
         rw none known.value_of-ov-then-same4.ensures.value in
     let after = ran-match {𝓁} source known.args.start anchor ip off r ov.0 known.args.rep known.again.reps ov.1
-        known.again.seqs known.borrow-extend_from_slice.new s_a (omega a_ip) (omega (fits, e_len))
+        known.again.seqs known.borrow-append.new s_a (omega a_ip) (omega (fits, e_len))
         (omega (fits, small, s_a, a_ip)) (omega known.if-off2-gt0.is) o2 (rw dist at same) off_ok ran in
     let empty = nothing {𝓁} source anchor ip a_ip in
     (omega (s_a, a_ip, known.ip-2.is), refl, omega (cur, known.ip-2.is), omega (known.ip-2.is, fits), e_len, small,
@@ -143,10 +141,10 @@ pub lazy-lazy-returns : needs.lazy-lazy-returns-goal
 lazy-lazy-returns g known =
     let source = known.args.data.now in
     let (s_a, a_ip, ip_e, a_e, e_len, small, o1, w1, o2, w2, ran) = known.search.invariant in
-    let part : known.index-2.result.now ≡ drop known.search.anchor (take known.args.end source) =
-        known.index-2.ensures.value in
-    let lits : known.borrow-extend_from_slice-2.new ≡ known.search.lits ++ drop known.search.anchor (take known.args.end source) =
-        rw (← part) (equal_appends known.extend_from_slice-2.ensures.value) in
+    let part : known.index.result.now ≡ drop known.search.anchor (take known.args.end source) =
+        known.index.ensures.value in
+    let lits : known.borrow-extend_from_slice.new ≡ known.search.lits ++ drop known.search.anchor (take known.args.end source) =
+        rw (← part) (equal_appends known.extend_from_slice.ensures.value) in
     rw lits
       (ran-executes {𝓁} source known.args.start known.search.anchor known.args.end known.args.rep known.search.reps
          known.search.seqs known.search.lits s_a a_e e_len (omega small) ran)

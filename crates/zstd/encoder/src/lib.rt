@@ -4,35 +4,45 @@
 //! It writes one frame, with the data's size and no checksum. The window is 2^23 bytes, so each
 //! block holds up to 128 KiB. A block is compressed, with literals coded with a Huffman tree of
 //! its own or raw, sequences from LZ77, and FSE tables of its own or the predefined ones, if that
-//! is shorter; otherwise it is raw. The level chooses the search of LZ77 (`levels.rt`), libzstd's:
-//! fast and double fast at levels 1 to 4 (`fast.rt`), then greedy, lazy and lazy2, on hash chains or,
-//! at the highest levels, binary trees (`lazy.rt`).
+//! is shorter; otherwise it is raw. The level chooses the search of LZ77 (`levels.rt`): libzstd's
+//! fast and double fast at levels 1 to 4 (`fast.rt`), its greedy, lazy and lazy2 on hash chains at levels
+//! 5 to 10 (`lazy.rt`, and on our own rows over 256 KB, `rows.rt`), and our own search for the cheapest way at levels 11 to
+//! 15, and 10 over 256 KB (`cheapest.rt`).
 
 #![targets("x86_64-linux")]
 #![total]
 
-mod bits;
+mod cheapest;
 mod codes;
 mod custom;
 mod exact;
 mod exact_fse;
 mod exact_huf;
 mod fast;
+mod fast157;
+mod fresh;
 mod writer;
 mod huffman;
 mod lazy;
+mod lazy157;
+mod ldm157;
 mod levels;
 mod literals;
 mod matches;
+mod opt157;
+mod postsplit;
+mod presplit;
+mod renumber;
+mod replay;
+mod rows;
 mod sequences;
 mod states;
 
-use format::{predefined, Table};
 use levels::{matcher, search, Matcher};
-pub use exact::{covers, exact, Inexact};
+pub use exact::{covers, covers_fast, exact, exact_fast, exact_limited, Inexact, Version};
 pub use levels::{DEFAULT_LEVEL, MAX_LEVEL};
-use sequences::section;
-use states::encoding;
+pub use renumber::{Limits, LIMITS};
+use sequences::{section, Fixed};
 
 ghost { use Rattle.format.specs.Frame as twin };
 
@@ -63,12 +73,18 @@ pub fn compress_level(data: &[u8], level: usize) -> Vec<u8>
     ensures decodes { twin.decode result ≡ Some data.now }
     ensures short { length result ≤ specs.stored_size (length data.now) }
 {
-    let mut out = Vec::new();
+    // room for what most data comes to, or for a block
+    let mut out = Vec::with_capacity(if data.len() < BLOCK { data.len() + 512 } else { BLOCK + 512 });
     put(&mut out, MAGIC_NUMBER, 4);
-    // Frame_Header_Descriptor: a Frame_Content_Size of 4 or 8 bytes and a Window_Descriptor; no
+    // Frame_Header_Descriptor: a Frame_Content_Size of 2, 4 or 8 bytes and a Window_Descriptor; no
     // Content_Checksum, as libzstd's ZSTD_compress writes none
     let size = data.len() as u64;
-    if size < 1 << 32 {
+    if size >= 256 && size < 65536 + 256 {
+        // 2 bytes hold 256 less than the size
+        out.push(0x40);
+        out.push(WINDOW);
+        put(&mut out, size - 256, 2);
+    } else if size < 1 << 32 {
         out.push(0x80);
         out.push(WINDOW);
         put(&mut out, size, 4);
@@ -80,14 +96,14 @@ pub fn compress_level(data: &[u8], level: usize) -> Vec<u8>
     blocks(data, out, level)
 }
 
-/// The frame that libzstd 1.4.8's `ZSTD_compress` writes at the level, byte for byte, if `exact` has
+/// The frame that this version of libzstd's `ZSTD_compress` writes at the level, byte for byte, if `exact` has
 /// one, else `compress_level`'s. That it is libzstd's isn't proved. `exact` says whether there is one,
 /// and why not; and so does the frame itself (`is_fallback`).
-pub fn compress_exact(data: &[u8], level: usize) -> Vec<u8>
+pub fn compress_exact(data: &[u8], level: usize, version: Version) -> Vec<u8>
     ensures decodes { twin.decode result ≡ Some data.now }
     ensures short { length result ≤ specs.stored_size (length data.now) }
 {
-    match exact(data, level) {
+    match exact(data, level, version) {
         Ok(frame) => frame,
         Err(_) => compress_level(data, level),
     }
@@ -95,7 +111,8 @@ pub fn compress_exact(data: &[u8], level: usize) -> Vec<u8>
 
 /// Whether a frame that `compress_exact` gave is `compress_level`'s, not libzstd's: its header has a
 /// Window_Descriptor of 2^23 bytes, where libzstd's has at most 2^22 at the levels that `exact`
-/// covers, or is a single segment without one
+/// covers, or is a single segment without one. But 1.5.7's own frames have that Window_Descriptor too at
+/// levels 17 to 19 for inputs over 8 MiB: `covers` tells for sure.
 pub fn is_fallback(frame: &[u8]) -> bool {
     frame.len() > 5 && frame[4] & 0x20 == 0 && frame[5] == WINDOW
 }
@@ -116,20 +133,26 @@ fn blocks(data: &[u8], mut out: Vec<u8>, level: usize) -> Vec<u8>
     ensures decodes { (written : List ℕ) × (result ≡ out ++ written) × specs.Blocks data.now written }
     ensures short { length result ≤ length out + 3 * (length data.now / 131072 + 1) + length data.now }
 {
-    let (ll, of, ml) = predefined();
-    let ll_found = encoding(&ll, 64);
-    let of_found = encoding(&of, 64);
-    let ml_found = encoding(&ml, 64);
+    let mut fixed: Option<Fixed> = None;
+    // where the bitstreams are made, kept from block to block, so that it is cleared once
+    let mut room = Vec::new();
     // the search's tables
     let mut found = matcher(level, data.len());
+    found.sample(data);
     let mut start = 0;
     // the recent offsets, as the decoder keeps them: at first 1, 4 and 8 (3.1.1.5)
     let mut rep = (1, 4, 8);
     'blocks: loop {
-        let end = if data.len() - start > BLOCK { start + BLOCK } else { data.len() };
+        let end = if data.len() - start <= BLOCK {
+            data.len()
+        } else if found.splits() && out.len() + 3 <= start {
+            // a block that is split off has its header paid for by what was saved
+            start + presplit::split(data, start, levels::DOUBLE_FAST)
+        } else {
+            start + BLOCK
+        };
         let last = end == data.len();
-        let (next, after) = block(data, start, end, last, &mut found, rep, &ll, &ll_found, &of, &of_found, &ml, &ml_found);
-        out.extend_from_slice(&next);
+        let after = block(data, start, end, last, &mut found, rep, &mut fixed, &mut room, &mut out);
         if last {
             return out;
         }
@@ -138,8 +161,9 @@ fn blocks(data: &[u8], mut out: Vec<u8>, level: usize) -> Vec<u8>
     }
 }
 
-/// A block of the bytes from `start` to `end`, compressed if that is shorter, and the recent
-/// offsets after it, from `rep` before
+/// Appends a block of the bytes from `start` to `end`, compressed if that is shorter, and gives the
+/// recent offsets after it, from `rep` before: as much of them as the matcher's search follows
+/// (`specs.Known`)
 fn block(
     data: &[u8],
     start: usize,
@@ -147,31 +171,31 @@ fn block(
     last: bool,
     matcher: &mut Matcher,
     rep: (usize, usize, usize),
-    ll: &Table,
-    ll_found: &[usize],
-    of: &Table,
-    of_found: &[usize],
-    ml: &Table,
-    ml_found: &[usize],
-) -> (Vec<u8>, (usize, usize, usize))
+    fixed: &mut Option<Fixed>,
+    room: &mut Vec<u8>,
+    out: &mut Vec<u8>,
+) -> (usize, usize, usize)
     requires { (start ≤ end) × (end ≤ length data.now) × (end - start ≤ 131072) }
-    requires tables { (ll.now ≡ specs.ll_table) × (of.now ≡ specs.of_table) × (ml.now ≡ specs.ml_table) }
-    ensures decodes { specs.Step data.now start end last rep result.1 result.0 }
-    ensures short { length result.0 ≤ 3 + (end - start) }
+    ensures {
+        (bytes : List ℕ) × (out.new ≡ out.old ++ bytes) × (length bytes ≤ 3 + (end - start))
+            × ((real : specs.Rep) → specs.Known (specs.is_fast matcher.old.strategy) rep real
+                → (after : specs.Rep) × specs.Known (specs.is_fast matcher.old.strategy) result after
+                    × specs.Step data.now start end last real after bytes)
+    }
+    ensures same { matcher.new.strategy ≡ matcher.old.strategy }
 {
     // libzstd's repeat offsets stay as they were when a block is raw
     let offsets = matcher.offsets;
-    if let Some((bytes, after)) = compressed(data, start, end, last, matcher, rep, ll, ll_found, of, of_found, ml, ml_found) {
-        if bytes.len() < end - start + 3 {
-            return (bytes, after);
-        }
+    if let Some(after) = compressed(data, start, end, last, matcher, rep, fixed, room, out) {
+        return after;
     }
     matcher.offsets = offsets;
-    (raw(data, start, end, last), rep)
+    raw(data, start, end, last, out);
+    rep
 }
 
-/// 3.1.1.3: a Compressed_Block of the bytes from `start` to `end`, unless a check fails, and the
-/// recent offsets after it, from `rep` before
+/// 3.1.1.3: appends a Compressed_Block of the bytes from `start` to `end`, unless a check fails or a
+/// Raw_Block is as short, and gives the recent offsets after it, from `rep` before
 fn compressed(
     data: &[u8],
     start: usize,
@@ -179,49 +203,70 @@ fn compressed(
     last: bool,
     matcher: &mut Matcher,
     rep: (usize, usize, usize),
-    ll: &Table,
-    ll_found: &[usize],
-    of: &Table,
-    of_found: &[usize],
-    ml: &Table,
-    ml_found: &[usize],
-) -> Option<(Vec<u8>, (usize, usize, usize))>
+    fixed: &mut Option<Fixed>,
+    room: &mut Vec<u8>,
+    out: &mut Vec<u8>,
+) -> Option<(usize, usize, usize)>
     requires { (start ≤ end) × (end ≤ length data.now) × (end - start ≤ 131072) }
-    requires tables { (ll.now ≡ specs.ll_table) × (of.now ≡ specs.of_table) × (ml.now ≡ specs.ml_table) }
     ensures decodes {
-        (bytes : List ℕ) (after : specs.Rep) → result ≡ Some (bytes, after)
-            → specs.Step data.now start end last rep after bytes
+        (known : specs.Rep) → result ≡ Some known
+            → (bytes : List ℕ) × (out.new ≡ out.old ++ bytes) × (length bytes ≤ 3 + (end - start))
+                × ((real : specs.Rep) → specs.Known (specs.is_fast matcher.old.strategy) rep real
+                    → (after : specs.Rep) × specs.Known (specs.is_fast matcher.old.strategy) known after
+                        × specs.Step data.now start end last real after bytes)
     }
+    ensures same { matcher.new.strategy ≡ matcher.old.strategy }
+    ensures nothing { result ≡ None → out.new ≡ out.old }
 {
     let (lits, seqs, after) = search::<false>(data, start, end, matcher, rep)?;
-    let tail = section(&seqs, ll, ll_found, of, of_found, ml, ml_found)?;
-    if lits.len() > BLOCK || tail.len() > BLOCK {
+    if lits.len() > BLOCK {
         return None;
     }
-    let head = literals::section(&lits, &tail);
-    if head.len() > BLOCK {
+    let mark = out.len();
+    // Block_Header, filled in once Block_Size is known
+    put(out, 0, 3);
+    // levels 1 to 4
+    let quick = matcher.strategy == levels::FAST || matcher.strategy == levels::DOUBLE_FAST;
+    literals::section(&lits, seqs.len(), quick, room, out);
+    let literals = out.len() - mark - 3;
+    if section(&seqs, fixed, room, out).is_none() {
+        out.truncate(mark);
         return None;
     }
-    let size = head.len() + tail.len();
-    if size > BLOCK {
+    matcher.priced(data, lits.len(), literals);
+    let size = out.len() - mark - 3;
+    if size >= end - start {
+        out.truncate(mark);
         return None;
     }
-    let mut out = Vec::with_capacity(131136);
-    // Block_Header: Last_Block, Compressed_Block and Block_Size
-    put(&mut out, (if last { 1 } else { 0 }) + 4 + 8 * size as u64, 3);
-    out.extend_from_slice(&head);
-    out.extend_from_slice(&tail);
-    Some((out, after))
+    // Last_Block, Compressed_Block and Block_Size
+    let header = (if last { 1 } else { 0 }) + 4 + 8 * size;
+    out[mark] = (header % 256) as u8;
+    out[mark + 1] = (header / 256 % 256) as u8;
+    out[mark + 2] = (header / 256 / 256 % 256) as u8;
+    Some(after)
 }
 
-/// 3.1.1.2: a Raw_Block of the bytes from `start` to `end`
-fn raw(data: &[u8], start: usize, end: usize, last: bool) -> Vec<u8>
+/// 3.1.1.2: appends a Raw_Block of the bytes from `start` to `end`
+fn raw(data: &[u8], start: usize, end: usize, last: bool, out: &mut Vec<u8>)
     requires { (start ≤ end) × (end ≤ length data.now) × (end - start ≤ 131072) }
-    ensures decodes { (r : specs.Rep) → specs.Step data.now start end last r r result }
-    ensures short { length result ≡ 3 + (end - start) }
+    ensures {
+        (bytes : List ℕ) × (out.new ≡ out.old ++ bytes)
+            × ((r : specs.Rep) → specs.Step data.now start end last r r bytes)
+            × (length bytes ≡ 3 + (end - start))
+    }
 {
-    let mut out = Vec::new();
-    put(&mut out, (if last { 1 } else { 0 }) + 8 * (end - start) as u64, 3);
+    put(out, (if last { 1 } else { 0 }) + 8 * (end - start) as u64, 3);
     out.extend_from_slice(&data[start..end]);
-    out
+}
+
+/// Makes the room at least `need` bytes, whatever they hold.
+#[inline(always)]
+fn ready(room: &mut Vec<u8>, need: usize)
+    requires { need < 2 ^ 40 }
+    ensures { need ≤ length room.new }
+{
+    if room.len() < need {
+        *room = vec![0; need + need / 2];
+    }
 }

@@ -1,0 +1,576 @@
+-- `advance` of `src/lazy157.rt`: that the machine code does what the loop does. Its contract gives the two tables as
+-- lists, made a position at a time (`tables_after`); the machine's memory holds the same elements.
+from RattleGenerated.Prelude use ThisTarget
+mod Advance {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use bit_and, bit_xor, cond, eqb, false, inl, inr, leb, ltb, true, ◌&&◌, ◌⊎◌
+use Rattle.encoder.crate.assembly {𝓁} as assembly
+use Rattle.encoder.crate.needs {𝓁} as needs
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.encoder.crate.invariants {𝓁} use Two, head_of, salted_at, tables_after
+from Rattle.encoder.crate.proofs.Bytes use read-get_or
+from Rattle.encoder.crate.proofs.Earlier use below-more, below-put
+from Rattle.encoder.specs use Below
+from Rattle.encoder.crate.proofs.Ahead {𝓁} use back, read-8, stored-apart, stored-here
+from RattleAssembly.Body use Argument, array, passed, shared, shared_slice, unique_slice, unsigned
+from RattleAssembly.Calls use Entry, Passed, registers_at, saved, word_at
+from RattleAssembly.Proofs.Lanes use joined-cong, lane-first
+from RattleAssembly.Proofs.Running use Contents, From, Job, begin, job, run, stored, within
+from RattleAssembly.State use Register, Registers, Size, bits, joined, lane, r8, r9, r10, r11, r12, r13, r14, r15, rax, rbp, rbx, rcx, rdi, rdx, rsi, rsp, size32, size64, size8
+from native.Bits use bit_and-two-pow-sub-one, bit_xor-lt-two-pow, two-pow-pos
+from native.List use drop, get_or, get_or-set-ne, get_or-set_same, length, length-set, set, take
+from native.Nat use div-lt_iff_lt-mul, mod-eq_of_lt, mul-le-mul_right, pow-add
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use none
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev Width : ℕ → Type 0
+Width n = (n ≡ 16) ⊎ (n ≡ 32) ⊎ (n ≡ 64)
+
+items-lt : (l : List ℕ) (i v most : ℕ) → v < most → ((j : ℕ) → j < length l → get_or l j 0 < most) → (j : ℕ) → j < length l
+    → get_or (set l i v) j 0 < most
+items-lt l i v most low each j is_in =
+    let same : (i ≡ j) ⊎ (i ≢ j) = omega in
+    elim same [
+      | inl at_it ↦ rw at_it (rw (get_or-set_same l j v 0 is_in) low)
+      | inr apart ↦ rw (get_or-set-ne l i j v 0 apart) (each j is_in)
+    ]
+
+turned_by : (x n : ℕ) → Width n → x < 256
+    → cond (eqb ((x + 2 ^ 64 - 1) % 2 ^ 64 % n) 0) (n - 1) ((x + 2 ^ 64 - 1) % 2 ^ 64 % n) ≡ cond (ltb 1 (x % n)) (x % n - 1) (n - 1)
+turned_by x n width low =
+    elim width [
+      | inl is ↦ rw is grind
+      | inr (inl is) ↦ rw is grind
+      | inr (inr is) ↦ rw is grind
+    ]
+
+-- What the machine makes of a row's first tag
+turned : (x n last : ℕ) → Width n → last + 1 ≡ n → x < 256
+    → cond (eqb (bit_and ((x + 2 ^ 64 - 1) % 2 ^ 64) last) 0) last (bit_and ((x + 2 ^ 64 - 1) % 2 ^ 64) last)
+      ≡ cond (ltb 1 (x % n)) (x % n - 1) (n - 1)
+turned x n last width one low =
+    let y = (x + 2 ^ 64 - 1) % 2 ^ 64 in
+    elim width [
+      | inl at_16 ↦ let is : last ≡ 2 ^ 4 - 1 = omega in
+          rw (at_16, is, bit_and-two-pow-sub-one 4 y) (turned_by x 16 omega low)
+      | inr (inl at_32) ↦ let is : last ≡ 2 ^ 5 - 1 = omega in
+          rw (at_32, is, bit_and-two-pow-sub-one 5 y) (turned_by x 32 omega low)
+      | inr (inr at_64) ↦ let is : last ≡ 2 ^ 6 - 1 = omega in
+          rw (at_64, is, bit_and-two-pow-sub-one 6 y) (turned_by x 64 omega low)
+    ]
+
+mod _ (hash : ℕ → ℕ) (n from count : ℕ) (table tags : List ℕ) (long : length table ≡ count * n) (as_long : length tags ≡ count * n)
+      (few : (k : ℕ) → hash k / 256 < count) (some : 1 < n) where
+  abbrev after : ℕ → Two
+  after = tables_after hash n from table tags
+
+  pub lengths : (m : ℕ) → (length (after m).0 ≡ count * n) × (length (after m).1 ≡ count * n)
+  lengths zero = (long, as_long)
+  lengths (suc m) = let before = lengths m in
+      (length-set _ _ _ ∙ before.0, length-set _ _ _ ∙ length-set _ _ _ ∙ before.1)
+
+  pub head-lt : (all : List ℕ) (k : ℕ) → head_of hash n all k < n
+  head-lt all k = grind
+
+  -- The elements stay as small as they were.
+  pub tags-lt : ((j : ℕ) → j < length tags → get_or tags j 0 < 256) → n ≤ 256 → (m j : ℕ) → j < count * n → get_or (after m).1 j 0 < 256
+  tags-lt small narrow zero j is_in = small j omega
+  tags-lt small narrow (suc m) j is_in =
+      let place = head_of hash n (after m).1 (from + m) in
+      let row = hash (from + m) / 256 * n in
+      let first : (j : ℕ) → j < length (set (after m).1 row place) → get_or (set (after m).1 row place) j 0 < 256 =
+        λ j is_in. items-lt (after m).1 row place 256 (omega (head-lt (after m).1 (from + m)))
+          (λ j is_in. tags-lt small narrow m j (omega (is_in, (lengths m).1))) j (omega (is_in, length-set (after m).1 row place)) in
+      items-lt (set (after m).1 row place) (row + place) (hash (from + m) % 256) 256 omega first j
+        (omega (is_in, length-set (after m).1 row place, (lengths m).1))
+
+  pub table-lt : ((j : ℕ) → j < length table → get_or table j 0 < 2 ^ 32) → (m j : ℕ) → j < count * n → get_or (after m).0 j 0 < 2 ^ 32
+  table-lt small zero j is_in = small j omega
+  table-lt small (suc m) j is_in =
+      items-lt (after m).0 _ _ (2 ^ 32) omega (λ j is_in. table-lt small m j (rw (← (lengths m).0) is_in)) j
+        (rw (lengths m).0 is_in)
+
+  -- And they are positions before the next, plus 1.
+  pub earlier : Below table (from + 1) → (m : ℕ) → Below (after m).0 (from + m + 1)
+  earlier first zero = below-more omega first
+  earlier first (suc m) =
+      let place = head_of hash n (after m).1 (from + m) in
+      let low = head-lt (after m).1 (from + m) in
+      let inside : hash (from + m) / 256 * n + place < length (after m).0 =
+        omega only (few (from + m), low, mul-le-mul_right n (few (from + m)), (lengths m).0) in
+      below-put (hash (from + m) / 256 * n + place) ((from + m + 1) % 2 ^ 32) inside omega (below-more omega (earlier first m))
+
+  pub in_table : (k place : ℕ) → place < n → hash k / 256 * n + place < count * n
+  in_table k place low = omega only (few k, low, mul-le-mul_right n (few k))
+
+-- An element of a list stored, and the same in memory
+stored_set : (size : Size) (l : List ℕ) (place v w : ℕ) (now : ℕ → ℕ) → place < length l → w % 2 ^ bits size ≡ v
+    → ((j : ℕ) → now j ≡ get_or l j 0) → (j : ℕ) → stored size place 1 w now j ≡ get_or (set l place v) j 0
+stored_set wide l place v w now is_in same each j =
+    let cases : (place ≡ j) ⊎ (place ≢ j) = omega in
+    elim cases [
+      | inl at_it ↦
+          let first : j - j ≡ 0 = omega in
+          let inside : leb j j && ltb j (j + 1) ≡ true = grind in
+          rw (at_it, get_or-set_same l j v 0 (rw at_it at is_in)) (unfold stored in rw (inside, first) (lane-first wide 0 w omega ∙ same))
+      | inr apart ↦
+          let outside : leb place j && ltb j (place + 1) ≡ false = grind in
+          rw (get_or-set-ne l place j v 0 apart) (unfold stored in rw outside (each j))
+    ]
+
+-- Five registers put in the frame, one below the other
+framed : (v w x y z : ℕ) (now : ℕ → ℕ) → v < 2 ^ 64 → w < 2 ^ 64 → x < 2 ^ 64 → y < 2 ^ 64 → z < 2 ^ 64
+    → let frame = stored size64 123 1 z (stored size64 124 1 y (stored size64 125 1 x (stored size64 126 1 w (stored size64 127 1 v now)))) in
+      (frame 127 ≡ v) × (frame 126 ≡ w) × (frame 125 ≡ x) × (frame 124 ≡ y) × (frame 123 ≡ z)
+unfolding stored
+framed v w x y z now v_low w_low x_low y_low z_low =
+    let is = λ (v : ℕ) (low : v < 2 ^ 64). let same : lane size64 0 v ≡ v = lane-first size64 0 v omega ∙ mod-eq_of_lt low in same in
+    (is v v_low, is w w_low, is x x_low, is y y_low, is z z_low)
+
+mod _ (source table tags : List ℕ) (from to key salt shift n last : ℕ) where
+  abbrev hash : ℕ → ℕ
+  hash = salted_at source key salt shift
+
+  abbrev now_after : ℕ → Two
+  now_after = tables_after hash n from table tags
+
+  abbrev Bounds : Type 0
+  Bounds = (from ≤ to) × (to + 16 ≤ length source) × (26 ≤ shift) × (shift ≤ 55) × (length table ≡ 2 ^ (56 - shift) * n)
+      × (length tags ≡ 2 ^ (56 - shift) * n) × (last + 1 ≡ n) × (salt < 2 ^ 64)
+
+  few_rows : Bounds → (k : ℕ) → hash k / 256 < 2 ^ (56 - shift)
+  few_rows bounds k =
+      let mixed : bit_xor (of_little_endian (take 8 (drop k source)) * key % 2 ^ 64) salt < 2 ^ 64 =
+        bit_xor-lt-two-pow 64 _ salt omega omega in
+      let split : 2 ^ (56 - shift) * 256 * 2 ^ shift ≡ 2 ^ 64 =
+        let sums : 56 - shift + shift ≡ 56 = omega in
+        let parts : 2 ^ (56 - shift) * 2 ^ shift ≡ 2 ^ 56 =
+          sym (pow-add 2 (56 - shift) shift) ∙ ap (λ e. 2 ^ e) sums in
+        omega parts in
+      let small : hash k < 2 ^ (56 - shift) * 256 =
+        (div-lt_iff_lt-mul {k = 2 ^ shift} (two-pow-pos shift)).1 (rw split mixed) in
+      omega small
+
+  -- The words that hold the numbers
+  abbrev Holding : List ℕ → Type 0
+  Holding words = (get_or words 0 0 ≡ from) × (get_or words 1 0 ≡ to) × (get_or words 2 0 ≡ key) × (get_or words 3 0 ≡ salt)
+      × (get_or words 4 0 ≡ shift) × (get_or words 5 0 ≡ n) × (get_or words 6 0 ≡ last)
+
+  mod _ (words : List ℕ) (entry : Entry) (bounds : Bounds) (holding : Holding words) (width : Width n)
+      (room : (entry.general rdi + length source < 2 ^ 64) × (entry.general rdx + 4 * length table < 2 ^ 64)
+        × (entry.general r8 + length tags < 2 ^ 64) × (entry.general rsp + 16 < 2 ^ 64) × (1024 ≤ entry.general rsp)
+        × (word_at entry 6 + 56 < 2 ^ 64))
+      (small : (i : ℕ) → i < length source → get_or source i 0 < 256)
+      (are_bytes : (j : ℕ) → j < length tags → get_or tags j 0 < 256) where
+    abbrev arguments : List Argument
+    arguments = [ shared_slice (unsigned size8) source, unique_slice (unsigned size32) table, unique_slice (unsigned size8) tags,
+        shared (array (unsigned size64) 7) words ]
+
+    abbrev this : Job
+    this = job (assembly.lazy157-advance-body).code (passed arguments ((now_after (to - from)).0, ((now_after (to - from)).1, tt))) none entry
+
+    -- What holds after `m` positions
+    record Progress (m : ℕ) (s : Registers) (c : Contents) : Type 0 where
+      registers :
+          (s.general rdi ≡ entry.general rdi) × (s.general rdx ≡ entry.general rdx)
+          × (s.general r8 ≡ entry.general r8) × (s.general r9 ≡ from + m)
+          × (s.general rcx ≡ shift) × (s.general rsp ≡ entry.general rsp) × (s.general r15 ≡ entry.general r15)
+      has_source : (j : ℕ) → c 0 j ≡ get_or source j 0
+      has_table : (j : ℕ) → c 1 j ≡ get_or (now_after m).0 j 0
+      has_tags : (j : ℕ) → c 2 j ≡ get_or (now_after m).1 j 0
+
+    -- And inside the loop: the words are in registers, and what those held is in the frame.
+    record Inside (m : ℕ) (s : Registers) (c : Contents) : Type 0 where
+      progress : Progress m s c
+      words_in : (s.general rbx ≡ key) × (s.general rbp ≡ salt) × (s.general r12 ≡ to) × (s.general r13 ≡ n)
+          × (s.general r14 ≡ last)
+      has_frame : (c 4 127 ≡ entry.general rbx) × (c 4 126 ≡ entry.general rbp) × (c 4 125 ≡ entry.general r12)
+          × (c 4 124 ≡ entry.general r13) × (c 4 123 ≡ entry.general r14)
+
+    closes : (m : ℕ) (s : Registers) (c : Contents) → from + m ≤ to
+        → (from + m < to → (s : Registers) (c : Contents) → Inside m s c → From this 0 s c)
+        → Inside m s c → From this 3 s c
+    closes m s c in_order next now =
+        let registers = now.progress.registers in
+        let words_in = now.words_in in
+        let framed = now.has_frame in
+        run (
+          λ has_more. next grind_qf _ _ (record {
+            progress = record {
+              registers = registers;
+              has_source = now.progress.has_source;
+              has_table = now.progress.has_table;
+              has_tags = now.progress.has_tags;
+            };
+            words_in = words_in;
+            has_frame = framed;
+          }),
+          λ is_done.
+            let all : m ≡ to - from = grind_qf in
+            within 4 127 omega (within 4 126 omega (within 4 125 omega (within 4 124 omega (within 4 123 omega (run (
+              rw (framed.0, framed.1, framed.2, framed.3, framed.4, registers.5, registers.6) refl, tt,
+              (λ j _. now.progress.has_table j ∙ ap (λ m. get_or (now_after m).0 j 0) all,
+               (λ j _. now.progress.has_tags j ∙ ap (λ m. get_or (now_after m).1 j 0) all, tt)))))))))
+
+    step : (m : ℕ) (s : Registers) (c : Contents) → from + m < to
+        → ((s : Registers) (c : Contents) → Inside (suc m) s c → From this 3 s c)
+        → Inside m s c → From this 0 s c
+    step m s c more next now =
+        let registers = now.progress.registers in
+        let (rbx_is, rbp_is, r12_is, r13_is, r14_is) = now.words_in in
+        let i = from + m in
+        let count = 2 ^ (56 - shift) in
+        let few = few_rows bounds in
+        let long = bounds.4 in
+        let as_long = bounds.5 in
+        let wide : 1 < n = omega width in
+        let hashed : bit_xor (joined size8 8 (λ k. c 0 (i + k)) * s.general rbx % 2 ^ 64) (s.general rbp) / 2 ^ (s.general rcx % 64) ≡ hash i =
+          let read : joined size8 8 (λ k. c 0 (i + k)) ≡ of_little_endian (take 8 (drop i source)) =
+            joined-cong size8 8 _ _ (λ k _. now.progress.has_source (i + k)) ∙ read-8 source i omega small in
+          let amount : s.general rcx % 64 ≡ shift = omega in
+          rw (amount, read, rbx_is, rbp_is) refl in
+        let row = hash i / 256 * n in
+        let place = head_of hash n (now_after m).1 i in
+        let row_at : bit_xor (joined size8 8 (λ k. c 0 (i + k)) * s.general rbx % 2 ^ 64) (s.general rbp) / 2 ^ (s.general rcx % 64) / 256 * s.general r13 ≡ row =
+          rw (hashed, r13_is) refl in
+        let row_in : row + 0 < count * n = in_table hash n from count table tags long as_long few wide i 0 omega in
+        let place_low : place < n = head-lt hash n from count table tags long as_long few wide (now_after m).1 i in
+        let place_in : row + place < count * n = in_table hash n from count table tags long as_long few wide i place place_low in
+        let first = c 2 row in
+        let first_low : first < 256 =
+          rw (now.progress.has_tags row) (tags-lt hash n from count table tags long as_long few wide are_bytes omega m row (omega row_in)) in
+        let turn : cond (eqb (bit_and ((first + 2 ^ 64 - 1) % 2 ^ 64) (s.general r14)) 0) (s.general r14)
+              (bit_and ((first + 2 ^ 64 - 1) % 2 ^ 64) (s.general r14)) ≡ place =
+          turned first n (s.general r14) width (omega (r14_is, bounds.6)) first_low
+            ∙ ap (λ x. cond (ltb 1 (x % n)) (x % n - 1) (n - 1)) (now.progress.has_tags row) in
+        let lengths_now = lengths hash n from count table tags long as_long few wide m in
+        let table_now = stored_set size32 (now_after m).0 (row + place) ((from + m + 1) % 2 ^ 32) ((s.general r9 + 1) % 2 ^ 64 % 2 ^ 32) (c 1)
+              (omega (place_in, lengths_now.0)) omega now.progress.has_table in
+        let tags_now = stored_set size8 (set (now_after m).1 row place) (row + place) (hash (from + m) % 256)
+              (bit_xor (joined size8 8 (λ k. c 0 (i + k)) * s.general rbx % 2 ^ 64) (s.general rbp) / 2 ^ (s.general rcx % 64) % 2 ^ 8) _
+              (omega (place_in, length-set (now_after m).1 row place, lengths_now.1)) (omega hashed)
+              (stored_set size8 (now_after m).1 row place
+                (cond (eqb (bit_and ((first + 2 ^ 64 - 1) % 2 ^ 64) (s.general r14)) 0) (s.general r14)
+                  (bit_and ((first + 2 ^ 64 - 1) % 2 ^ 64) (s.general r14)) % 2 ^ 8)
+                (c 2) (omega (row_in, lengths_now.1)) (omega (turn, place_low)) now.progress.has_tags) in
+        run (within 0 (from + m) omega (
+          within 2 row (omega (row_at, row_in, registers.2, room.2, as_long), omega, refl) (
+          within 2 row (omega (row_at, row_in, registers.2, room.2, as_long), omega, refl) (
+          within 2 (row + place) (omega (turn, row_at, place_in, registers.2, room.2, as_long), omega, refl) (
+          within 1 (row + place) (omega (turn, row_at, place_in, registers.1, room.1, long), omega, refl) (
+          within 0 (from + m + 9) omega (
+            λ _. next _ _ (record {
+              progress = record {
+                registers = omega;
+                has_source = now.progress.has_source;
+                has_table = table_now;
+                has_tags = tags_now;
+              };
+              words_in = now.words_in;
+              has_frame = now.has_frame;
+            }),
+            λ _. next _ _ (record {
+              progress = record {
+                registers = omega;
+                has_source = now.progress.has_source;
+                has_table = table_now;
+                has_tags = tags_now;
+              };
+              words_in = now.words_in;
+              has_frame = now.has_frame;
+            }))))))))
+
+    loops : (left m : ℕ) (s : Registers) (c : Contents) → from + m + suc left ≡ to → Inside m s c → From this 0 s c
+    loops zero m s c enough now =
+        step m s c omega (λ s c now. closes (suc m) s c omega (λ more. absurd omega) now) now
+    loops (suc left) m s c enough now =
+        step m s c omega (λ s c now. closes (suc m) s c omega (λ _ s c now. loops left (suc m) s c omega now) now) now
+
+    -- After the first prefetch: without a position to put in, that is all.
+    enters : (s : Registers) (c : Contents) → saved s ≡ saved (registers_at entry) → s.general rsi ≡ word_at entry 6 → s.general r10 ≡ n
+        → ((j : ℕ) → c 3 j ≡ get_or words j 0) → ((r : Register) → entry.general r < 2 ^ 64)
+        → Progress 0 s c → From this 2 s c
+    enters s c kept rsi_is r10_is has_words are_words now =
+        let registers = now.registers in
+        let to_is = has_words 1 ∙ holding.1 in
+        let was = λ (k : ℕ). ap (λ (l : List ℕ). get_or l k 0) kept in
+        run (within 3 1 omega (
+          λ is_done.
+            let all : 0 ≡ to - from = grind_qf in
+            run (kept, tt,
+              (λ j _. now.has_table j ∙ ap (λ m. get_or (now_after m).0 j 0) all,
+               (λ j _. now.has_tags j ∙ ap (λ m. get_or (now_after m).1 j 0) all, tt))),
+          λ has_more.
+            let some : from < to = grind_qf in
+            within 4 127 omega (within 4 126 omega (within 4 125 omega (within 4 124 omega (within 4 123 omega (
+              within 3 2 omega (within 3 3 omega (within 3 1 omega (within 3 6 omega (
+                loops (to - from - 1) 0 _ _ omega (record {
+                  progress = record {
+                    registers = registers;
+                    has_source = now.has_source;
+                    has_table = now.has_table;
+                    has_tags = now.has_tags;
+                  };
+                  words_in = (has_words 2 ∙ holding.2, has_words 3 ∙ holding.3, to_is, r10_is, has_words 6 ∙ holding.6);
+                  has_frame =
+                    let low = λ (r : Register) (is : s.general r ≡ entry.general r). let small : s.general r < 2 ^ 64 = rw is (are_words r) in small in
+                    let all = framed _ _ _ _ _ (c 4) (low rbx (was 1)) (low rbp (was 2)) (low r12 (was 3)) (low r13 (was 4)) (low r14 (was 5)) in
+                    (all.0 ∙ was 1, all.1 ∙ was 2, all.2 ∙ was 3, all.3 ∙ was 4, all.4 ∙ was 5);
+                }))))))))))))
+
+pub lazy157-advance-asm-by_hand : assembly.lazy157-advance
+lazy157-advance-asm-by_hand this-call source table tags words valid known =
+    let from = get_or words.now 0 0 in
+    let to = get_or words.now 1 0 in
+    let key = get_or words.now 2 0 in
+    let salt = get_or words.now 3 0 in
+    let shift = get_or words.now 4 0 in
+    let n = get_or words.now 5 0 in
+    let last = get_or words.now 6 0 in
+    let (in_order, fits, one, other, long, as_long, less) = known.unnamed-1 in
+    let width = known.width in
+    let wide : 1 < n = omega width in
+    let bounds : Bounds source.now table.old tags.old from to key salt shift n last =
+      (in_order, fits, one, other, long, as_long, less, valid.1.1.1.0.1 3 omega) in
+    let hash = salted_at source.now key salt shift in
+    let count = 2 ^ (56 - shift) in
+    let few = few_rows source.now table.old tags.old from to key salt shift n last bounds in
+    let made = tables_after hash n from table.old tags.old (to - from) in
+    let long_too = lengths hash n from count table.old tags.old long as_long few wide (to - from) in
+    record {
+      result = tt;
+      left = (made.0, (made.1, tt));
+      is_valid =
+          (tt, ((long_too.0 ∙ sym long, λ i is_in.
+              table-lt hash n from count table.old tags.old long as_long few wide valid.1.0.1 (to - from) i (rw (← long) is_in)),
+           ((long_too.1 ∙ sym as_long, λ i is_in.
+              tags-lt hash n from count table.old tags.old long as_long few wide valid.1.1.0.1 omega (to - from) i (rw (← as_long) is_in)),
+           tt)));
+      is_allowed = (refl, refl);
+      is_only = λ _ others good ensures. (refl, λ i. (ensures.0 i, (ensures.1 i, tt)));
+      computes = begin omega λ entry entered.
+          let passes = entered.passes in
+          within 5 0 omega (within 3 0 omega (within 3 4 omega (within 3 5 omega (
+            within 0 (from + 8) omega (within 3 2 omega (within 3 3 omega (
+              λ _. enters source.now table.old tags.old from to key salt shift n last words.now entry bounds
+              (refl, refl, refl, refl, refl, refl, refl) width (omega, omega, omega, omega, omega, omega)
+              valid.0.1 valid.1.1.0.1 _ _ refl refl refl (λ _. refl) entered.are_words (record {
+                registers = omega;
+                has_source = λ _. refl;
+                has_table = λ _. refl;
+                has_tags = λ _. refl;
+              }),
+              λ _. enters source.now table.old tags.old from to key salt shift n last words.now entry bounds
+              (refl, refl, refl, refl, refl, refl, refl) width (omega, omega, omega, omega, omega, omega)
+              valid.0.1 valid.1.1.0.1 _ _ refl refl refl (λ _. refl) entered.are_words (record {
+                registers = omega;
+                has_source = λ _. refl;
+                has_table = λ _. refl;
+                has_tags = λ _. refl;
+              }))))))));
+    }
+
+-- ---- The loop that the machine code stands for
+
+hash_of : (source : List ℕ) (key salt shift p read product h : ℕ) → read < 2 ^ 64 → little_endian 8 read ≡ take 8 (drop p source)
+    → product ≡ read * key % 2 ^ 64 → h ≡ bit_xor product salt / 2 ^ shift → h ≡ salted_at source key salt shift p
+hash_of source key salt shift p read product h low is made hashed =
+    let read_is : read ≡ of_little_endian (take 8 (drop p source)) =
+      sym (mod-eq_of_lt low) ∙ sym (back 8 read) ∙ ap of_little_endian is in
+    hashed ∙ rw (made, read_is) refl
+
+low_at : (first n at : ℕ) → 1 < n → first < n → (1 < first × at ≡ first - 1) ⊎ (first ≤ 1 × at ≡ n - 1) → at < n
+low_at first n at wide low way = elim way [ inl (big, is) ↦ omega | inr (little, is) ↦ omega ]
+
+head_at : (first n at : ℕ) → (1 < first × at ≡ first - 1) ⊎ (first ≤ 1 × at ≡ n - 1) → at ≡ cond (ltb 1 first) (first - 1) (n - 1)
+head_at first n at way = elim way [ inl (big, is) ↦ grind | inr (little, is) ↦ grind ]
+
+rest_lt : (a n : ℕ) → 1 < n → a % n < n
+rest_lt a n wide = grind
+
+pub lazy157-advance-in_bounds-tags : needs.lazy157-advance-in_bounds-tags-goal
+lazy157-advance-in_bounds-tags known =
+    let source = known.args.data.now in
+    let words = known.args.words.now in
+    let from = get_or words 0 0 in
+    let to = get_or words 1 0 in
+    let key = get_or words 2 0 in
+    let salt = get_or words 3 0 in
+    let shift = get_or words 4 0 in
+    let n = get_or words 5 0 in
+    let last = get_or words 6 0 in
+    let p = known.positions.p in
+    let table = known.args.table.old in
+    let tags = known.args.tags.old in
+    let hash = salted_at source key salt shift in
+    let required = known.requires.unnamed-1 in
+    let seven : length words ≡ 7 = known.ranges.words-length in
+    let key_is : key ≡ known.element-words-4.value = read-get_or words 2 known.element-words-4.value omega known.element-words-4.is in
+    let salt_is : salt ≡ known.element-words-5.value = read-get_or words 3 known.element-words-5.value omega known.element-words-5.is in
+    let shift_is : shift ≡ known.element-words-6.value = read-get_or words 4 known.element-words-6.value omega known.element-words-6.is in
+    let to_is : to ≡ known.element-words-3.value = read-get_or words 1 known.element-words-3.value omega known.element-words-3.is in
+    let bounds : Bounds source table tags from to key salt shift n last =
+      (required.0, required.1, required.2, required.3, required.4, required.5, required.6, rw salt_is known.ranges-words-5.value) in
+    let wide : 1 < n = omega known.requires.width in
+    let few = few_rows source table tags from to key salt shift n last bounds in
+    let (low, high, n_is, long, as_long, same) = known.positions.invariant in
+    let hashed : known.h.result ≡ hash p =
+      hash_of source key salt shift p known.read64.result known.wrapping_mul.result known.h.result
+        known.read64.range known.read64.ensures.value (rw key_is known.wrapping_mul.ensures.value) (rw (salt_is, shift_is) known.h.is) in
+    let row : known.row.result ≡ hash p / 256 * n = known.row.is ∙ ap (λ h. h / 256 * known.n.result) hashed ∙ ap (λ n. hash p / 256 * n) n_is in
+    let inside = in_table hash n from (2 ^ (56 - shift)) table tags required.4 required.5 few wide p in
+    omega (inside 0 omega, row, as_long)
+
+pub lazy157-advance-in_bounds-tags-2 : needs.lazy157-advance-in_bounds-tags-2-goal
+lazy157-advance-in_bounds-tags-2 known =
+    let source = known.args.data.now in
+    let words = known.args.words.now in
+    let from = get_or words 0 0 in
+    let to = get_or words 1 0 in
+    let key = get_or words 2 0 in
+    let salt = get_or words 3 0 in
+    let shift = get_or words 4 0 in
+    let n = get_or words 5 0 in
+    let last = get_or words 6 0 in
+    let p = known.positions.p in
+    let table = known.args.table.old in
+    let tags = known.args.tags.old in
+    let hash = salted_at source key salt shift in
+    let required = known.requires.unnamed-1 in
+    let seven : length words ≡ 7 = known.ranges.words-length in
+    let key_is : key ≡ known.element-words-4.value = read-get_or words 2 known.element-words-4.value omega known.element-words-4.is in
+    let salt_is : salt ≡ known.element-words-5.value = read-get_or words 3 known.element-words-5.value omega known.element-words-5.is in
+    let shift_is : shift ≡ known.element-words-6.value = read-get_or words 4 known.element-words-6.value omega known.element-words-6.is in
+    let to_is : to ≡ known.element-words-3.value = read-get_or words 1 known.element-words-3.value omega known.element-words-3.is in
+    let bounds : Bounds source table tags from to key salt shift n last =
+      (required.0, required.1, required.2, required.3, required.4, required.5, required.6, rw salt_is known.ranges-words-5.value) in
+    let wide : 1 < n = omega known.requires.width in
+    let few = few_rows source table tags from to key salt shift n last bounds in
+    let (low, high, n_is, long, as_long, same) = known.positions.invariant in
+    let hashed : known.h.result ≡ hash p =
+      hash_of source key salt shift p known.read64.result known.wrapping_mul.result known.h.result
+        known.read64.range known.read64.ensures.value (rw key_is known.wrapping_mul.ensures.value) (rw (salt_is, shift_is) known.h.is) in
+    let row : known.row.result ≡ hash p / 256 * n = known.row.is ∙ ap (λ h. h / 256 * known.n.result) hashed ∙ ap (λ n. hash p / 256 * n) n_is in
+    let inside = in_table hash n from (2 ^ (56 - shift)) table tags required.4 required.5 few wide p in
+    let ways : (1 < known.first.result × known.if-first-gt1.at ≡ known.first.result - 1) ⊎ (known.first.result ≤ 1 × known.if-first-gt1.at ≡ n - 1) =
+      elim known.if-first-gt1.branch [
+        | inl way ↦ inl (way.if-first-gt1.is, way.at-is ∙ way.at.is)
+        | inr way ↦ inr (way.if-first-gt1.is, way.at-is ∙ way.at.is ∙ ap (λ n. n - 1) n_is) ] in
+    let place : known.if-first-gt1.at < n = low_at known.first.result n known.if-first-gt1.at wide (omega (known.first.is, wide, n_is, rest_lt known.element-tags.value n wide)) ways in
+    omega (inside known.if-first-gt1.at place, row, as_long, length-set known.positions.tags known.row.result known.if-first-gt1.at)
+
+pub lazy157-advance-in_bounds-table : needs.lazy157-advance-in_bounds-table-goal
+lazy157-advance-in_bounds-table known =
+    let source = known.args.data.now in
+    let words = known.args.words.now in
+    let from = get_or words 0 0 in
+    let to = get_or words 1 0 in
+    let key = get_or words 2 0 in
+    let salt = get_or words 3 0 in
+    let shift = get_or words 4 0 in
+    let n = get_or words 5 0 in
+    let last = get_or words 6 0 in
+    let p = known.positions.p in
+    let table = known.args.table.old in
+    let tags = known.args.tags.old in
+    let hash = salted_at source key salt shift in
+    let required = known.requires.unnamed-1 in
+    let seven : length words ≡ 7 = known.ranges.words-length in
+    let key_is : key ≡ known.element-words-4.value = read-get_or words 2 known.element-words-4.value omega known.element-words-4.is in
+    let salt_is : salt ≡ known.element-words-5.value = read-get_or words 3 known.element-words-5.value omega known.element-words-5.is in
+    let shift_is : shift ≡ known.element-words-6.value = read-get_or words 4 known.element-words-6.value omega known.element-words-6.is in
+    let to_is : to ≡ known.element-words-3.value = read-get_or words 1 known.element-words-3.value omega known.element-words-3.is in
+    let bounds : Bounds source table tags from to key salt shift n last =
+      (required.0, required.1, required.2, required.3, required.4, required.5, required.6, rw salt_is known.ranges-words-5.value) in
+    let wide : 1 < n = omega known.requires.width in
+    let few = few_rows source table tags from to key salt shift n last bounds in
+    let (low, high, n_is, long, as_long, same) = known.positions.invariant in
+    let hashed : known.h.result ≡ hash p =
+      hash_of source key salt shift p known.read64.result known.wrapping_mul.result known.h.result
+        known.read64.range known.read64.ensures.value (rw key_is known.wrapping_mul.ensures.value) (rw (salt_is, shift_is) known.h.is) in
+    let row : known.row.result ≡ hash p / 256 * n = known.row.is ∙ ap (λ h. h / 256 * known.n.result) hashed ∙ ap (λ n. hash p / 256 * n) n_is in
+    let inside = in_table hash n from (2 ^ (56 - shift)) table tags required.4 required.5 few wide p in
+    let ways : (1 < known.first.result × known.if-first-gt1.at ≡ known.first.result - 1) ⊎ (known.first.result ≤ 1 × known.if-first-gt1.at ≡ n - 1) =
+      elim known.if-first-gt1.branch [
+        | inl way ↦ inl (way.if-first-gt1.is, way.at-is ∙ way.at.is)
+        | inr way ↦ inr (way.if-first-gt1.is, way.at-is ∙ way.at.is ∙ ap (λ n. n - 1) n_is) ] in
+    let place : known.if-first-gt1.at < n = low_at known.first.result n known.if-first-gt1.at wide (omega (known.first.is, wide, n_is, rest_lt known.element-tags.value n wide)) ways in
+    omega (inside known.if-first-gt1.at place, row, long)
+
+pub lazy157-advance-positions-preserved : needs.lazy157-advance-positions-preserved-goal
+lazy157-advance-positions-preserved known =
+    let source = known.args.data.now in
+    let words = known.args.words.now in
+    let from = get_or words 0 0 in
+    let to = get_or words 1 0 in
+    let key = get_or words 2 0 in
+    let salt = get_or words 3 0 in
+    let shift = get_or words 4 0 in
+    let n = get_or words 5 0 in
+    let last = get_or words 6 0 in
+    let p = known.positions.p in
+    let table = known.args.table.old in
+    let tags = known.args.tags.old in
+    let hash = salted_at source key salt shift in
+    let required = known.requires.unnamed-1 in
+    let seven : length words ≡ 7 = known.ranges.words-length in
+    let key_is : key ≡ known.element-words-4.value = read-get_or words 2 known.element-words-4.value omega known.element-words-4.is in
+    let salt_is : salt ≡ known.element-words-5.value = read-get_or words 3 known.element-words-5.value omega known.element-words-5.is in
+    let shift_is : shift ≡ known.element-words-6.value = read-get_or words 4 known.element-words-6.value omega known.element-words-6.is in
+    let to_is : to ≡ known.element-words-3.value = read-get_or words 1 known.element-words-3.value omega known.element-words-3.is in
+    let bounds : Bounds source table tags from to key salt shift n last =
+      (required.0, required.1, required.2, required.3, required.4, required.5, required.6, rw salt_is known.ranges-words-5.value) in
+    let wide : 1 < n = omega known.requires.width in
+    let few = few_rows source table tags from to key salt shift n last bounds in
+    let (low, high, n_is, long, as_long, same) = known.positions.invariant in
+    let hashed : known.h.result ≡ hash p =
+      hash_of source key salt shift p known.read64.result known.wrapping_mul.result known.h.result
+        known.read64.range known.read64.ensures.value (rw key_is known.wrapping_mul.ensures.value) (rw (salt_is, shift_is) known.h.is) in
+    let row : known.row.result ≡ hash p / 256 * n = known.row.is ∙ ap (λ h. h / 256 * known.n.result) hashed ∙ ap (λ n. hash p / 256 * n) n_is in
+    let inside = in_table hash n from (2 ^ (56 - shift)) table tags required.4 required.5 few wide p in
+    let first : known.first.result ≡ get_or known.positions.tags (hash p / 256 * n) 0 % n =
+      known.first.is ∙ ap (λ n. known.element-tags.value % n) n_is ∙ ap (λ x. x % n) (sym (read-get_or known.positions.tags known.row.result known.element-tags.value (omega (inside 0 omega, row, as_long)) known.element-tags.is)
+        ∙ ap (λ i. get_or known.positions.tags i 0) row) in
+    let ways : (1 < known.first.result × known.if-first-gt1.at ≡ known.first.result - 1) ⊎ (known.first.result ≤ 1 × known.if-first-gt1.at ≡ n - 1) =
+      elim known.if-first-gt1.branch [
+        | inl way ↦ inl (way.if-first-gt1.is, way.at-is ∙ way.at.is)
+        | inr way ↦ inr (way.if-first-gt1.is, way.at-is ∙ way.at.is ∙ ap (λ n. n - 1) n_is) ] in
+    let head : known.if-first-gt1.at ≡ head_of hash n known.positions.tags p =
+      head_at known.first.result n known.if-first-gt1.at ways ∙ ap (λ f. cond (ltb 1 f) (f - 1) (n - 1)) first in
+    let next : known.p-2.result - from ≡ suc (p - from) = omega known.p-2.is in
+    let here : from + (p - from) ≡ p = omega in
+    let added : known.row.result + known.if-first-gt1.at ≡ hash p / 256 * n + head_of hash n known.positions.tags p = omega (row, head) in
+    (omega known.p-2.is, omega (known.p-2.is, known.positions-test.is, to_is), n_is, length-set _ _ _ ∙ long, length-set _ _ _ ∙ length-set _ _ _ ∙ as_long,
+     rw (next, here, added, row, head, hashed, same.0, same.1) (refl, refl))
+
+pub lazy157-advance-returns : needs.lazy157-advance-returns-goal
+lazy157-advance-returns known =
+    let (low, high, n_is, long, as_long, same) = known.positions.invariant in
+    let words = known.args.words.now in
+    let seven : length words ≡ 7 = known.ranges.words-length in
+    let to_is : get_or words 1 0 ≡ known.element-words-3.value = read-get_or words 1 known.element-words-3.value omega known.element-words-3.is in
+    let ended : known.positions.p - get_or words 0 0 ≡ get_or words 1 0 - get_or words 0 0 = omega (high, known.positions-test.is, to_is) in
+    let hash = salted_at known.args.data.now (get_or words 2 0) (get_or words 3 0) (get_or words 4 0) in
+    let made = tables_after hash (get_or words 5 0) (get_or words 0 0) known.args.table.old known.args.tags.old in
+    (known.end-table ∙ same.0 ∙ ap (λ m. (made m).0) ended, known.end-tags ∙ same.1 ∙ ap (λ m. (made m).1) ended)
+
+pub lazy157-fill_large-returns-clause-earlier : needs.lazy157-fill_large-returns-clause-earlier-goal
+lazy157-fill_large-returns-clause-earlier g known =
+    let r = known.requires.unnamed-1 in
+    let a = known.args in
+    let shift = 56 - a.hlog in
+    let n = g.N in
+    let back_again : 56 - shift ≡ a.hlog = omega in
+    let long : length a.table.old ≡ 2 ^ (56 - shift) * n = rw back_again r.4 in
+    let as_long : length a.tags.old ≡ 2 ^ (56 - shift) * n = rw back_again r.5 in
+    let wide : 1 < n = omega known.requires.width in
+    let bounds : Bounds a.data.now a.table.old a.tags.old a.from a.to a.key a.salt shift n (n - 1) =
+      (r.0, r.1, omega, omega, long, as_long, omega wide, known.ranges.salt) in
+    let hash = salted_at a.data.now a.key a.salt shift in
+    let few = few_rows a.data.now a.table.old a.tags.old a.from a.to a.key a.salt shift n (n - 1) bounds in
+    let ended : a.from + (a.to - a.from) + 1 ≡ a.to + 1 = omega r.0 in
+    let kept = earlier hash n a.from (2 ^ (56 - shift)) a.table.old a.tags.old long as_long few wide known.requires.earlier (a.to - a.from) in
+    rw (known.end-table, known.advance.ensures.value.0) (rw ended at kept)

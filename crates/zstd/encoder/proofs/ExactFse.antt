@@ -1,0 +1,307 @@
+-- The goals of `src/exact_fse.rt`: the decoder's twin reads the sequences back from the section, whichever
+-- modes it has for its three tables, if the decoder holds the tables that the encoder thinks it does.
+from RattleGenerated.Prelude use ThisTarget
+mod ExactFse {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌, ◌≢◌
+use Rattle.encoder.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
+from Rattle.encoder.crate.proofs.Encode {𝓁} use covered-of, log-size
+from Rattle.encoder.crate.proofs.Reading use stream-pack
+from Rattle.encoder.crate.proofs.Section use count-read
+from Rattle.encoder.crate.proofs.Sequences {𝓁} use ll-points, ml-points, of-points
+from Rattle.encoder.crate.proofs.Stable use description-append
+from Rattle.encoder.specs use Bits, Encodes, Held, HeldTables, chosen, count_bytes, max_code, max_log, or_else, pack
+from Rattle.format.specs.Fse use Table, cells, description, entries, lows, points, rle, spread, start, table, walk
+from Rattle.format.specs.Parser use and_then, next, with, if◌then◌else◌, ◌<?◌, ◌==◌, ◌≤?◌, ◌leaving◌
+from Rattle.format.specs.Sequences use Sequence, Tables, sequences
+from Rattle.format.specs.Tables use literals_length_default, offset_default, match_length_default
+from native.Bits use two-pow-pos
+from native.List use get_or, length, length-append, length-eq-zero_iff, length-replicate, replicate, take
+from std.Bool use Bool, false, true
+from std.List use List, [], append-nil, append_assoc, map, reverse, ◌++◌, ◌∷◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- the section, read
+
+-- With each table chosen as the modes say, and then the bitstream
+mixed-read : (seqs : List Sequence) (w : List ℕ) (real : Tables) (a b c : ℕ) (b1 b2 b3 : List ℕ) (t1 t2 t3 : Table)
+    → 0 < length seqs → length seqs < 98048 → Bits w → a < 4 → b < 4 → c < 4
+    → ((rest : List ℕ) → chosen 0 a real.0 (b1 ++ rest) ≡ some (some t1, rest))
+    → ((rest : List ℕ) → chosen 1 b real.1 (b2 ++ rest) ≡ some (some t2, rest))
+    → ((rest : List ℕ) → chosen 2 c real.2 (b3 ++ rest) ≡ some (some t3, rest))
+    → Encodes t1 t2 t3 seqs w
+    → sequences real ((count_bytes (length seqs) ++ [ a * 64 + b * 16 + c * 4 ]) ++ (b1 ++ (b2 ++ (b3 ++ pack w))))
+      ≡ some (seqs, (some t1, some t2, some t3))
+unfolding and_then with next if◌then◌else◌
+mixed-read seqs w real a b c b1 b2 b3 t1 t2 t3 some_seqs few bits a4 b4 c4 r1 r2 r3 enc =
+    let n = length seqs in
+    let m = a * 64 + b * 16 + c * 4 in
+    let body = b1 ++ (b2 ++ (b3 ++ pack w)) in
+    let read = count-read n ([ m ] ++ body) some_seqs few in
+    let nonzero : (n == 0) ≡ false = grind some_seqs in
+    let reserved : (m % 4 == 0) ≡ true = grind (a4, b4, c4) in
+    let ma : m / 2 ^ 6 ≡ a = omega (a4, b4, c4) in
+    let mb : m / 2 ^ 4 % 4 ≡ b = omega (a4, b4, c4) in
+    let mc : m / 2 ^ 2 % 4 ≡ c = omega (a4, b4, c4) in
+    let whole = rw (append-nil (reverse w)) at (enc []) in
+    rw (append_assoc (count_bytes n) [ m ] body, read, nonzero, reserved, ma, mb, mc, r1 (b2 ++ (b3 ++ pack w)),
+        r2 (b3 ++ pack w), r3 (pack w), stream-pack w bits, whole) refl
+
+-- ---- the table of RLE_Mode
+
+mod _ where
+  unfolding replicate
+
+  points-ones : (s : ℕ) → points (replicate s 1 ++ [ 2 ]) ≡ 1
+  unfolding if◌then◌else◌
+  points-ones zero = refl
+  points-ones (suc s) = rw (points-ones s) refl
+
+  lows-ones : (s k high : ℕ) (symbols : List ℕ) → lows k high (replicate s 1 ++ [ 2 ]) symbols ≡ (high, symbols)
+  unfolding lows if◌then◌else◌
+  lows-ones zero k high symbols = refl
+  lows-ones (suc s) k high symbols = lows-ones s (suc k) high symbols
+
+  cells-ones : (s k : ℕ) → cells k (replicate s 1 ++ [ 2 ]) ≡ [ k + s ]
+  unfolding cells
+  cells-ones zero k = ap (λ (x : ℕ). [ x ]) (omega)
+  cells-ones (suc s) k = cells-ones s (suc k) ∙ ap (λ (x : ℕ). [ x ]) (omega)
+
+  start-ones : (s : ℕ) → get_or (map start (replicate s 1 ++ [ 2 ])) s 0 ≡ 1
+  unfolding if◌then◌else◌
+  start-ones zero = refl
+  start-ones (suc s) = start-ones s
+
+-- the distribution with one point
+single-is : (s : ℕ) → table (replicate s 1 ++ [ 2 ]) 0 ≡ rle s
+unfolding table spread walk entries if◌then◌else◌ replicate
+single-is s =
+    let at : 0 + s ≡ s = omega in
+    rw (lows-ones s 0 1 (0 ∷ []), cells-ones s 0, at)
+      (rw (start-ones s) refl)
+
+zeros : (n i : ℕ) → get_or {A = ℕ} (replicate n 0) i 0 ≡ 0
+unfolding replicate
+zeros zero i = refl
+zeros (suc n) zero = refl
+zeros (suc n) (suc i) = zeros n i
+
+pub exact_fse-single-invariant_of-result : needs.exact_fse-single-invariant_of-result-goal
+exact_fse-single-invariant_of-result known =
+    let is : known.borrow-push.new ≡ replicate known.args.symbol 1 ++ [ 2 ] =
+        rw (known.push.ensures.value, known.vec!from_zero-values.ensures.elements) refl in
+    record { fits = (rw is (omega (length-append {A = ℕ} (replicate known.args.symbol 1) [ 2 ])), rw is (omega (points-ones known.args.symbol)), omega) }
+
+pub exact_fse-single-returns : needs.exact_fse-single-returns-goal
+exact_fse-single-returns known =
+    rw (known.push.ensures.value, known.vec!from_zero-values.ensures.elements) (single-is known.args.symbol)
+
+pub exact_fse-basic-invariant_of-result : needs.exact_fse-basic-invariant_of-result-goal
+unfolding literals_length_default
+exact_fse-basic-invariant_of-result known =
+    rw known.predefined_values-ll.ensures.value (record { fits = (omega, omega ll-points, omega) })
+
+pub exact_fse-basic-invariant_of-result-then-which-eq1 : needs.exact_fse-basic-invariant_of-result-then-which-eq1-goal
+unfolding offset_default
+exact_fse-basic-invariant_of-result-then-which-eq1 known =
+    rw known.predefined_values-ll.ensures.value (record { fits = (omega, omega of-points, omega) })
+
+pub exact_fse-basic-invariant_of-result-else-which-eq1 : needs.exact_fse-basic-invariant_of-result-else-which-eq1-goal
+unfolding match_length_default
+exact_fse-basic-invariant_of-result-else-which-eq1 known =
+    rw known.predefined_values-ll.ensures.value (record { fits = (omega, omega ml-points, omega) })
+
+pub exact_fse-basic-returns : needs.exact_fse-basic-returns-goal
+unfolding if◌then◌else◌
+exact_fse-basic-returns known = elim known.if-which-eq0.branch [
+  | inl way ↦ (let same : (known.args.which == 0) ≡ true = grind way.if-which-eq0.is in
+      rw (way.value-is, known.predefined_values-ll.ensures.value, same) refl)
+  | inr way ↦ (let other : (known.args.which == 0) ≡ false = grind way.if-which-eq0.is in elim way.if-which-eq1.branch [
+      | inl two ↦ (let same : (known.args.which == 1) ≡ true = grind two.if-which-eq1.is in
+          rw (way.value-is, two.value-is, known.predefined_values-ll.ensures.value, other, same) refl)
+      | inr two ↦ (let other' : (known.args.which == 1) ≡ false = grind two.if-which-eq1.is in
+          rw (way.value-is, two.value-is, known.predefined_values-ll.ensures.value, other, other') refl)
+    ])
+]
+
+pub exact_fse-section-codings-recs-requires : needs.exact_fse-section-codings-recs-requires-goal
+exact_fse-section-codings-recs-requires known = (omega (known.if-n.is, known.len-n.ensures.value), λ j. zeros 192 j)
+
+pub exact_fse-section-encode-size-requires : needs.exact_fse-section-encode-size-requires-goal
+exact_fse-section-encode-size-requires known =
+    let (codings, counted) = known.codings-recs.ensures.value _ known.in_ok-recs.is in
+    let all = known.covered.ensures.value known.if-not-covered.is in
+    let (l1, l2) = known.first.ensures.value in
+    let (o1, o2) = known.first-2.ensures.value in
+    let (m1, m2) = known.first-3.ensures.value in
+    rw (known.deref-5.ensures.value, known.deref-6.ensures.value)
+      (known.infos-info.ensures.value _ known.in_ok-info.is, codings,
+       covered-of _ _ _ _ codings counted (rw known.deref.ensures.value at all), (l1, l2, o1, o2, m1, m2))
+
+pub exact_fse-first-returns : needs.exact_fse-first-returns-goal
+exact_fse-first-returns known =
+    let (l, l9) = known.log.ensures.value in
+    let size = log-size known.log.result _ l9 refl in
+    let pos = two-pow-pos known.log.result in
+    rw (← l) (elim known.after-if-y-size.branch [
+      | inl way ↦ rw way.value-is (omega (way.if-y-size.is, size), omega (way.if-y-size.is, way.if-y-size-then-y-size.is, size))
+      | inr way ↦ rw way.value-is (omega size, omega (size, pos))
+    ])
+
+pub exact_fse-section-returns-then-n-eq0 : needs.exact_fse-section-returns-then-n-eq0-goal
+unfolding sequences and_then next if◌then◌else◌
+exact_fse-section-returns-then-n-eq0 known keeps after same =
+    let none : known.args.seqs.now ≡ [] =
+        (length-eq-zero_iff known.args.seqs.now).0 (omega (known.len-n.ensures.value, known.if-n-eq0.is)) in
+    let both = some-injective _ _ same in
+    ([ 0 ], known.push.ensures.value, λ real holds. (real, rw none refl, rw (← ap (λ p. p.1) both) holds))
+
+pub exact_fse-section-returns : needs.exact_fse-section-returns-goal
+exact_fse-section-returns known keeps after same =
+    let old = known.args.out.old in
+    let seqs = known.args.seqs.now in
+    let before = known.args.before.now in
+    let n_is : known.len-n.result ≡ length seqs = known.len-n.ensures.value in
+    let one = known.in_ok-ll_mode.field-0 in
+    let two = known.in_ok-of_mode.field-0 in
+    let three = known.in_ok-ml_mode.field-0 in
+    let (a4, b1, o1, r1) = known.choose-ll_mode.ensures.value one.0 one.1 known.in_ok-ll_mode.is in
+    let (b4, b2, o2, r2) = known.choose-of_mode.ensures.value two.0 two.1 known.in_ok-of_mode.is in
+    let (c4, b3, o3, r3) = known.choose-ml_mode.ensures.value three.0 three.1 known.in_ok-ml_mode.is in
+    let P = known.index.result.now in
+    let (_, w, bits, enc, written_w) = known.encode-size.ensures.value known.in_ok-size.field-0 known.in_ok-size.is in
+    let packed : P ≡ pack w = known.index.ensures.value ∙ ap (take known.in_ok-size.field-0) known.deref-9.ensures.value ∙ written_w in
+    let m = one.0 * 64 + two.0 * 16 + three.0 * 4 in
+    let tables : known.borrow-choose-5.new ≡ b1 ++ (b2 ++ b3) =
+        rw (o3, o2, o1, known.new-tables.ensures.value) (simp (append_assoc)) in
+    let bytes = (count_bytes (length seqs) ++ [ m ]) ++ (b1 ++ (b2 ++ (b3 ++ pack w))) in
+    let all : known.args.out.new ≡ old ++ bytes =
+        rw (equal_appends known.extend_from_slice-3.ensures.value, equal_appends known.extend_from_slice-2.ensures.value,
+            known.push-2.ensures.value, equal_appends known.extend_from_slice.ensures.value,
+            known.deref-7.ensures.value, known.count_bytes.ensures.value, known.deref-8.ensures.value, tables, packed, n_is)
+          (simp (append_assoc)) in
+    let both = some-injective _ _ same in
+    (bytes, all, λ real holds.
+      ((some one.1, some two.1, some three.1),
+       mixed-read seqs w real one.0 two.0 three.0 b1 b2 b3 one.1 two.1 three.1
+         (omega (known.if-n-eq0.is, n_is)) (omega (known.if-n.is, n_is)) bits a4 b4 c4
+         (r1 real.0 holds.0) (r2 real.1 holds.1) (r3 real.2 holds.2) enc,
+       rw (← ap (λ p. p.1) both)
+         (elim known.if-ll_mode-ge2.branch [
+            | inl way ↦ rw way.value-is refl
+            | inr way ↦ rw way.value-is tt
+          ],
+          elim known.if-of_mode-ge2.branch [
+            | inl way ↦ rw way.value-is refl
+            | inr way ↦ rw way.value-is tt
+          ],
+          elim known.if-ml_mode-ge2.branch [
+            | inl way ↦ rw way.value-is refl
+            | inr way ↦ rw way.value-is tt
+          ])))
+
+pub exact_fse-read-returns : needs.exact_fse-read-returns-goal
+unfolding ◌leaving◌
+exact_fse-read-returns known table is =
+    let D = known.args.bytes.now in
+    let found = known.in_ok-values.field-0 in
+    let r = known.borrow-description.new.now in
+    let read : description known.args.max_log known.args.max_code D ≡ some (found, r) =
+        sym known.description-values.ensures.twin ∙ ap (λ x. x leaving r) known.in_ok-values.is in
+    let empty : r ≡ [] = (length-eq-zero_iff r).0 (sym known.len.ensures.value ∙ known.if-len-ne0.is) in
+    (found, sym (some-injective _ _ is), λ rest.
+      rw empty at (description-append known.args.max_log known.args.max_code D rest (found, r) read))
+
+-- ---- a table's mode
+
+-- what the function takes for a code's bounds
+bounds : (which log code : ℕ) → which ≤ 2
+    → ((which ≡ 1) × (log ≡ 8)) ⊎ ((which ≢ 1) × (log ≡ 9))
+    → ((which ≡ 0) × (code ≡ 35)) ⊎ ((which ≢ 0) × (((which ≡ 1) × (code ≡ 31)) ⊎ ((which ≢ 1) × (code ≡ 52))))
+    → (max_log which ≡ log) × (max_code which ≡ code)
+unfolding if◌then◌else◌
+bounds which log code le a b = (elim a [
+    | inl w ↦ rw w.0 (sym w.1)
+    | inr w ↦ (let no : (which == 1) ≡ false = grind w.0 in rw no (sym w.1))
+  ], elim b [
+    | inl w ↦ rw w.0 (sym w.1)
+    | inr w ↦ (let no : (which == 0) ≡ false = grind w.0 in elim w.1 [
+        | inl v ↦ rw v.0 (sym v.1)
+        | inr v ↦ (let no' : (which == 1) ≡ false = grind v.0 in rw (no, no') (sym v.1))
+      ])
+  ])
+
+rle-read : (which s : ℕ) (rest : List ℕ) (real : Option Table) → s ≤ max_code which
+    → chosen which 1 real ([ s ] ++ rest) ≡ some (some (rle s), rest)
+unfolding and_then next if◌then◌else◌
+rle-read which s rest real le =
+    let fits : (s ≤? max_code which) ≡ true = grind le in
+    rw fits refl
+
+own-read : (which : ℕ) (bytes rest : List ℕ) (real : Option Table) (found : List ℕ × ℕ)
+    → description (max_log which) (max_code which) (bytes ++ rest) ≡ some (found, rest)
+    → chosen which 2 real (bytes ++ rest) ≡ some (some (table found.0 found.1), rest)
+unfolding and_then if◌then◌else◌
+own-read which bytes rest real found is = rw is refl
+
+pub exact_fse-choose-returns-then-mode-eq0 : needs.exact_fse-choose-returns-then-mode-eq0-goal
+unfolding if◌then◌else◌
+exact_fse-choose-returns-then-mode-eq0 known mode table is =
+    let both = some-injective _ _ is in
+    let t : known.basic.result ≡ table = ap (λ p. p.1) both in
+    rw (← ap (λ p. p.0) both, ← t, known.basic.ensures.value)
+      (omega, [], known.end-out ∙ sym (append-nil _), λ real holds rest. refl)
+
+pub exact_fse-choose-returns-then-mode-eq1 : needs.exact_fse-choose-returns-then-mode-eq1-goal
+exact_fse-choose-returns-then-mode-eq1 known mode table is =
+    let both = some-injective _ _ is in
+    let t : known.single.result ≡ table = ap (λ p. p.1) both in
+    let s = known.counts.max in
+    let (_, code) = bounds known.args.which known.if-which-eq1.max_log known.if-which-eq0.max_code known.requires (elim known.if-which-eq1.branch [
+          | inl way ↦ inl (way.if-which-eq1.is, way.max_log-is)
+          | inr way ↦ inr (way.if-which-eq1.is, way.max_log-is)
+        ]) (elim known.if-which-eq0.branch [
+          | inl way ↦ inl (way.if-which-eq0.is, way.max_code-is)
+          | inr way ↦ inr (way.if-which-eq0.is, elim way.if-which-eq1-else-which-eq0.branch [
+              | inl two ↦ inl (two.if-which-eq1-else-which-eq0.is, way.max_code-is ∙ two.max_code-is)
+              | inr two ↦ inr (two.if-which-eq1-else-which-eq0.is, way.max_code-is ∙ two.max_code-is)
+            ])
+        ]) in
+    rw (← ap (λ p. p.0) both, ← t, known.single.ensures.value)
+      (omega, [ s ], known.push.ensures.value, λ real holds rest. rle-read known.args.which s rest real (rw code (omega known.if-max-max_code.is)))
+
+pub exact_fse-choose-returns : needs.exact_fse-choose-returns-goal
+exact_fse-choose-returns known mode table is =
+    let both = some-injective _ _ is in
+    let t : known.in_ok-table.field-0 ≡ table = ap (λ p. p.1) both in
+    let (found, table_is, reads) = known.read-table.ensures.value known.in_ok-table.field-0 known.in_ok-table.is in
+    let (log, code) = bounds known.args.which known.if-which-eq1.max_log known.if-which-eq0.max_code known.requires (elim known.if-which-eq1.branch [
+          | inl way ↦ inl (way.if-which-eq1.is, way.max_log-is)
+          | inr way ↦ inr (way.if-which-eq1.is, way.max_log-is)
+        ]) (elim known.if-which-eq0.branch [
+          | inl way ↦ inl (way.if-which-eq0.is, way.max_code-is)
+          | inr way ↦ inr (way.if-which-eq0.is, elim way.if-which-eq1-else-which-eq0.branch [
+              | inl two ↦ inl (two.if-which-eq1-else-which-eq0.is, way.max_code-is ∙ two.max_code-is)
+              | inr two ↦ inr (two.if-which-eq1-else-which-eq0.is, way.max_code-is ∙ two.max_code-is)
+            ])
+        ]) in
+    rw (← ap (λ p. p.0) both, ← t, table_is)
+      (omega, known.in_ok-bytes.field-0, equal_appends known.extend_from_slice.ensures.value ∙ rw (known.deref-2.ensures.value) refl,
+       λ real holds rest. own-read known.args.which _ rest real found (rw (log, code, ← known.deref.ensures.value) (reads rest)))
+
+again : {real : Option Table} {t : Table} {which : ℕ} (rest : List ℕ) → real ≡ some t → chosen which 3 real rest ≡ some (some t, rest)
+unfolding and_then if◌then◌else◌
+again rest is = rw is refl
+
+pub exact_fse-choose-returns-then-mode-eq3 : needs.exact_fse-choose-returns-then-mode-eq3-goal
+exact_fse-choose-returns-then-mode-eq3 known mode table is = elim known.match-before.branch [
+  | inl way ↦
+      let both = some-injective _ _ (sym way.value-is ∙ is) in
+      let t : way.in-Some.field-0 ≡ table = sym way.copy.ensures.value ∙ ap (λ p. p.1) both in
+      rw (← ap (λ p. p.0) both, ← t)
+        (omega, [], known.end-out ∙ sym (append-nil _), λ real holds rest. again rest (rw way.in-Some.is at holds))
+  | inr way ↦ absurd (cc (way.value-is, is))
+]

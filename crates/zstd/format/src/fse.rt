@@ -42,7 +42,7 @@ fn distribution(bits: &mut Bits, max_log: usize, max_symbol: usize) -> Option<(V
     require(log <= max_log)?;
     // the probability points that haven't been given
     let mut remaining = 1 << log;
-    let mut values = Vec::new();
+    let mut values = Vec::with_capacity(64);
     'turns: loop {
         require(values.len() <= max_symbol)?;
         let value = value(bits, remaining)?;
@@ -158,11 +158,11 @@ impl Table {
         let symbols = spread(values, log);
         // The states of a symbol, in order, get its next numbers from its first. Each reads enough
         // bits to reach the number's power of 2 from the number.
-        let mut next = Vec::new();
+        let mut next = Vec::with_capacity(values.len());
         for &value in values {
             next.push(if value <= 1 { 1 } else { value - 1 });
         }
-        let mut entries = Vec::new();
+        let mut entries = Vec::with_capacity(size);
         for &symbol in &symbols {
             let number = next[symbol];
             next[symbol] += 1;
@@ -241,7 +241,7 @@ fn lows(values: &[usize], size: usize) -> (usize, Vec<usize>)
 fn cells(values: &[usize]) -> Vec<usize>
     ensures { result ≡ twin.cells 0 values.now }
 {
-    let mut cells = Vec::new();
+    let mut cells = Vec::with_capacity(512);
     for symbol in 0..values.len() {
         'copies: for _ in 1..values[symbol] {
             cells.push(symbol);
@@ -252,7 +252,7 @@ fn cells(values: &[usize]) -> Vec<usize>
 
 /// The symbol of each state. The cells go to the positions 0, step, 2 step, ... modulo the size,
 /// skipping those of the "less than 1" symbols at the end.
-fn spread(values: &[usize], log: usize) -> Vec<usize>
+pub fn spread(values: &[usize], log: usize) -> Vec<usize>
     requires { (twin.points values.now ≤ 2 ^ log) × (log ≤ 20) }
     ensures { result ≡ twin.spread values.now (2 ^ log) }
 {

@@ -1,0 +1,677 @@
+-- The goals of `src/fast157.rt`: libzstd 1.5.7's fast searches, as those of `fast.rt`.
+from RattleGenerated.Prelude use ThisTarget
+mod Fast157 {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+use Rattle.encoder.crate.needs {𝓁} as needs
+from Rattle.encoder.crate.proofs.Words use equal-low-bytes, high-bits, repeats-back, repeats-join, take-repeats
+from Rattle.encoder.specs use Below, Executes, Ran, Rep, Repeats, other, recent, room
+from Rattle.encoder.crate.proofs.Matches use offset-new, offset-one, offset-one-0
+from std.Bool use Bool, cond, false, true
+from native.List use drop, get_or, length, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.encoder.crate.proofs.Bytes use read-get_or
+from Rattle.encoder.crate.proofs.Matches use repeats-next
+from native.Bits use bit_xor-eq-zero_iff
+from native.Bool use eqb-eq-true_iff
+from native.List use drop-take, length-set, take-append, take-take, take_of_length-le
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
+from Rattle.encoder.crate.proofs.Matches use ran-executes, ran-match
+from Rattle.core.specs.Unsafe.Slot use filled
+from Rattle.encoder.crate.proofs.Slots use
+    filled-append, first_of_them, full_as, next_value, next_values, one_more, same_values, up_to
+from Rattle.encoder.crate.invariants {𝓁} use Kept
+from Rattle.encoder.crate.proofs.Earlier use below-more, below-put, below-read, below-two
+from Rattle.format.specs.Sequences use offset, runs
+from RattleLanguage.Target use address_space
+from native.List use drop-drop, length-append, length-replicate, set, length-drop, length-map, length-take_of_le
+from std.List use append-nil
+from std.Option use Option, none, some
+
+-- ---- words
+from Rattle.encoder.crate.proofs.Fast {𝓁} use Offset, first-offset, found-offset, kept-done, kept-match, nothing, other-is, other-none
+
+-- 0, or below `k`, is at most `k`
+at-most : (n k : ℕ) → (0 < n → n < k) → n ≤ k
+at-most zero k _ = omega
+at-most (suc n) k h = omega (h omega)
+
+-- ---- fly
+
+pub fast157-fly-ahead-init : needs.fast157-fly-ahead-init-goal
+fast157-fly-ahead-init g known =
+    let (t2, tm, a_f, f33, e_len, len32, h1, h32, tlen) = known.requires.unnamed-1 in
+    let (one, o1, below, below_end) = known.requires.earlier in
+    let (b2, bm) : (2 ≤ known.if-ne0.begin) × (known.if-ne0.begin ≤ 131073) = elim known.if-ne0.branch [
+        | inl way ↦ (omega (way.begin-is, t2), omega (way.begin-is, tm))
+        | inr way ↦ (omega way.begin-is, omega way.begin-is)
+      ] in
+    (a_f, omega, omega f33, omega (known.ip2.is, b2), omega (known.ip2.is, f33, bm), b2, omega, bm, omega known.ip2.is, e_len, len32, h1, h32, tlen,
+     known.hash-h0.ensures.value, known.hash-h1.ensures.value,
+     (one, o1, below-read known.hash-h0.result known.element-table.value known.m0.result (rw tlen known.hash-h0.ensures.value) known.element-table.is known.m0.is below,
+      below, below_end))
+
+pub fast157-fly-returns-then-data-data-clause-earlier : needs.fast157-fly-returns-then-data-data-clause-earlier-goal
+fast157-fly-returns-then-data-data-clause-earlier g known =
+    let (a_f, f_ip, ip34, gap, ip36, sb2, st_b, f_m, near2, e_len, len32, h1, h32, tlen, in0, in1, (one, o1, m0_b, below, below_end)) = known.ahead.invariant in
+    let test = known.ahead-test.is in
+    let two = λ (b : ℕ) (far : known.ahead.ip0 + 2 ≤ b) (t : Below known.ahead.table b).
+        below-two known.ahead.h0 known.ahead.ip0 known.ahead.h1 (known.ahead.ip0 + 1) (rw tlen in0) (rw tlen in1) (omega far) (omega far) t in
+    (rw known.end-table (two known.args.end (omega (test, gap)) below_end), λ _. rw known.end-table (two _ (omega (test, gap)) (below-more (omega (test, gap)) below)))
+
+pub fast157-fly-returns-then-data-data-clause-found : needs.fast157-fly-returns-then-data-data-clause-found-goal
+fast157-fly-returns-then-data-data-clause-found g known =
+    let (a_f, f_ip, ip34, gap, ip36, st2, st_b, f_m, near2, e_len, len32, h1, h32, tlen, in0, in1, (one, o1, m0_b, below, below_end)) = known.ahead.invariant in
+    let test = known.ahead-test.is in
+    λ positive.
+    let d = known.args.data.now in
+    let off = known.args.off1 in
+    let ip2 = known.ahead.ip2 in
+    let within : off < ip2 = omega (o1, f_ip, gap) in
+    let four : Repeats d ip2 off 4 =
+        let e : ip2 - (ip2 - off) ≡ off = omega within in
+        rw e at (known.same4.ensures.value known.if-same4.is) in
+    let at_1 = read-get_or d (ip2 - 1) known.element-data.value (omega (test, e_len, gap)) known.element-data.is in
+    let at_2 = read-get_or d (ip2 - 1 - off) known.element-data-2.value (omega (test, e_len, gap)) known.element-data-2.is in
+    let byte : get_or d (ip2 - 1) 0 ≡ get_or d (ip2 - 1 - off) 0 = at_1 ∙ known.if-data-data.is ∙ sym at_2 in
+    let five = repeats-back d ip2 off 4 within four byte in
+    let dist : off ≡ ip2 - 1 - (ip2 - 1 - off) = omega (within, o1, f_ip, gap) in
+    (omega (within, one, o1, f_ip, gap), omega (a_f, f_ip, gap), omega, f_ip, omega gap, omega (test, gap), rw dist at five)
+
+pub fast157-fly-returns-then-same4-clause-earlier : needs.fast157-fly-returns-then-same4-clause-earlier-goal
+fast157-fly-returns-then-same4-clause-earlier g known =
+    let (a_f, f_ip, ip34, gap, ip36, st2, st_b, f_m, near2, e_len, len32, h1, h32, tlen, in0, in1, (one, o1, m0_b, below, below_end)) = known.ahead.invariant in
+    let test = known.ahead-test.is in
+    let two = λ (b : ℕ) (far : known.ahead.ip0 + 2 ≤ b) (t : Below known.ahead.table b).
+        below-two known.ahead.h0 known.ahead.ip0 known.ahead.h1 (known.ahead.ip0 + 1) (rw tlen in0) (rw tlen in1) (omega far) (omega far) t in
+    (rw known.end-table (two known.args.end (omega (test, gap)) below_end), λ _. rw known.end-table (two _ (omega (test, gap)) (below-more (omega (test, gap)) below)))
+
+pub fast157-fly-returns-then-m0-least-clause-earlier : needs.fast157-fly-returns-then-m0-least-clause-earlier-goal
+fast157-fly-returns-then-m0-least-clause-earlier g known =
+    let (a_f, f_ip, ip34, gap, ip36, st2, st_b, f_m, near2, e_len, len32, h1, h32, tlen, in0, in1, (one, o1, m0_b, below, below_end)) = known.ahead.invariant in
+    let test = known.ahead-test.is in
+    let two = λ (b : ℕ) (far : known.ahead.ip0 + 2 ≤ b) (t : Below known.ahead.table b).
+        below-two known.ahead.h0 known.ahead.ip0 known.ahead.h1 (known.ahead.ip0 + 1) (rw tlen in0) (rw tlen in1) (omega far) (omega far) t in
+    let m = known.catch_up-p.ensures.value in
+    (rw known.end-table (two known.args.end (omega (test, gap)) below_end), λ _. rw known.end-table (two _ (omega m.4) (below-more (omega m.4) below)))
+
+pub fast157-fly-same4-3-requires : needs.fast157-fly-same4-3-requires-goal
+fast157-fly-same4-3-requires g known =
+    let (a_f, f_ip, ip34, gap, ip36, st2, st_b, f_m, near2, e_len, len32, h1, h32, tlen, in0, in1, (one, o1, m0_b, below, below_end)) = known.ahead.invariant in
+    let m1_b : 0 < known.m1.result → known.m1.result < known.ahead.ip0 + 1 =
+        below-read known.ahead.h1 known.element-table-3.value known.m1.result (rw (length-set, tlen) in1) known.element-table-3.is known.m1.is
+          (below-put known.ahead.h0 known.ahead.ip0 (rw tlen in0) omega (below-more omega below)) in
+    (at-most known.m1.result (known.ahead.ip0 + 1) m1_b, omega (known.ahead-test.is, gap, e_len))
+
+pub fast157-fly-catch_up-p-then-m1-least-requires : needs.fast157-fly-catch_up-p-then-m1-least-requires-goal
+fast157-fly-catch_up-p-then-m1-least-requires g known =
+    let (a_f, f_ip, ip34, gap, ip36, st2, st_b, f_m, near2, e_len, len32, h1, h32, tlen, in0, in1, (one, o1, m0_b, below, below_end)) = known.ahead.invariant in
+    let m1_b : 0 < known.m1.result → known.m1.result < known.ahead.ip0 + 1 =
+        below-read known.ahead.h1 known.element-table-3.value known.m1.result (rw (length-set, tlen) in1) known.element-table-3.is known.m1.is
+          (below-put known.ahead.h0 known.ahead.ip0 (rw tlen in0) omega (below-more omega below)) in
+    (m1_b (omega known.if-m1-least.is), omega (a_f, f_ip), omega (known.ahead-test.is, gap, e_len), known.same4-3.ensures.value known.if-same4-3.is)
+
+pub fast157-fly-returns-then-m1-least-clause-earlier : needs.fast157-fly-returns-then-m1-least-clause-earlier-goal
+fast157-fly-returns-then-m1-least-clause-earlier g known =
+    let (a_f, f_ip, ip34, gap, ip36, st2, st_b, f_m, near2, e_len, len32, h1, h32, tlen, in0, in1, (one, o1, m0_b, below, below_end)) = known.ahead.invariant in
+    let test = known.ahead-test.is in
+    let two = λ (b : ℕ) (far : known.ahead.ip0 + 2 ≤ b) (t : Below known.ahead.table b).
+        below-two known.ahead.h0 known.ahead.ip0 known.ahead.h1 (known.ahead.ip0 + 1) (rw tlen in0) (rw tlen in1) (omega far) (omega far) t in
+    let m = known.catch_up-p-then-m1-least.ensures.value in
+    let ends : known.ahead.ip0 + 5 ≤ known.args.end = omega (test, gap) in
+    let three = λ (b : ℕ) (far : known.ahead.ip0 + 5 ≤ b) (t : Below known.ahead.table b).
+        let done : Below known.args.table.new b = elim known.if-step-le4.branch [
+          | inl way ↦ rw (known.end-table, way.table-is)
+              (below-put known.hash-h2.result known.ahead.ip2 (rw (length-set, length-set, tlen) known.hash-h2.ensures.value) (omega (far, near2, way.if-step-le4.is)) (two b (omega far) t))
+          | inr way ↦ rw (known.end-table, way.table-is) (two b (omega far) t)
+        ] in done in
+    (three known.args.end ends below_end, λ _. three _ (omega m.4) (below-more (omega m.4) below))
+
+pub fast157-fly-ahead-preserved : needs.fast157-fly-ahead-preserved-goal
+fast157-fly-ahead-preserved g known =
+    let (a_f, f_ip, ip34, gap, ip36, st2, st_b, f_m, near2, e_len, len32, h1, h32, tlen, in0, in1, (one, o1, m0_b, below, below_end)) = known.ahead.invariant in
+    let test = known.ahead-test.is in
+    let two = λ (b : ℕ) (far : known.ahead.ip0 + 2 ≤ b) (t : Below known.ahead.table b).
+        below-two known.ahead.h0 known.ahead.ip0 known.ahead.h1 (known.ahead.ip0 + 1) (rw tlen in0) (rw tlen in1) (omega far) (omega far) t in
+    let new_step : (2 ≤ known.if-ip2-next.step) × (known.if-ip2-next.step ≤ known.ahead.ip2 + known.if-ne0.begin) × (known.ip2-2.result ≤ known.ahead.ip2 + known.if-ip2-next.step) = elim known.if-ip2-next.branch [
+        | inl way ↦ (omega (way.step-is, way.step.is, st2), omega (way.step-is, way.step.is, st_b, gap), omega (known.ip2-2.is, way.step-is, way.step.is))
+        | inr way ↦ (omega (way.step-is, st2), omega (way.step-is, st_b, gap), omega (known.ip2-2.is, way.step-is))
+      ] in
+    let before = two known.ahead.ip2 (omega gap) (below-more (omega gap) below) in
+    (a_f, omega (f_ip, gap), omega (test, e_len, len32), omega (known.ip2-2.is, st2), omega (known.ip2-2.is, test, st_b, f_m, e_len, len32, gap), new_step.0, new_step.1, f_m, new_step.2, e_len, len32, h1, h32,
+     rw (length-set, length-set) tlen, known.hash-h2.ensures.value, known.hash-h1-2.ensures.value,
+     (one, o1, below-read known.hash-h2.result known.element-table-4.value _ (rw (length-set, length-set, tlen) known.hash-h2.ensures.value) known.element-table-4.is refl before,
+      before, two known.args.end (omega (test, gap)) below_end))
+
+-- ---- fast
+
+pub fast157-fast-search-init : needs.fast157-fast-search-init-goal
+unfolding runs take
+fast157-fast-search-init g known =
+    let (t2, tm, s_e, e_len, small, len32, h1, h32, tlen, w32) = known.requires.unnamed-1 in
+    let ip : (known.args.start ≤ known.after-if-start-lowest.ip0) × (known.after-if-start-lowest.ip0 ≤ known.args.start + 1) =
+      elim known.after-if-start-lowest.branch [
+        | inl way ↦ (omega (way.ip0-is, way.ip0.is), omega (way.ip0-is, way.ip0.is))
+        | inr way ↦ (omega way.ip0-is, omega way.ip0-is)
+      ] in
+    let (o2, second) = known.second_of-off2.ensures.value in
+    let (one, back) = known.requires.offsets in
+    let o1 : known.args.offsets.0 ≤ known.after-if-start-lowest.ip0 = first-offset known.args.start _ _ ip.0 back
+      (elim known.after-if-start-lowest.branch [
+        | inl way ↦ λ at_0. omega (way.ip0-is, way.ip0.is)
+        | inr way ↦ λ at_0. absurd (way.if-start-eq0.is at_0)
+      ]) in
+    (omega, ip.0, omega (ip.1, s_e, e_len, len32), s_e, e_len, small, len32, h1, h32, tlen,
+     (one, o1, o2, below-more ip.0 known.requires.earlier, below-more s_e known.requires.earlier),
+     (omega, omega, ap length known.with_capacity-lits.ensures.value ∙ length-replicate 131104 none,
+     ap length known.with_capacity-seqs.ensures.value ∙ length-replicate 32769 none, [], [], refl, refl, λ third. (third, rw second (λ rest. refl))))
+
+pub fast157-fast-again-init : needs.fast157-fast-again-init-goal
+fast157-fast-again-init g known =
+    let source = known.args.data.now in
+    let (s_a, a_ip, ip33, a_e, e_len, small, len32, h1, h32, tlen, low, ran) = known.search.invariant in
+    let found = known.fly-p.result in
+    let ml = known.extend-ml.result in
+    let anchor = known.search.anchor in
+    let (c_p, a_p, four, from_cur, lo, hi, rep4) = known.fly-p.ensures.found (omega known.if-m-eq0.is) in
+    let link = found-offset found.3 known.coded.result (found.0 - anchor) (found.0 - found.1) known.search.off1
+        known.search.off2 known.second_of-off2.result.1 known.if-from_table.off1 known.if-from_table.off2 (omega c_p) low.0
+        known.coded.ensures.value
+        (λ is. let (above, same) = known.fly-p.ensures.repeat (omega known.if-m-eq0.is) is in (omega above, same))
+        (elim known.if-from_table.branch [
+          | inl way ↦ inl (way.if-from_table.is, way.off1-is ∙ way.off1.is, way.off2-is)
+          | inr way ↦ inr (way.if-from_table.is, way.off1-is, way.off2-is)
+        ]) in
+    let (m_ml, fits, same) = known.extend-ml.ensures.value in
+    let after = kept-match source known.args.start anchor found.0 (found.0 - found.1) ml known.coded.result
+        known.args.offsets known.search.off1 (other known.search.off2 known.second_of-off2.result.1)
+                    known.if-from_table.off1 (other known.if-from_table.off2 known.second_of-off2.result.1) known.search.nl known.search.ns known.place-nl-2.result
+        known.ns.result known.search.lits known.borrow-place-2.new known.search.seqs known.borrow-put.new s_a a_p
+        (omega (four, m_ml)) (omega (fits, e_len)) (omega (fits, small, s_a, a_p)) (omega c_p) (omega c_p) same
+        link known.place-nl-2.ensures.next known.place-nl-2.ensures.size
+        known.place-nl-2.ensures.bytes known.ns.is known.put.ensures.value ran in
+    let (one, o1, o2, below, below_end) = low in
+    let next : found.4 + 4 ≤ known.ip0.result = omega (known.ip0.is, lo, m_ml) in
+    let far : known.search.ip0 + 4 ≤ known.ip0.result = omega (next, from_cur) in
+    let (new_end, new_below) = known.fly-p.ensures.earlier in
+    let new_len = known.fly-p.ensures.size in
+    let after_match : Below known.borrow-fly.new known.ip0.result = below-more (omega (known.ip0.is, m_ml)) (new_below (omega known.if-m-eq0.is)) in
+    let offs : (1 ≤ known.if-from_table.off1) × (known.if-from_table.off1 ≤ known.ip0.result) × (known.if-from_table.off2 ≤ known.ip0.result) =
+      elim known.if-from_table.branch [
+        | inl of_table ↦ (omega (of_table.off1-is, of_table.off1.is, c_p), omega (of_table.off1-is, of_table.off1.is, known.ip0.is), omega (of_table.off2-is, o1, far))
+        | inr of_repeat ↦ (omega (of_repeat.off1-is, one), omega (of_repeat.off1-is, o1, far), omega (of_repeat.off2-is, o2, far))
+      ] in
+    let ends : known.ip0.result ≤ known.args.end = omega (known.ip0.is, fits) in
+    let four = λ (b : ℕ) (near : known.ip0.result ≤ b) (t : Below known.borrow-fly.new b).
+        below-two known.hash.result (found.4 + 2) known.hash-then-ip0-end.result (known.ip0.result - 2)
+          (rw new_len known.hash.ensures.value)
+          (rw new_len known.hash-then-ip0-end.ensures.value)
+          (omega (near, next)) (omega (near, next)) t in
+    (omega (s_a, a_p, known.ip0.is), refl, omega (known.ip0.is, lo, m_ml), omega (known.ip0.is, fits), e_len, small,
+     len32, h1, h32, rw (length-set, length-set) new_len,
+     (offs.0, offs.1, offs.2, four known.ip0.result omega after_match, four known.args.end ends new_end),
+     rw known.ip0.is after)
+
+pub fast157-fast-again-preserved : needs.fast157-fast-again-preserved-goal
+fast157-fast-again-preserved g known =
+    let source = known.args.data.now in
+    let (s_a, a_ip, cur, a_e, e_len, small, len32, h1, h32, tlen, low, ran) = known.again.invariant in
+    let ip = known.again.ip0 in
+    let anchor = known.again.anchor in
+    let off = known.again.off2 in
+    let r = known.extend-r.result in
+    let saved = known.second_of-off2.result.1 in
+    let (m_r, fits, same) = known.extend-r.ensures.value in
+    let dist : ip - (ip - off) ≡ off = omega low.2 in
+    let none : ip - anchor ≡ 0 = omega a_ip in
+    let empty : drop anchor (take ip source) ≡ [] = nothing source anchor ip a_ip in
+    let off_ok : Offset 1 (ip - anchor) off known.again.off1 (other off saved) off (other known.again.off1 saved) = λ third.
+        (third, rw (other-is off saved (omega known.if-off2-gt0-then-same4.is), other-is known.again.off1 saved low.0)
+          (offset-one-0 {𝓁} (ip - anchor) off known.again.off1 off third none (omega known.if-off2-gt0-then-same4.is) refl)) in
+    let after = kept-match source known.args.start anchor ip off r 1 known.args.offsets known.again.off1 (other off saved) off
+        (other known.again.off1 saved)
+        known.place-nl-2.result known.again.ns known.place-nl-2.result known.ns-2.result known.borrow-place-2.new known.borrow-place-2.new
+        known.again.seqs known.borrow-put-then-off2-gt0.new s_a (omega a_ip) (omega m_r) (omega (fits, e_len))
+        (omega (fits, small, s_a, a_ip)) (omega known.if-off2-gt0-then-same4.is) low.2 (rw dist at same) off_ok
+        (omega none) refl (rw empty (sym (append-nil _))) known.ns-2.is
+        (rw none known.put-then-off2-gt0.ensures.value) ran in
+    let (one, o1, o2, below, below_end) = low in
+    let here : known.hash-then-off2-gt0.result < length known.again.table = rw tlen known.hash-then-off2-gt0.ensures.value in
+    (omega (s_a, a_ip, known.ip0-2.is), refl, omega (cur, known.ip0-2.is, m_r), omega (known.ip0-2.is, fits), e_len, small,
+     len32, h1, h32, rw length-set tlen,
+     (omega known.if-off2-gt0-then-same4.is, omega (known.ip0-2.is, o2), omega (known.ip0-2.is, o1),
+      below-put known.hash-then-off2-gt0.result ip here (omega (known.ip0-2.is, m_r)) (below-more (omega known.ip0-2.is) below),
+      below-put known.hash-then-off2-gt0.result ip here (omega known.if-ip0-end-then-ip0-end.is) below_end),
+     rw known.ip0-2.is after)
+
+pub fast157-fast-search-preserved : needs.fast157-fast-search-preserved-goal
+fast157-fast-search-preserved g known =
+    let source = known.args.data.now in
+    elim known.if-ip0-end.branch [
+      | inl way ↦
+          let (s_a, a_ip, cur, a_e, e_len, small, len32, h1, h32, tlen, low, ran) = way.again.invariant in
+          rw (way.table-is, way.seqs-is, way.ns-is, way.anchor-is, way.ip0-is, way.off1-is, way.off2-is)
+            (s_a, omega a_ip, omega (a_ip, a_e, e_len, len32), a_e, e_len, small, len32, h1, h32, tlen, low, ran)
+      | inr way ↦
+          let (s_a, a_ip, ip33, a_e, e_len, small, len32, h1, h32, tlen, low, ran) = known.search.invariant in
+          let found = known.fly-p.result in
+          let ml = known.extend-ml.result in
+          let anchor = known.search.anchor in
+          let (c_p, a_p, four, from_cur, lo, hi, rep4) = known.fly-p.ensures.found (omega known.if-m-eq0.is) in
+          let link = found-offset found.3 known.coded.result (found.0 - anchor) (found.0 - found.1) known.search.off1
+              known.search.off2 known.second_of-off2.result.1 known.if-from_table.off1 known.if-from_table.off2 (omega c_p) low.0
+              known.coded.ensures.value
+              (λ is. let (above, same) = known.fly-p.ensures.repeat (omega known.if-m-eq0.is) is in (omega above, same))
+              (elim known.if-from_table.branch [
+                | inl way ↦ inl (way.if-from_table.is, way.off1-is ∙ way.off1.is, way.off2-is)
+                | inr way ↦ inr (way.if-from_table.is, way.off1-is, way.off2-is)
+              ]) in
+          let (m_ml, fits, same) = known.extend-ml.ensures.value in
+                let after = kept-match source known.args.start anchor found.0 (found.0 - found.1) ml known.coded.result
+                    known.args.offsets known.search.off1 (other known.search.off2 known.second_of-off2.result.1)
+                    known.if-from_table.off1 (other known.if-from_table.off2 known.second_of-off2.result.1) known.search.nl known.search.ns known.place-nl-2.result
+                    known.ns.result known.search.lits known.borrow-place-2.new known.search.seqs known.borrow-put.new s_a a_p
+                    (omega (four, m_ml)) (omega (fits, e_len)) (omega (fits, small, s_a, a_p)) (omega c_p) (omega c_p) same
+                    link known.place-nl-2.ensures.next known.place-nl-2.ensures.size
+                    known.place-nl-2.ensures.bytes known.ns.is known.put.ensures.value ran in
+          let (one, o1, o2, below, below_end) = low in
+          let next : found.4 + 4 ≤ known.ip0.result = omega (known.ip0.is, lo, m_ml) in
+    let far : known.search.ip0 + 4 ≤ known.ip0.result = omega (next, from_cur) in
+    let (new_end, new_below) = known.fly-p.ensures.earlier in
+    let new_len = known.fly-p.ensures.size in
+    let after_match : Below known.borrow-fly.new known.ip0.result = below-more (omega (known.ip0.is, m_ml)) (new_below (omega known.if-m-eq0.is)) in
+          let offs : (1 ≤ known.if-from_table.off1) × (known.if-from_table.off1 ≤ known.ip0.result) × (known.if-from_table.off2 ≤ known.ip0.result) =
+            elim known.if-from_table.branch [
+              | inl of_table ↦ (omega (of_table.off1-is, of_table.off1.is, c_p), omega (of_table.off1-is, of_table.off1.is, known.ip0.is), omega (of_table.off2-is, o1, far))
+              | inr of_repeat ↦ (omega (of_repeat.off1-is, one), omega (of_repeat.off1-is, o1, far), omega (of_repeat.off2-is, o2, far))
+            ] in
+          let ends : known.ip0.result ≤ known.args.end = omega (known.ip0.is, fits) in
+          rw (way.table-is, way.seqs-is, way.ns-is, way.anchor-is, way.ip0-is, way.off1-is, way.off2-is)
+            (omega (s_a, a_p, known.ip0.is), omega, omega (known.ip0.is, fits, e_len, len32), omega (known.ip0.is, fits),
+             e_len, small, len32, h1, h32, new_len,
+             (offs.0, offs.1, offs.2, after_match, new_end),
+             rw known.ip0.is after)
+    ]
+
+pub fast157-fast-into_vec-requires-clause-full : needs.fast157-fast-into_vec-requires-clause-full-goal
+fast157-fast-into_vec-requires-clause-full g known =
+    let (s_a, a_ip, ip33, a_e, e_len, small, len32, h1, h32, tlen, low, (nl_a, ns_a, l_room, s_room, bytes, sequences, l_all, s_all, ran)) = known.search.invariant in
+    let rest = drop known.search.anchor (take known.args.end known.args.data.now) in
+    full_as (bytes ++ rest)
+      (known.place-nl.ensures.bytes ∙ ap (λ r. r ++ filled rest) l_all ∙ sym (filled-append bytes rest))
+
+pub fast157-fast-into_vec-then-m-eq0-requires-clause-full : needs.fast157-fast-into_vec-then-m-eq0-requires-clause-full-goal
+fast157-fast-into_vec-then-m-eq0-requires-clause-full g known =
+    let (s_a, a_ip, ip33, a_e, e_len, small, len32, h1, h32, tlen, low, (nl_a, ns_a, l_room, s_room, bytes, sequences, l_all, s_all, ran)) = known.search.invariant in
+    full_as sequences s_all
+
+pub fast157-fast-returns-then-m-eq0-clause-unnamed-2 : needs.fast157-fast-returns-then-m-eq0-clause-unnamed-2-goal
+fast157-fast-returns-then-m-eq0-clause-unnamed-2 g known =
+    let source = known.args.data.now in
+    let (s_a, a_ip, ip33, a_e, e_len, small, len32, h1, h32, tlen, low, ran) = known.search.invariant in
+    let second : other known.search.off2 known.second_of-off2.result.1 ≡ known.if-off2-gt0.value =
+      elim known.if-off2-gt0.branch [
+        | inl way ↦ other-is known.search.off2 _ (omega way.if-off2-gt0.is) ∙ sym way.value-is
+        | inr way ↦ other-none known.search.off2 _ (omega way.if-off2-gt0.is) ∙ sym way.value-is
+      ] in
+    rw (sym second) (
+    kept-done source known.args.start known.search.anchor known.args.end known.args.offsets known.search.off1
+      (other known.search.off2 known.second_of-off2.result.1)
+      known.search.nl known.search.ns known.place-nl.result known.search.lits known.borrow-place.new
+      known.search.seqs known.into_vec.result known.into_vec-then-m-eq0.result s_a a_e e_len (omega small)
+      known.place-nl.ensures.bytes known.into_vec.ensures.value known.into_vec-then-m-eq0.ensures.value ran)
+
+-- ---- double_fly
+
+pub fast157-double_fly-ahead-init : needs.fast157-double_fly-ahead-init-goal
+fast157-double_fly-ahead-init known =
+    let (a_f, f33, e_len, len32, h1, h32, llen, s1, s32, slen) = known.requires.unnamed-1 in
+    let (one, o1, long_b, long_e, small_b, small_e) = known.requires.earlier in
+    (a_f, omega, omega f33, known.ip1.is, omega, omega, e_len, len32, h1, h32, llen, s1, s32, slen, known.hash-hl0.ensures.value,
+     (one, o1, below-read known.hash-hl0.result known.element-long.value known.il0.result (rw llen known.hash-hl0.ensures.value) known.element-long.is known.il0.is long_b,
+      long_b, long_e, small_b, small_e))
+
+pub fast157-double_fly-returns-then-same4-clause-earlier : needs.fast157-double_fly-returns-then-same4-clause-earlier-goal
+fast157-double_fly-returns-then-same4-clause-earlier known =
+    let (a_f, f_ip, ip34, ip1, st1, st_b, e_len, len32, h1, h32, llen, s1, s32, slen, in0, (one, o1, il0_b, long_b, long_e, small_b, small_e)) = known.ahead.invariant in
+    let test = known.ahead-test.is in
+    let in_s : known.hash-hs0.result < length known.ahead.small = rw slen known.hash-hs0.ensures.value in
+    let in_l : known.ahead.hl0 < length known.ahead.long = rw llen in0 in
+    let long1 = λ (b : ℕ) (far : known.ahead.ip + 1 ≤ b) (t : Below known.ahead.long b). below-put known.ahead.hl0 known.ahead.ip in_l (omega far) t in
+    let small1 = λ (b : ℕ) (far : known.ahead.ip + 1 ≤ b) (t : Below known.ahead.small b). below-put known.hash-hs0.result known.ahead.ip in_s (omega far) t in
+    let near : known.ahead.ip + 1 ≤ known.ahead.ip + 1 + 4 = omega in
+    rw (known.end-long, known.end-small)
+      (long1 _ (omega (test, ip1)) long_e, small1 _ (omega (test, ip1)) small_e,
+       λ _. (long1 _ near (below-more (omega near) long_b), small1 _ near (below-more (omega near) small_b)))
+
+pub fast157-double_fly-returns-then-il0-least-clause-earlier : needs.fast157-double_fly-returns-then-il0-least-clause-earlier-goal
+fast157-double_fly-returns-then-il0-least-clause-earlier known =
+    let (a_f, f_ip, ip34, ip1, st1, st_b, e_len, len32, h1, h32, llen, s1, s32, slen, in0, (one, o1, il0_b, long_b, long_e, small_b, small_e)) = known.ahead.invariant in
+    let test = known.ahead-test.is in
+    let in_s : known.hash-hs0.result < length known.ahead.small = rw slen known.hash-hs0.ensures.value in
+    let in_l : known.ahead.hl0 < length known.ahead.long = rw llen in0 in
+    let long1 = λ (b : ℕ) (far : known.ahead.ip + 1 ≤ b) (t : Below known.ahead.long b). below-put known.ahead.hl0 known.ahead.ip in_l (omega far) t in
+    let small1 = λ (b : ℕ) (far : known.ahead.ip + 1 ≤ b) (t : Below known.ahead.small b). below-put known.hash-hs0.result known.ahead.ip in_s (omega far) t in
+    let m = known.catch_up-p.ensures.value in
+    let two = λ (b : ℕ) (far : known.ahead.ip + 4 ≤ b) (t : Below known.ahead.long b).
+        let done : Below known.args.long.new b = elim known.if-step-lt4.branch [
+          | inl way ↦ rw (known.end-long, way.long-is)
+              (below-put known.hash-hl1.result known.ahead.ip1 (rw (length-set, llen) known.hash-hl1.ensures.value) (omega (far, ip1, way.if-step-lt4.is)) (long1 b (omega far) t))
+          | inr way ↦ rw (known.end-long, way.long-is) (long1 b (omega far) t)
+        ] in done in
+    let near : known.ahead.ip + 4 ≤ known.catch_up-p.result.0 + known.catch_up-p.result.2 = omega m.4 in
+    (two _ (omega (test, ip1)) long_e, rw known.end-small (small1 _ (omega (test, ip1)) small_e),
+     λ _. (two _ near (below-more (omega near) long_b),
+           rw known.end-small (small1 _ (omega near) (below-more (omega near) small_b))))
+
+pub fast157-double_fly-same4-2-requires : needs.fast157-double_fly-same4-2-requires-goal
+fast157-double_fly-same4-2-requires known =
+    let (a_f, f_ip, ip34, ip1, st1, st_b, e_len, len32, h1, h32, llen, s1, s32, slen, in0, (one, o1, il0_b, long_b, long_e, small_b, small_e)) = known.ahead.invariant in
+    let test = known.ahead-test.is in
+    let is0_b : 0 < known.is0.result → known.is0.result < known.ahead.ip =
+        below-read known.hash-hs0.result known.element-small.value known.is0.result (rw slen known.hash-hs0.ensures.value) known.element-small.is known.is0.is small_b in
+    (at-most known.is0.result known.ahead.ip is0_b, omega (test, ip1, st1, e_len))
+
+pub fast157-double_fly-extend-short-requires : needs.fast157-double_fly-extend-short-requires-goal
+fast157-double_fly-extend-short-requires known =
+    let (a_f, f_ip, ip34, ip1, st1, st_b, e_len, len32, h1, h32, llen, s1, s32, slen, in0, (one, o1, il0_b, long_b, long_e, small_b, small_e)) = known.ahead.invariant in
+    let test = known.ahead-test.is in
+    let is0_b : 0 < known.is0.result → known.is0.result < known.ahead.ip =
+        below-read known.hash-hs0.result known.element-small.value known.is0.result (rw slen known.hash-hs0.ensures.value) known.element-small.is known.is0.is small_b in
+    (is0_b (omega known.if-is0-least.is), omega (test, ip1, st1), e_len, known.same4-2.ensures.value known.if-same4-2.is)
+
+pub fast157-double_fly-same8-then-is0-least-requires : needs.fast157-double_fly-same8-then-is0-least-requires-goal
+fast157-double_fly-same8-then-is0-least-requires known =
+    let (a_f, f_ip, ip34, ip1, st1, st_b, e_len, len32, h1, h32, llen, s1, s32, slen, in0, (one, o1, il0_b, long_b, long_e, small_b, small_e)) = known.ahead.invariant in
+    let test = known.ahead-test.is in
+    let il1_b : 0 < known.il1.result → known.il1.result < known.ahead.ip1 =
+        below-read known.hash-hl1.result known.element-long-3.value known.il1.result (rw (length-set, llen) known.hash-hl1.ensures.value) known.element-long-3.is known.il1.is
+          (below-put known.ahead.hl0 known.ahead.ip (rw llen in0) (omega (ip1, st1)) (below-more (omega ip1) long_b)) in
+    (at-most known.il1.result known.ahead.ip1 il1_b, omega (test, e_len))
+
+pub fast157-double_fly-extend-longer-requires : needs.fast157-double_fly-extend-longer-requires-goal
+fast157-double_fly-extend-longer-requires known =
+    let (a_f, f_ip, ip34, ip1, st1, st_b, e_len, len32, h1, h32, llen, s1, s32, slen, in0, (one, o1, il0_b, long_b, long_e, small_b, small_e)) = known.ahead.invariant in
+    let test = known.ahead-test.is in
+    let il1_b : 0 < known.il1.result → known.il1.result < known.ahead.ip1 =
+        below-read known.hash-hl1.result known.element-long-3.value known.il1.result (rw (length-set, llen) known.hash-hl1.ensures.value) known.element-long-3.is known.il1.is
+          (below-put known.ahead.hl0 known.ahead.ip (rw llen in0) (omega (ip1, st1)) (below-more (omega ip1) long_b)) in
+    (il1_b (omega known.if-il1-lowest.is), test, e_len, known.same8-then-is0-least.ensures.value known.if-same8-then-is0-least.is)
+
+pub fast157-double_fly-catch_up-p-then-longer-short-requires : needs.fast157-double_fly-catch_up-p-then-longer-short-requires-goal
+fast157-double_fly-catch_up-p-then-longer-short-requires known =
+    let (a_f, f_ip, ip34, ip1, st1, st_b, e_len, len32, h1, h32, llen, s1, s32, slen, in0, (one, o1, il0_b, long_b, long_e, small_b, small_e)) = known.ahead.invariant in
+    let test = known.ahead-test.is in
+    let il1_b : 0 < known.il1.result → known.il1.result < known.ahead.ip1 =
+        below-read known.hash-hl1.result known.element-long-3.value known.il1.result (rw (length-set, llen) known.hash-hl1.ensures.value) known.element-long-3.is known.il1.is
+          (below-put known.ahead.hl0 known.ahead.ip (rw llen in0) (omega (ip1, st1)) (below-more (omega ip1) long_b)) in
+    let (eight, l_end, same) = known.extend-longer.ensures.value in
+    (il1_b (omega known.if-il1-lowest.is), omega (a_f, f_ip, ip1), omega (l_end, e_len), same)
+
+pub fast157-double_fly-returns-then-longer-short-clause-earlier : needs.fast157-double_fly-returns-then-longer-short-clause-earlier-goal
+fast157-double_fly-returns-then-longer-short-clause-earlier known =
+    let (a_f, f_ip, ip34, ip1, st1, st_b, e_len, len32, h1, h32, llen, s1, s32, slen, in0, (one, o1, il0_b, long_b, long_e, small_b, small_e)) = known.ahead.invariant in
+    let test = known.ahead-test.is in
+    let in_s : known.hash-hs0.result < length known.ahead.small = rw slen known.hash-hs0.ensures.value in
+    let in_l : known.ahead.hl0 < length known.ahead.long = rw llen in0 in
+    let long1 = λ (b : ℕ) (far : known.ahead.ip + 1 ≤ b) (t : Below known.ahead.long b). below-put known.ahead.hl0 known.ahead.ip in_l (omega far) t in
+    let small1 = λ (b : ℕ) (far : known.ahead.ip + 1 ≤ b) (t : Below known.ahead.small b). below-put known.hash-hs0.result known.ahead.ip in_s (omega far) t in
+    let (eight, l_end, same) = known.extend-longer.ensures.value in
+    let m = known.catch_up-p-then-longer-short.ensures.value in
+    let two = λ (b : ℕ) (far : known.ahead.ip + 4 ≤ b) (t : Below known.ahead.long b).
+        let done : Below known.args.long.new b = elim known.if-step-lt4-then-is0-least.branch [
+          | inl way ↦ rw (known.end-long, way.long-is)
+              (below-put known.hash-hl1.result known.ahead.ip1 (rw (length-set, llen) known.hash-hl1.ensures.value) (omega (far, ip1, way.if-step-lt4-then-is0-least.is)) (long1 b (omega far) t))
+          | inr way ↦ rw (known.end-long, way.long-is) (long1 b (omega far) t)
+        ] in done in
+    let near : known.ahead.ip + 4 ≤ known.catch_up-p-then-longer-short.result.0 + known.catch_up-p-then-longer-short.result.2 = omega (m.4, eight, ip1, st1) in
+    (two _ (omega (test, ip1)) long_e, rw known.end-small (small1 _ (omega (test, ip1)) small_e),
+     λ _. (two _ near (below-more (omega near) long_b),
+           rw known.end-small (small1 _ (omega near) (below-more (omega near) small_b))))
+
+pub fast157-double_fly-catch_up-p-then-is0-least-requires : needs.fast157-double_fly-catch_up-p-then-is0-least-requires-goal
+fast157-double_fly-catch_up-p-then-is0-least-requires known =
+    let (a_f, f_ip, ip34, ip1, st1, st_b, e_len, len32, h1, h32, llen, s1, s32, slen, in0, (one, o1, il0_b, long_b, long_e, small_b, small_e)) = known.ahead.invariant in
+    let test = known.ahead-test.is in
+    let is0_b : 0 < known.is0.result → known.is0.result < known.ahead.ip =
+        below-read known.hash-hs0.result known.element-small.value known.is0.result (rw slen known.hash-hs0.ensures.value) known.element-small.is known.is0.is small_b in
+    let (four, s_end, same) = known.extend-short.ensures.value in
+    (is0_b (omega known.if-is0-least.is), omega (a_f, f_ip), omega (s_end, e_len), same)
+
+pub fast157-double_fly-returns-then-is0-least-clause-earlier : needs.fast157-double_fly-returns-then-is0-least-clause-earlier-goal
+fast157-double_fly-returns-then-is0-least-clause-earlier known =
+    let (a_f, f_ip, ip34, ip1, st1, st_b, e_len, len32, h1, h32, llen, s1, s32, slen, in0, (one, o1, il0_b, long_b, long_e, small_b, small_e)) = known.ahead.invariant in
+    let test = known.ahead-test.is in
+    let in_s : known.hash-hs0.result < length known.ahead.small = rw slen known.hash-hs0.ensures.value in
+    let in_l : known.ahead.hl0 < length known.ahead.long = rw llen in0 in
+    let long1 = λ (b : ℕ) (far : known.ahead.ip + 1 ≤ b) (t : Below known.ahead.long b). below-put known.ahead.hl0 known.ahead.ip in_l (omega far) t in
+    let small1 = λ (b : ℕ) (far : known.ahead.ip + 1 ≤ b) (t : Below known.ahead.small b). below-put known.hash-hs0.result known.ahead.ip in_s (omega far) t in
+    let (four, s_end, same) = known.extend-short.ensures.value in
+    let m = known.catch_up-p-then-is0-least.ensures.value in
+    let two = λ (b : ℕ) (far : known.ahead.ip + 4 ≤ b) (t : Below known.ahead.long b).
+        let done : Below known.args.long.new b = elim known.if-step-lt4-then-is0-least.branch [
+          | inl way ↦ rw (known.end-long, way.long-is)
+              (below-put known.hash-hl1.result known.ahead.ip1 (rw (length-set, llen) known.hash-hl1.ensures.value) (omega (far, ip1, way.if-step-lt4-then-is0-least.is)) (long1 b (omega far) t))
+          | inr way ↦ rw (known.end-long, way.long-is) (long1 b (omega far) t)
+        ] in done in
+    let near : known.ahead.ip + 4 ≤ known.catch_up-p-then-is0-least.result.0 + known.catch_up-p-then-is0-least.result.2 = omega (m.4, four) in
+    (two _ (omega (test, ip1)) long_e, rw known.end-small (small1 _ (omega (test, ip1)) small_e),
+     λ _. (two _ near (below-more (omega near) long_b),
+           rw known.end-small (small1 _ (omega near) (below-more (omega near) small_b))))
+
+pub fast157-double_fly-ahead-preserved : needs.fast157-double_fly-ahead-preserved-goal
+fast157-double_fly-ahead-preserved known =
+    let (a_f, f_ip, ip34, ip1, st1, st_b, e_len, len32, h1, h32, llen, s1, s32, slen, in0, (one, o1, il0_b, long_b, long_e, small_b, small_e)) = known.ahead.invariant in
+    let test = known.ahead-test.is in
+    let in_s : known.hash-hs0.result < length known.ahead.small = rw slen known.hash-hs0.ensures.value in
+    let in_l : known.ahead.hl0 < length known.ahead.long = rw llen in0 in
+    let long1 = λ (b : ℕ) (far : known.ahead.ip + 1 ≤ b) (t : Below known.ahead.long b). below-put known.ahead.hl0 known.ahead.ip in_l (omega far) t in
+    let small1 = λ (b : ℕ) (far : known.ahead.ip + 1 ≤ b) (t : Below known.ahead.small b). below-put known.hash-hs0.result known.ahead.ip in_s (omega far) t in
+    let il1_b : 0 < known.il1.result → known.il1.result < known.ahead.ip1 =
+        below-read known.hash-hl1.result known.element-long-3.value known.il1.result (rw (length-set, llen) known.hash-hl1.ensures.value) known.element-long-3.is known.il1.is
+          (below-put known.ahead.hl0 known.ahead.ip (rw llen in0) (omega (ip1, st1)) (below-more (omega ip1) long_b)) in
+    let new_step : (1 ≤ known.if-ip1-next.step) × (known.if-ip1-next.step ≤ known.ahead.ip1 + 1) = elim known.if-ip1-next.branch [
+        | inl way ↦ (omega (way.step-is, way.step.is), omega (way.step-is, way.step.is, st_b, ip1))
+        | inr way ↦ (omega (way.step-is, st1), omega (way.step-is, st_b, ip1))
+      ] in
+    let near : known.ahead.ip + 1 ≤ known.ahead.ip1 = omega (ip1, st1) in
+    (a_f, omega (f_ip, near), omega (test, e_len, len32), known.ip1-2.is, new_step.0, new_step.1, e_len, len32, h1, h32,
+     rw length-set llen, s1, s32, rw length-set slen, known.hash-hl1.ensures.value,
+     (one, omega (o1, near), il1_b, long1 _ near (below-more (omega near) long_b), long1 _ (omega (test, ip1)) long_e,
+      small1 _ near (below-more (omega near) small_b), small1 _ (omega (test, ip1)) small_e))
+
+-- ---- double_fast
+
+pub fast157-double_fast-search-init : needs.fast157-double_fast-search-init-goal
+unfolding runs take
+fast157-double_fast-search-init known =
+    let (s_e, e_len, small, len32, h1, h32, llen, s1, s32, slen, w32) = known.requires.unnamed-1 in
+    let ip : (known.args.start ≤ known.after-if-start-lowest.ip) × (known.after-if-start-lowest.ip ≤ known.args.start + 1) =
+      elim known.after-if-start-lowest.branch [
+        | inl way ↦ (omega (way.ip-is, way.ip.is), omega (way.ip-is, way.ip.is))
+        | inr way ↦ (omega way.ip-is, omega way.ip-is)
+      ] in
+    let (o2, second) = known.second_of-off2.ensures.value in
+    let (one, back) = known.requires.offsets in
+    let o1 : known.args.offsets.0 ≤ known.after-if-start-lowest.ip = first-offset known.args.start _ _ ip.0 back
+      (elim known.after-if-start-lowest.branch [
+        | inl way ↦ λ at_0. omega (way.ip-is, way.ip.is)
+        | inr way ↦ λ at_0. absurd (way.if-start-eq0.is at_0)
+      ]) in
+    (omega, ip.0, omega (ip.1, s_e, e_len, len32), s_e, e_len, small, len32, h1, h32, llen, s1, s32, slen,
+     (one, o1, o2, below-more ip.0 known.requires.earlier.0, below-more s_e known.requires.earlier.0,
+      below-more ip.0 known.requires.earlier.1, below-more s_e known.requires.earlier.1),
+     (omega, omega, ap length known.with_capacity-lits.ensures.value ∙ length-replicate 131104 none,
+     ap length known.with_capacity-seqs.ensures.value ∙ length-replicate 32769 none, [], [], refl, refl, λ third. (third, rw second (λ rest. refl))))
+
+pub fast157-double_fast-again-init : needs.fast157-double_fast-again-init-goal
+fast157-double_fast-again-init known =
+    let source = known.args.data.now in
+    let (s_a, a_ip, ip33, a_e, e_len, small, len32, h1, h32, llen, s1, s32, slen, low, ran) = known.search.invariant in
+    let found = known.double_fly-p.result in
+    let ml = known.extend-ml.result in
+    let anchor = known.search.anchor in
+    let (c_p, a_p, four, from_cur, lo, hi, rep4) = known.double_fly-p.ensures.found (omega known.if-m-eq0.is) in
+    let link = found-offset found.3 known.coded.result (found.0 - anchor) (found.0 - found.1) known.search.off1
+        known.search.off2 known.second_of-off2.result.1 known.if-from_table.off1 known.if-from_table.off2 (omega c_p) low.0
+        known.coded.ensures.value
+        (λ is. let (above, same) = known.double_fly-p.ensures.repeat (omega known.if-m-eq0.is) is in (omega above, same))
+        (elim known.if-from_table.branch [
+          | inl way ↦ inl (way.if-from_table.is, way.off1-is ∙ way.off1.is, way.off2-is)
+          | inr way ↦ inr (way.if-from_table.is, way.off1-is, way.off2-is)
+        ]) in
+    let (m_ml, fits, same) = known.extend-ml.ensures.value in
+    let after = kept-match source known.args.start anchor found.0 (found.0 - found.1) ml known.coded.result
+        known.args.offsets known.search.off1 (other known.search.off2 known.second_of-off2.result.1)
+                    known.if-from_table.off1 (other known.if-from_table.off2 known.second_of-off2.result.1) known.search.nl known.search.ns known.place-nl-2.result
+        known.ns.result known.search.lits known.borrow-place-2.new known.search.seqs known.borrow-put.new s_a a_p
+        (omega (four, m_ml)) (omega (fits, e_len)) (omega (fits, small, s_a, a_p)) (omega c_p) (omega c_p) same
+        link known.place-nl-2.ensures.next known.place-nl-2.ensures.size
+        known.place-nl-2.ensures.bytes known.ns.is known.put.ensures.value ran in
+    let (one, o1, o2, long_below, long_end, small_below, small_end) = low in
+    let next : found.4 + 4 ≤ known.ip.result = omega (known.ip.is, lo, m_ml) in
+    let far : known.search.ip + 4 ≤ known.ip.result = omega (next, from_cur) in
+    let (long_new_end, small_new_end, new_below) = known.double_fly-p.ensures.earlier in
+    let (long_len, small_len) = known.double_fly-p.ensures.size in
+    let (long_b, small_b) = new_below (omega known.if-m-eq0.is) in
+    let long_after : Below known.borrow-double_fly-2.new known.ip.result = below-more (omega (known.ip.is, m_ml)) long_b in
+    let small_after : Below known.borrow-double_fly.new known.ip.result = below-more (omega (known.ip.is, m_ml)) small_b in
+    let ends : known.ip.result ≤ known.args.end = omega (known.ip.is, fits) in
+    let offs : (1 ≤ known.if-from_table.off1) × (known.if-from_table.off1 ≤ known.ip.result) × (known.if-from_table.off2 ≤ known.ip.result) =
+      elim known.if-from_table.branch [
+        | inl of_table ↦ (omega (of_table.off1-is, of_table.off1.is, c_p), omega (of_table.off1-is, of_table.off1.is, known.ip.is), omega (of_table.off2-is, o1, far))
+        | inr of_repeat ↦ (omega (of_repeat.off1-is, one), omega (of_repeat.off1-is, o1, far), omega (of_repeat.off2-is, o2, far))
+      ] in
+    let long_two = λ (b : ℕ) (near : known.ip.result ≤ b) (t : Below known.borrow-double_fly-2.new b).
+        below-two known.hash.result (found.4 + 2) known.hash-then-ip-end.result (known.ip.result - 2)
+          (rw long_len known.hash.ensures.value) (rw long_len known.hash-then-ip-end.ensures.value)
+          (omega (near, next)) (omega (near, next)) t in
+    let small_two = λ (b : ℕ) (near : known.ip.result ≤ b) (t : Below known.borrow-double_fly.new b).
+        below-two known.hash-then-ip-end-2.result (found.4 + 2) known.hash-then-ip-end-3.result (known.ip.result - 1)
+          (rw small_len known.hash-then-ip-end-2.ensures.value) (rw small_len known.hash-then-ip-end-3.ensures.value)
+          (omega (near, next)) (omega (near, next)) t in
+    (omega (s_a, a_p, known.ip.is), refl, omega (known.ip.is, lo, m_ml), omega (known.ip.is, fits), e_len, small,
+     len32, h1, h32, rw (length-set, length-set) long_len, s1, s32, rw (length-set, length-set) small_len,
+     (offs.0, offs.1, offs.2, long_two known.ip.result omega long_after, long_two known.args.end ends long_new_end,
+      small_two known.ip.result omega small_after, small_two known.args.end ends small_new_end),
+     rw known.ip.is after)
+
+pub fast157-double_fast-again-preserved : needs.fast157-double_fast-again-preserved-goal
+fast157-double_fast-again-preserved known =
+    let source = known.args.data.now in
+    let (s_a, a_ip, cur, a_e, e_len, small, len32, h1, h32, llen, s1, s32, slen, low, ran) = known.again.invariant in
+    let ip = known.again.ip in
+    let anchor = known.again.anchor in
+    let off = known.again.off2 in
+    let r = known.extend-r.result in
+    let saved = known.second_of-off2.result.1 in
+    let (m_r, fits, same) = known.extend-r.ensures.value in
+    let dist : ip - (ip - off) ≡ off = omega low.2 in
+    let none : ip - anchor ≡ 0 = omega a_ip in
+    let empty : drop anchor (take ip source) ≡ [] = nothing source anchor ip a_ip in
+    let off_ok : Offset 1 (ip - anchor) off known.again.off1 (other off saved) off (other known.again.off1 saved) = λ third.
+        (third, rw (other-is off saved (omega known.if-off2-gt0-then-same4.is), other-is known.again.off1 saved low.0)
+          (offset-one-0 {𝓁} (ip - anchor) off known.again.off1 off third none (omega known.if-off2-gt0-then-same4.is) refl)) in
+    let after = kept-match source known.args.start anchor ip off r 1 known.args.offsets known.again.off1 (other off saved) off
+        (other known.again.off1 saved)
+        known.place-nl-2.result known.again.ns known.place-nl-2.result known.ns-2.result known.borrow-place-2.new known.borrow-place-2.new
+        known.again.seqs known.borrow-put-then-off2-gt0.new s_a (omega a_ip) (omega m_r) (omega (fits, e_len))
+        (omega (fits, small, s_a, a_ip)) (omega known.if-off2-gt0-then-same4.is) low.2 (rw dist at same) off_ok
+        (omega none) refl (rw empty (sym (append-nil _))) known.ns-2.is
+        (rw none known.put-then-off2-gt0.ensures.value) ran in
+    let (one, o1, o2, long_below, long_end, small_below, small_end) = low in
+    let in_s : known.hash-then-off2-gt0.result < length known.again.small = rw slen known.hash-then-off2-gt0.ensures.value in
+    let in_l : known.hash-then-off2-gt0-2.result < length known.again.long = rw llen known.hash-then-off2-gt0-2.ensures.value in
+    let far : ip < known.ip-2.result = omega (known.ip-2.is, m_r) in
+    let ends : ip < known.args.end = omega known.if-ip-end-then-ip-end.is in
+    (omega (s_a, a_ip, known.ip-2.is), refl, omega (cur, known.ip-2.is, m_r), omega (known.ip-2.is, fits), e_len, small,
+     len32, h1, h32, rw length-set llen, s1, s32, rw length-set slen,
+     (omega known.if-off2-gt0-then-same4.is, omega (known.ip-2.is, o2), omega (known.ip-2.is, o1),
+      below-put known.hash-then-off2-gt0-2.result ip in_l far (below-more (omega far) long_below),
+      below-put known.hash-then-off2-gt0-2.result ip in_l ends long_end,
+      below-put known.hash-then-off2-gt0.result ip in_s far (below-more (omega far) small_below),
+      below-put known.hash-then-off2-gt0.result ip in_s ends small_end),
+     rw known.ip-2.is after)
+
+pub fast157-double_fast-search-preserved : needs.fast157-double_fast-search-preserved-goal
+fast157-double_fast-search-preserved known =
+    let source = known.args.data.now in
+    elim known.if-ip-end.branch [
+      | inl way ↦
+          let (s_a, a_ip, cur, a_e, e_len, small, len32, h1, h32, llen, s1, s32, slen, low, ran) = way.again.invariant in
+          rw (way.long-is, way.small-is, way.seqs-is, way.ns-is, way.anchor-is, way.ip-is, way.off1-is, way.off2-is)
+            (s_a, omega a_ip, omega (a_ip, a_e, e_len, len32), a_e, e_len, small, len32, h1, h32, llen, s1, s32, slen, low, ran)
+      | inr way ↦
+          let (s_a, a_ip, ip33, a_e, e_len, small, len32, h1, h32, llen, s1, s32, slen, low, ran) = known.search.invariant in
+          let found = known.double_fly-p.result in
+          let ml = known.extend-ml.result in
+          let anchor = known.search.anchor in
+          let (c_p, a_p, four, from_cur, lo, hi, rep4) = known.double_fly-p.ensures.found (omega known.if-m-eq0.is) in
+          let link = found-offset found.3 known.coded.result (found.0 - anchor) (found.0 - found.1) known.search.off1
+              known.search.off2 known.second_of-off2.result.1 known.if-from_table.off1 known.if-from_table.off2 (omega c_p) low.0
+              known.coded.ensures.value
+              (λ is. let (above, same) = known.double_fly-p.ensures.repeat (omega known.if-m-eq0.is) is in (omega above, same))
+              (elim known.if-from_table.branch [
+                | inl way ↦ inl (way.if-from_table.is, way.off1-is ∙ way.off1.is, way.off2-is)
+                | inr way ↦ inr (way.if-from_table.is, way.off1-is, way.off2-is)
+              ]) in
+          let (m_ml, fits, same) = known.extend-ml.ensures.value in
+                let after = kept-match source known.args.start anchor found.0 (found.0 - found.1) ml known.coded.result
+                    known.args.offsets known.search.off1 (other known.search.off2 known.second_of-off2.result.1)
+                    known.if-from_table.off1 (other known.if-from_table.off2 known.second_of-off2.result.1) known.search.nl known.search.ns known.place-nl-2.result
+                    known.ns.result known.search.lits known.borrow-place-2.new known.search.seqs known.borrow-put.new s_a a_p
+                    (omega (four, m_ml)) (omega (fits, e_len)) (omega (fits, small, s_a, a_p)) (omega c_p) (omega c_p) same
+                    link known.place-nl-2.ensures.next known.place-nl-2.ensures.size
+                    known.place-nl-2.ensures.bytes known.ns.is known.put.ensures.value ran in
+          let (one, o1, o2, long_below, long_end, small_below, small_end) = low in
+          let next : found.4 + 4 ≤ known.ip.result = omega (known.ip.is, lo, m_ml) in
+    let far : known.search.ip + 4 ≤ known.ip.result = omega (next, from_cur) in
+    let (long_new_end, small_new_end, new_below) = known.double_fly-p.ensures.earlier in
+    let (long_len, small_len) = known.double_fly-p.ensures.size in
+    let (long_b, small_b) = new_below (omega known.if-m-eq0.is) in
+    let long_after : Below known.borrow-double_fly-2.new known.ip.result = below-more (omega (known.ip.is, m_ml)) long_b in
+    let small_after : Below known.borrow-double_fly.new known.ip.result = below-more (omega (known.ip.is, m_ml)) small_b in
+          let ends : known.ip.result ≤ known.args.end = omega (known.ip.is, fits) in
+          let offs : (1 ≤ known.if-from_table.off1) × (known.if-from_table.off1 ≤ known.ip.result) × (known.if-from_table.off2 ≤ known.ip.result) =
+            elim known.if-from_table.branch [
+              | inl of_table ↦ (omega (of_table.off1-is, of_table.off1.is, c_p), omega (of_table.off1-is, of_table.off1.is, known.ip.is), omega (of_table.off2-is, o1, far))
+              | inr of_repeat ↦ (omega (of_repeat.off1-is, one), omega (of_repeat.off1-is, o1, far), omega (of_repeat.off2-is, o2, far))
+            ] in
+          rw (way.long-is, way.small-is, way.seqs-is, way.ns-is, way.anchor-is, way.ip-is, way.off1-is, way.off2-is)
+            (omega (s_a, a_p, known.ip.is), omega, omega (known.ip.is, fits, e_len, len32), omega (known.ip.is, fits),
+             e_len, small, len32, h1, h32, long_len, s1, s32, small_len,
+             (offs.0, offs.1, offs.2, long_after, long_new_end, small_after, small_new_end),
+             rw known.ip.is after)
+    ]
+
+pub fast157-double_fast-into_vec-requires-clause-full : needs.fast157-double_fast-into_vec-requires-clause-full-goal
+fast157-double_fast-into_vec-requires-clause-full known =
+    let (s_a, a_ip, ip33, a_e, e_len, small, len32, h1, h32, llen, s1, s32, slen, low, (nl_a, ns_a, l_room, s_room, bytes, sequences, l_all, s_all, ran)) = known.search.invariant in
+    let rest = drop known.search.anchor (take known.args.end known.args.data.now) in
+    full_as (bytes ++ rest)
+      (known.place-nl.ensures.bytes ∙ ap (λ r. r ++ filled rest) l_all ∙ sym (filled-append bytes rest))
+
+pub fast157-double_fast-into_vec-then-m-eq0-requires-clause-full : needs.fast157-double_fast-into_vec-then-m-eq0-requires-clause-full-goal
+fast157-double_fast-into_vec-then-m-eq0-requires-clause-full known =
+    let (s_a, a_ip, ip33, a_e, e_len, small, len32, h1, h32, llen, s1, s32, slen, low, (nl_a, ns_a, l_room, s_room, bytes, sequences, l_all, s_all, ran)) = known.search.invariant in
+    full_as sequences s_all
+
+pub fast157-double_fast-returns-then-m-eq0-clause-unnamed-2 : needs.fast157-double_fast-returns-then-m-eq0-clause-unnamed-2-goal
+fast157-double_fast-returns-then-m-eq0-clause-unnamed-2 known =
+    let source = known.args.data.now in
+    let (s_a, a_ip, ip33, a_e, e_len, small, len32, h1, h32, llen, s1, s32, slen, low, ran) = known.search.invariant in
+    let second : other known.search.off2 known.second_of-off2.result.1 ≡ known.if-off2-gt0.value =
+      elim known.if-off2-gt0.branch [
+        | inl way ↦ other-is known.search.off2 _ (omega way.if-off2-gt0.is) ∙ sym way.value-is
+        | inr way ↦ other-none known.search.off2 _ (omega way.if-off2-gt0.is) ∙ sym way.value-is
+      ] in
+    rw (sym second) (
+    kept-done source known.args.start known.search.anchor known.args.end known.args.offsets known.search.off1
+      (other known.search.off2 known.second_of-off2.result.1)
+      known.search.nl known.search.ns known.place-nl.result known.search.lits known.borrow-place.new
+      known.search.seqs known.into_vec.result known.into_vec-then-m-eq0.result s_a a_e e_len (omega small)
+      known.place-nl.ensures.bytes known.into_vec.ensures.value known.into_vec-then-m-eq0.ensures.value ran)
+

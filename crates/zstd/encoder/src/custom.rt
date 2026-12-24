@@ -1,9 +1,6 @@
 //! FSE_Compressed_Mode (3.1.1.3.2.1): tables made for a block's own codes. Nothing is proved of
 //! how they are made: `sequences::custom_section` reads them as the decoder does.
 
-use format::{description, Table};
-
-use crate::bits::put_bits;
 use crate::codes::high_bit;
 use core::slice::chunk_at_mut;
 
@@ -11,13 +8,14 @@ use core::slice::chunk_at_mut;
 /// FSE_Compressed_Mode for all three codes, from the counts of the `n` sequences' codes: at c,
 /// 64 + c and 128 + c, those of literals lengths, offsets and match lengths
 pub fn descriptions(counts: &[usize; 192], n: usize) -> Option<Vec<u8>> {
-    if n == 0 {
+    if n == 0 || n >= 1 << 17 {
         return None;
     }
-    let mut out = describe(&counts[..36], n, 9);
-    out.extend_from_slice(&describe(&counts[64..96], n, 8));
-    out.extend_from_slice(&describe(&counts[128..181], n, 9));
-    Some(out)
+    let mut writer = Writer::after(Vec::new(), 240);
+    describe(&mut writer, &points(&counts[..36], n, 9)?);
+    describe(&mut writer, &points(&counts[64..96], n, 8)?);
+    describe(&mut writer, &points(&counts[128..181], n, 9)?);
+    Some(writer.end())
 }
 
 /// A backward bitstream (4.1, 4.2.2), written forward: the bits held go in from the lowest up,
@@ -71,6 +69,12 @@ impl Writer {
         self.count = self.count % 8;
     }
 
+    /// Fills the last byte with zero bits
+    pub fn pad(&mut self) {
+        self.count = self.count.saturating_add(7) / 8 * 8;
+        self.flush();
+    }
+
     /// Ends the stream: "the compressor writes a single 1 bit and then fills the rest of the byte
     /// with zero bits"
     pub fn close(mut self) -> Vec<u8> {
@@ -86,19 +90,6 @@ impl Writer {
         bytes.truncate(end);
         bytes
     }
-}
-
-/// The table that the decoder makes of a description
-pub fn table(bytes: &[u8], max_log: usize, max_symbol: usize) -> Option<Table> {
-    if max_log > 15 {
-        return None;
-    }
-    let mut input = bytes;
-    let (values, log) = description(&mut input, max_log, max_symbol)?;
-    if values.is_empty() {
-        return None;
-    }
-    Some(Table::new(&values, log))
 }
 
 /// Accuracy_Log for `n` codes, of which the last that occurs is `last`: at most `max`, as in
@@ -122,113 +113,102 @@ fn accuracy(n: usize, last: usize, max: usize) -> usize {
     }
 }
 
-/// The description (4.1.1) of the counts, in 2^log points, at most `max`: each code that occurs
-/// gets at least 1 point, and the most frequent what is left over.
-pub fn describe(counts: &[usize], total: usize, max: usize) -> Vec<u8> {
+/// A distribution: the points of each code up to the last that occurs, 2^log in all
+#[derive(Drop)]
+pub struct Points {
+    pub log: usize,
+    pub last: usize,
+    pub of: [usize; 64],
+}
+
+/// The counts of `total` codes, at most 64 codes and 2^17 in all, in 2^log points, at most `max`: each
+/// code that occurs gets at least 1 point, and the most frequent what is left over.
+pub fn points(counts: &[usize], total: usize, max: usize) -> Option<Points> {
+    if total == 0 || total >= 1 << 17 || max > 9 {
+        return None;
+    }
     let mut last = 0;
     'last: for s in 0..counts.len() {
         if counts[s] > 0 {
             last = s;
         }
     }
-    let log = accuracy(total, last, max);
-    if log > 15 || total == 0 {
-        return Vec::new();
-    }
+    let log = accuracy(total, last, max) % 16;
     let size: usize = 1 << log;
-    // the points of each code, and the most frequent code
-    let mut points = Vec::new();
+    // x / total for x < 2^27 is x * inverse / 2^44, since inverse * total is over 2^44 by less than 2^17
+    let inverse = (1usize << 44) / total + 1;
+    let half = total / 2;
+    let mut of = [0usize; 64];
     let mut sum = 0usize;
     let mut largest = 0;
     let mut most = 0;
-    'points: for s in 0..last.wrapping_add(1) {
-        let c = if s < counts.len() { counts[s] } else { 0 };
-        let p = if c == 0 {
-            0
-        } else {
-            (c.wrapping_mul(size).wrapping_add(total / 2) / total).max(1)
-        };
-        points.push(p);
-        sum = sum.wrapping_add(p);
-        if c > most {
-            most = c;
-            largest = s;
-        }
-    }
-    if largest < points.len() {
-        if sum < size {
-            points[largest] = points[largest].wrapping_add(size - sum);
-        } else if sum - size < points[largest] {
-            points[largest] = points[largest] - (sum - size);
-        } else {
-            return Vec::new();
-        }
-    }
-    let mut bits = Vec::new();
-    put_bits(&mut bits, log.saturating_sub(5), 4);
-    let mut remaining = size;
-    // how many of the codes after a 0 are 0 too, and so written in its repeat flags
-    let mut skip = 0;
-    'codes: for s in 0..points.len() {
-        if skip > 0 {
-            skip -= 1;
-        } else if remaining > 0 {
-            let p = points[s];
-            put_value(&mut bits, p.wrapping_add(1), remaining);
-            if p == 0 {
-                let mut zeros = 0usize;
-                let mut run = true;
-                'zeros: for j in s + 1..points.len() {
-                    if run && points[j] == 0 {
-                        zeros = zeros.wrapping_add(1);
-                    } else {
-                        run = false;
-                    }
-                }
-                // 2-bit flags, each but the last a 3
-                let mut left = zeros;
-                'flags: for _ in 0..zeros / 3 + 1 {
-                    put_bits(&mut bits, left.min(3), 2);
-                    left = left.saturating_sub(3);
-                }
-                skip = zeros;
-            } else {
-                remaining = remaining.saturating_sub(p);
+    'points: for s in 0..counts.len() {
+        let c = counts[s];
+        if c > 0 {
+            let p = (c.wrapping_mul(size).wrapping_add(half).wrapping_mul(inverse) >> 44).max(1);
+            of[s % 64] = p;
+            sum = sum.wrapping_add(p);
+            if c > most {
+                most = c;
+                largest = s % 64;
             }
         }
     }
-    bytes(&bits)
+    if sum < size {
+        of[largest] = of[largest].wrapping_add(size - sum);
+    } else if sum - size < of[largest] {
+        of[largest] = of[largest] - (sum - size);
+    } else {
+        return None;
+    }
+    Some(Points { log, last, of })
+}
+
+/// Writes the points' description (4.1.1), and fills its last byte with zeros
+pub fn describe(writer: &mut Writer, points: &Points) {
+    writer.put(points.log.saturating_sub(5), 4);
+    let mut remaining: usize = 1 << (points.log % 16);
+    // how many codes with 0 points have been met since the last with more
+    let mut zeros: usize = 0;
+    'codes: for s in 0..points.last.wrapping_add(1) {
+        let p = points.of[s % 64];
+        if p == 0 {
+            if zeros == 0 {
+                put_value(writer, 1, remaining);
+            }
+            zeros = zeros.wrapping_add(1);
+        } else {
+            if zeros > 0 {
+                // the first 0 is written, and those after it are in 2-bit flags, each but the last a 3
+                let mut left = zeros - 1;
+                'flags: for _ in 0..(zeros - 1) / 3 {
+                    writer.put(3, 2);
+                    writer.flush();
+                    left = left.wrapping_sub(3);
+                }
+                writer.put(left, 2);
+                zeros = 0;
+            }
+            put_value(writer, p.wrapping_add(1), remaining);
+            remaining = remaining.saturating_sub(p);
+        }
+    }
+    writer.pad();
 }
 
 /// A value up to remaining + 1, as the decoder reads it (Table 20): in as many bits as that takes,
 /// but 1 fewer for the small ones
-fn put_value(bits: &mut Vec<u8>, value: usize, remaining: usize) {
+#[inline(always)]
+fn put_value(writer: &mut Writer, value: usize, remaining: usize) {
     let width = high_bit(remaining.wrapping_add(1)) + 1;
     let half = 1usize.wrapping_shl((width - 1) as u32);
     let small = half.wrapping_mul(2).wrapping_sub(1).wrapping_sub(remaining.wrapping_add(1));
     if value < small {
-        put_bits(bits, value, width - 1);
+        writer.put(value, width - 1);
     } else if value < half {
-        put_bits(bits, value, width - 1);
-        put_bits(bits, 0, 1);
+        writer.put(value, width);
     } else {
-        put_bits(bits, value.wrapping_sub(half).wrapping_add(small), width - 1);
-        put_bits(bits, 1, 1);
+        writer.put(value.wrapping_add(small), width);
     }
-}
-
-/// The bits as bytes, the first the lowest bit of the first byte, the last byte filled with zeros
-fn bytes(bits: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    'bytes: for i in 0..(bits.len() + 7) / 8 {
-        let mut byte: usize = 0;
-        'bits: for j in 0..8 {
-            let at = 8 * i + j;
-            if at < bits.len() && bits[at] != 0 {
-                byte = byte | 1 << j;
-            }
-        }
-        out.push((byte % 256) as u8);
-    }
-    out
+    writer.flush();
 }

@@ -1,0 +1,56 @@
+//! How libzstd 1.5.7 goes on after 3500 MiB, where the indexes that its tables hold would soon no longer fit in 32 bits: ported from
+//! `ZSTD_window_correctOverflow` (`lib/compress/zstd_compress_internal.h`) and `ZSTD_reduceTable`
+//! (`lib/compress/zstd_compress.c`). Those files are Copyright (c) Meta Platforms, Inc. and affiliates, all rights
+//! reserved, under the BSD license of libzstd's `LICENSE`.
+//!
+//! libzstd moves the place that its indexes are counted from, once a block at most, and takes as much from each entry of its tables.
+//! Here the searches get the input from a later byte on (`Matcher::from`), and their tables' positions are counted
+//! from there. So the searches themselves know nothing of it, and never see a position of 2^32 or more. What was before that byte
+//! is out of the window.
+
+/// What libzstd 1.5.7 fixes, and `tests/loop` can lower to get small inputs renumbered often
+#[derive(Clone, Copy)]
+pub struct Limits {
+    /// ZSTD_CURRENT_MAX: before a block whose end has a larger index, the indexes are lowered
+    pub index: usize,
+    /// No windowLog is larger. In libzstd no level's is over 27.
+    pub window: usize,
+    /// The least windowLog that turns long-distance matching on
+    pub far: usize,
+}
+
+/// libzstd's own
+pub const LIMITS: Limits = Limits { index: 3500 << 20, window: 27, far: 27 };
+
+/// ZSTD_window_correctOverflow, where the block to come starts at the index `at`: its new index, which is the same modulo 2^`cycle_log`, and
+/// at least 2 more than the window's size; or `at` if it isn't larger than that, which libzstd's limits rule out
+pub fn lowered(at: usize, cycle_log: usize, wlog: usize) -> usize
+    requires { (cycle_log ≤ 30) × (wlog ≤ 30) }
+    ensures { (result ≤ at) × (result < at → 2 ≤ result) }
+{
+    let cycle = 1usize << cycle_log;
+    let window = 1usize << wlog;
+    let inside = at % cycle;
+    let more = if inside >= 2 {
+        0
+    } else if cycle < 2 {
+        2
+    } else {
+        cycle
+    };
+    let to = inside + more + if window < cycle { cycle } else { window };
+    if to < at && to >= 2 { to } else { at }
+}
+
+/// ZSTD_reduceTable: lowers each entry, down to 0 for none, but leaves `mark` as it is. Our entries are 1 or 2 less than libzstd's indexes,
+/// so that those that it clears for being below 2 are 0 here as well.
+#[inline(never)]
+pub fn reduce(table: &mut [u32], by: usize, mark: u32)
+    ensures size { length table.new ≡ length table.old }
+    ensures earlier { mark ≡ 0 → (bound : ℕ) → specs.Below table.old bound → specs.Below table.new (bound - by) }
+{
+    'entries: for i in 0..table.len() {
+        let x = table[i];
+        table[i] = if x == mark { x } else { (x as usize).saturating_sub(by) as u32 };
+    }
+}

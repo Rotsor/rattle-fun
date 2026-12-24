@@ -50,6 +50,37 @@ mod _ where
       rw (reserved, windowed, no_id, none_id, sized, size, windowed', window_room, rw ends at looped,
           some_size, not_two, same, unchecked) refl
 
+  -- The same for a Frame_Content_Size of 2 bytes, which hold 256 less
+  frame-body-2 : (source blocks : List ℕ)
+      → 256 ≤ length source
+      → length source < 65792
+      → Blocks source blocks
+      → frame (64 ∷ 104 ∷ (little_endian 2 (length source - 256) ++ blocks)) ≡ some (source, [])
+  frame-body-2 source blocks enough fits all =
+      let (t, looped) = all [] in
+      let ends : blocks ++ [] ≡ blocks = append-nil blocks in
+      let none_id = number-zero (little_endian 2 (length source - 256) ++ blocks) in
+      let size = number-little_endian 2 (length source - 256) blocks omega in
+      let same : (length source == length source - 256 + 256) ≡ true = grind in
+      let window_room : min (window 104) (128 * 2 ^ 10) ≡ 131072 = refl in
+      rw (none_id, size, window_room, rw ends at looped, same) refl
+
+  -- one frame, after its magic number
+  one : (source rest : List ℕ) → frame rest ≡ some (source, [])
+      → decode (little_endian 4 4247762216 ++ rest) ≡ some source
+  one source rest body =
+      let magic = number-little_endian 4 4247762216 rest omega in
+      let only : frames [] (little_endian 4 4247762216 ++ rest) ≡ some (done source, []) =
+          rw (magic, body) refl in
+      rw (loop-done frames only) refl
+
+  pub frame-decodes-2 : (source blocks : List ℕ)
+      → 256 ≤ length source
+      → length source < 65792
+      → Blocks source blocks
+      → decode (little_endian 4 4247762216 ++ 64 ∷ 104 ∷ (little_endian 2 (length source - 256) ++ blocks)) ≡ some source
+  frame-decodes-2 source blocks enough fits all = one source _ (frame-body-2 source blocks enough fits all)
+
   pub frame-decodes : (source blocks : List ℕ) (d k : ℕ)
       → ((d ≡ 128) × (k ≡ 4)) ⊎ ((d ≡ 192) × (k ≡ 8))
       → length source < 256 ^ k
@@ -62,12 +93,3 @@ mod _ where
         | inr w ↦ one source _ (rw (w.0, w.1)
             (frame-body source blocks 192 8 refl refl refl refl refl refl refl refl (rw w.1 at fits) all))
       ]
-    where
-      -- one frame, after its magic number
-      one : (source rest : List ℕ) → frame rest ≡ some (source, [])
-          → decode (little_endian 4 4247762216 ++ rest) ≡ some source
-      one source rest body =
-          let magic = number-little_endian 4 4247762216 rest omega in
-          let only : frames [] (little_endian 4 4247762216 ++ rest) ≡ some (done source, []) =
-              rw (magic, body) refl in
-          rw (loop-done frames only) refl

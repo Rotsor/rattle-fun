@@ -12,29 +12,63 @@ pub mod Takes
 pub mod Loops
 pub mod Blocks
 pub mod Stream
+pub mod Room
+pub mod Open
 pub mod Frame
 pub from Frame use *
-pub mod Bitstream
-pub from Bitstream use *
-pub mod Codes
-pub from Codes use *
 pub mod Matches
 pub from Matches use *
 pub mod Words
+pub mod Slots
+pub mod Earlier
+pub mod Out
 pub mod Fast
 pub from Fast use *
+pub mod Fresh
+pub from Fresh use *
+pub mod Fast157
+pub from Fast157 use *
 pub mod Lazy
 pub from Lazy use *
+pub mod Lazy157
+pub from Lazy157 use *
+pub mod Ask
+pub from Ask use *
+pub mod Ahead
+pub from Ahead use *
+pub mod Advance
+pub from Advance use *
+pub mod Rows
+pub from Rows use *
+pub mod Cheapest
+pub from Cheapest use *
+pub mod Replay
+pub from Replay use *
+pub mod Opt157
+pub from Opt157 use *
+pub mod Renumber
+pub from Renumber use *
 pub mod Levels
 pub from Levels use *
 pub mod Writer
 pub from Writer use *
 pub mod Sequences
 pub from Sequences use *
+pub mod Codes
+pub from Codes use *
+pub mod Placing
+pub mod States
+pub from States use *
 pub mod Encode
 pub from Encode use *
+pub mod ExactFse
+pub from ExactFse use *
 pub mod Literals
 pub from Literals use *
+pub mod ExactHuf
+pub from ExactHuf use *
+pub mod Exact
+pub from Exact use *
 
 from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists, with_powers
 from Rattle.encoder.crate.proofs.Bytes use length-little_endian
@@ -44,3 +78,6 @@ pub ruleset codes-default_tactic = (with_powers, length-little_endian)
 pub ruleset states-default_tactic = (with_powers, length-little_endian)
 pub ruleset levels-default_tactic = (auto, with_powers)
 pub ruleset lazy-default_tactic = (auto, with_powers)
+pub ruleset cheapest-default_tactic = (auto, with_powers)
+pub ruleset opt157-default_tactic = (auto, with_powers)
+pub ruleset ldm157-default_tactic = (auto, with_powers)

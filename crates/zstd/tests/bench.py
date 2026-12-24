@@ -24,8 +24,10 @@ the text, the binary and bytes at random (seeded), so that blocks with few or ma
 literals, and inputs of one block or more, all occur.
 
 Both compressors run as processes, the same way, so that the comparison is like for like: our
-`compress -LEVEL`, and libzstd's `ZSTD_compress` at the same level in `zfilter.c`, a filter of a few
-lines next to this script that it builds with `cc` against `libzstd.so.1`. Each reads its input
+`compress -LEVEL`, and libzstd's `ZSTD_compress` at the same level in `zprocess.c`,
+next to this script, which reads and writes as `compress` does and which it builds with `cc` against
+`libzstd.so.1`. (Until 2026-12-23 it was `zfilter.c`, which reads its input more slowly than our
+program and so made libzstd look slower than it is.) Each reads its input
 from a file and writes to a pipe, pinned to one core (`--core`, by `taskset`), and each time is the
 best of `--reps` runs. The
 profiler is `sample.c`, also built with `cc`; `--profile`, `--hot`, `--save` and `--check` run
@@ -159,9 +161,9 @@ def run_ours(command, path, reps, core=None):
 
 
 def build_filter(tmp):
-    """libzstd's `ZSTD_compress` as a process, like ours: `zfilter LEVEL < input > output`."""
-    exe = os.path.join(tmp, "zfilter")
-    subprocess.run(["cc", "-O2", "-o", exe, os.path.join(HERE, "zfilter.c"), "-l:libzstd.so.1"], check=True)
+    """libzstd's `ZSTD_compress` as a process, like ours: `zprocess LEVEL < input > output`."""
+    exe = os.path.join(tmp, "zprocess")
+    subprocess.run(["cc", "-O2", "-o", exe, os.path.join(HERE, "zprocess.c"), "-l:libzstd.so.1"], check=True)
     return exe
 
 
@@ -177,7 +179,7 @@ def libzstd(data, level, reps):
 
 def bench(args, inputs, tmp):
     levels = [int(x) for x in args.levels.split(",")] if args.levels else []
-    zfilter = build_filter(tmp)
+    zprocess = build_filter(tmp)
     header = f"{'':8} {'level':>5} {'ours':>18} {'libzstd':>18} {'time, ours / libzstd':>21}"
     if args.decompress:
         header += f"  {'decompress, ours':>18} {'decompress, libzstd':>20}"
@@ -189,7 +191,7 @@ def bench(args, inputs, tmp):
         mb = len(data) / 1e6
         for level in levels:
             stream, t = run_ours([args.compress, f"-{level}"], path, args.reps, args.core)
-            theirs, u = run_ours([zfilter, str(level)], path, args.reps, args.core)
+            theirs, u = run_ours([zprocess, str(level)], path, args.reps, args.core)
             row = (f"{name:8} {level:5} {100 * len(stream) / len(data):6.2f}% {mb / t:5.0f} MB/s"
                    f" {100 * len(theirs) / len(data):6.2f}% {mb / u:5.0f} MB/s {t / u:21.2f}")
             if args.decompress:

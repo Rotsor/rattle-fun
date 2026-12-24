@@ -215,6 +215,11 @@ matches-offset_value-returns known =
     let r = known.args.rep in
     offset-new known.args.d known.args.ll r.0 r.1 r.2 known.requires.0
 
+pub matches-offset_value-returns-then-not-d-d : needs.matches-offset_value-returns-then-not-d-d-goal
+matches-offset_value-returns-then-not-d-d known =
+    let r = known.args.rep in
+    offset-new known.args.d known.args.ll r.0 r.1 r.2 known.requires.0
+
 pub matches-value_of-returns-then-from_table : needs.matches-value_of-returns-then-from_table-goal
 matches-value_of-returns-then-from_table g known =
     let r = known.args.rep in

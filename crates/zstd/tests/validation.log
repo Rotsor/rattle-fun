@@ -1,0 +1,35 @@
+2026-12-23T02:17:31 START validation builds=before-tuning:e36c18515660aee7 levels=1-15(15) decompress=False why='baseline before any tuning; also times the reference curves'
+2026-12-23T02:17:31 DONE  before-tuning=1.0232
+2026-12-23T03:37:52 START validation builds=phase1-start:99f0437812e12390,phase1-end:77ea11986590391d levels=1-15(15) decompress=False why='end of phase 1: same-output speedups'
+2026-12-23T03:44:41 DONE  phase1-start=1.0232 phase1-end=1.0175 change=0.9944
+2026-12-23 NOTE  the look before this line timed files under 1 MB with a wrong `loop` for phase1-end (77ea11986590391d); see ../TUNING.md, phase 1
+2026-12-23T04:03:39 START validation builds=phase1-start:99f0437812e12390,phase1-end:2f01a0544fc2a1ab levels=1-15(15) decompress=False why='repeat of the flawed look at the end of phase 1, with the right loop; compressor unchanged since'
+2026-12-23T04:10:26 DONE  phase1-start=1.0231 phase1-end=1.0173 change=0.9943
+2026-12-23T06:23:00 START validation builds=phase1-end:2f01a0544fc2a1ab,phase2-a:75e45d85d5251ebe levels=1-15(15) decompress=False why='phase 2, look 1: lazy levels 5-10 (batches, smaller tables) and own cheapest-path parser at 11-15'
+2026-12-23T06:29:25 DONE  phase1-end=1.0173 phase2-a=1.0024 change=0.9853
+2026-12-23T07:01:21 START validation builds=phase1-end:2f01a0544fc2a1ab,phase2-end:2772cb3860d90e2b levels=1-15(15) decompress=False why='phase 2, look 2: the final build; look 1 plus 4 instead of 3 bits a sequence in the parser, changed for the decompression limit on development'
+2026-12-23T07:07:46 DONE  phase1-end=1.0174 phase2-end=1.0033 change=0.9862
+2026-12-23T08:34:11 START validation builds=phase2-end:2772cb3860d90e2b,phase3-end:907f669c71e513fb levels=1-15(15) decompress=False why='end of phase 3: same-output speedups at levels 1-4'
+2026-12-23T08:40:02 DONE  phase2-end=1.0033 phase3-end=1.0008 change=0.9976
+2026-12-23T10:31:03 START validation builds=phase3-end:907f669c71e513fb,phase4-a:1bbb11daec24a16f levels=1-15(15) decompress=False why='phase 4, step A, the end: levels 1 to 4 faster with the same output'
+2026-12-23T10:37:12 DONE  phase3-end=1.0012 phase4-a=0.9977 change=0.9965
+2026-12-23T11:28:36 START validation builds=phase4-a:1bbb11daec24a16f,phase4-end:eda68ef91ae5a0b0 levels=1-15(15) decompress=False why='phase 4, step B, the end: levels 1 to 4 code a match from a table as a new offset'
+2026-12-23T11:34:11 DONE  phase4-a=0.9977 phase4-end=0.9966 change=0.9989
+2026-12-24T02:01:25 START validation builds=exact-end:0aa25bccb6305f4a,retarget-fast:30cfd1463d5ef7d5 levels=1-4(4) decompress=False why="phase 6, the end: levels 1 to 4 against libzstd 1.5.7 (N5, N6's insertion, N8, N10, N11, N13)"
+2026-12-24T02:01:56 DONE  exact-end=1.0172 (1.0050 against 1.4.8) retarget-fast=1.0079 (0.9944 against 1.4.8) change=0.9908
+2026-12-24T06:24:35 START validation builds=exact157-end:1f3430d7ea958968,retarget-end:9942e6e684b67c02 levels=5-15(11) decompress=False why='phase 7, levels 5 to 15: the code is final and proved'
+2026-12-24T06:31:07 DONE  exact157-end=0.9978 (0.9936 against 1.4.8) retarget-end=0.9916 (0.9867 against 1.4.8) change=0.9938
+2026-12-24T14:46:43 START validation builds=exact157-large:ac2891c3a95c666c,prefetch-end:4e9161fc39394f1f levels=1-15(15) decompress=False why='Phase 8 at its end, code final: same bytes, less time from prefetches in assembly'
+2026-12-24T14:53:23 DONE  exact157-large=0.9963 (0.9891 against 1.4.8) prefetch-end=0.9962 (0.9889 against 1.4.8) change=0.9999
+2026-12-24T16:52:39 START validation builds=prefetch-end:4e9161fc39394f1f,round2-end:e5385f01ae342ec1 levels=1-15(15) decompress=False why="Phase 9, the only look: the hash's key by what a literal costs (levels 1 to 9 over 256 KB), a prefetch without the 0 in ahead, a 2-byte content size"
+2026-12-24T17:07:19 DONE  prefetch-end=0.9948 (0.9897 against 1.4.8) round2-end=0.9918 (0.9870 against 1.4.8) change=0.9970
+2026-12-24T18:27:24 START validation builds=round2-end:e5385f01ae342ec1,round3-end:f039a6fc90b7c82f levels=1-9(9) decompress=False why="Phase 10, the only look: tables' pages written first (no double page faults); the 4-byte key only where matches cover some of the data; longer steps and half the tries with short keys"
+2026-12-24T18:29:21 DONE  round2-end=0.9964 (0.9912 against 1.4.8) round3-end=0.9978 (0.9924 against 1.4.8) change=1.0013
+2026-12-24T20:18:51 START validation3 builds=round3-end:8efaf4b30f414de7,round3-covered:f039a6fc90b7c82f levels=1-9(9) decompress=False why='retest of round3-covered on validation3, the only look: limits 1 to 3 of TUNING.md, the last entry of the changes to the rules'
+2026-12-24T20:34:10 DONE  round3-end=0.9893 (0.9818 against 1.4.8) round3-covered=0.9918 (0.9843 against 1.4.8) change=1.0026
+2026-12-24T20:34:10 START validation3, whole processes over 256 KB, builds=prefetch-end:f2c8a57b5888d695,round3-end:28bc22152ac0bb17,round3-covered:a020291938f7cfc6 levels=5,6,7,8,9 why='retest of round3-covered on validation3, the only look: limits 1 to 3 of TUNING.md, the last entry of the changes to the rules'
+2026-12-24T20:41:40 DONE  round3-covered over round3-end: time=0.9248 size=1.0073; over prefetch-end: the slowest file 1.988, 4 over 1.6
+2026-12-24T21:13:49 START test, final.py, compress=28bc22152ac0bb17 settings=28
+2026-12-24T22:52:13 DONE  0 failures; corpus/results/final.json
+2026-12-24T22:53:16 START test builds=before-tuning:e36c18515660aee7,frozen:8efaf4b30f414de7 levels=1-15(15) decompress=False why='the final run'
+2026-12-24T23:12:34 STOPPED test builds=before-tuning,frozen: by the user's decision, 16 minutes in, before it printed anything

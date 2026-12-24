@@ -3,120 +3,139 @@
 //! `lib/compress/zstd_compress_literals.c`. Those files are Copyright (c) 2013-2020, Yann Collet,
 //! Facebook, Inc., all rights reserved, under the BSD license of libzstd's `LICENSE`.
 //!
-//! Nothing is proved of what this writes: `exact.rt` decodes the whole frame.
+//! What is chosen is unproved, and so is that it is libzstd's. That the decoder reads the literals back is
+//! proved, whatever is chosen: a tree's description is read as the decoder reads it, once a block, and the codes and streams
+//! are `literals.rt`'s. A block with the tree before relies on the decoder still holding it (`specs.Held`).
 
 use crate::codes::high_bit;
 use crate::custom::Writer;
 use crate::exact_fse::{describe, normalize, optimal_log, weights_stream};
+use crate::huffman;
+use crate::levels::{BTOPT, BTULTRA, BTULTRA2, LAZY};
+use crate::literals::{codes_of, is_flat, stream, Codes};
+use crate::{put, ready};
+
+ghost { use Rattle.format.specs.Literals as twin };
+ghost { from Rattle.format.specs.Huffman use Code };
+ghost { use Rattle.format.specs.Huffman as huff };
+ghost { from native.List use get_or, replicate };
 
 /// HUF_TABLELOG_DEFAULT
 const MAX_BITS: usize = 11;
 
-/// A Huffman tree's codes, HUF_CElt: each byte's code, and from bit 16 how many bits it has, or 0 if
-/// it has none
-#[derive(Drop)]
-pub struct Codes {
-    codes: [u32; 256],
+/// ZSTD_minGain: how many bytes less a section or a block has to take
+pub fn min_gain(size: usize, strategy: usize) -> usize {
+    let shift = if strategy == BTULTRA2 { 8 } else if strategy == BTULTRA { 7 } else { 6 };
+    (size >> shift).wrapping_add(2)
 }
 
-/// ZSTD_minGain, for the strategies before btultra: how many bytes less a section or a block has to
-/// take
-pub fn min_gain(size: usize) -> usize {
-    (size >> 6).wrapping_add(2)
-}
-
-/// ZSTD_compressLiterals: appends the section of the literals to `out`, given the tree of the blocks
+/// ZSTD_compressLiterals: appends the section of the literals, given the tree of the blocks
 /// before; and gives the new tree if it has one, which is then the next blocks' if this block is kept.
-/// `thorough` is for the strategies from lazy up. (Where libzstd asks whether a table is known to be
-/// valid, HUF_repeat_valid, that takes a dictionary.)
-pub fn section(out: Vec<u8>, lits: &[u8], before: &Option<Codes>, thorough: bool) -> (Vec<u8>, Option<Codes>) {
+/// `strategy` is the search's. (Where libzstd asks whether a table is known to be
+/// valid, HUF_repeat_valid, that takes a dictionary.) `newer` is for libzstd 1.5.7, which looks at a sample first
+/// if there are many literals for the block's `sequences`. With `plain` they are left raw.
+pub fn section(
+    lits: &[u8],
+    before: &Option<Codes>,
+    strategy: usize,
+    newer: bool,
+    plain: bool,
+    sequences: usize,
+    room: &mut Vec<u8>,
+    out: &mut Vec<u8>,
+) -> Option<Codes>
+    requires { length lits.now ≤ 131072 }
+    ensures {
+        (bytes : List ℕ) × (out.new ≡ out.old ++ bytes)
+            × specs.ReadsLiterals bytes lits.now before.now (specs.renewed result before.now)
+    }
+{
     let n = lits.len();
-    if n <= 63 {
-        return (raw(out, lits), None);
-    }
-    let start = out.len();
-    let head = if n >= 16384 { 5 } else if n >= 1024 { 4 } else { 3 };
-    let mut out = out;
-    out.resize(start.wrapping_add(head), 0);
-    let body = out.len();
-    let one = n < 256;
-    let (mut out, made) = compressed(out, lits, one, before, !thorough && n <= 1024);
-    let size = out.len().wrapping_sub(body);
-    let (mode, tree) = match made {
-        Made::Raw => (0, None),
-        Made::Single => (1, None),
-        Made::New(codes) => (2, Some(codes)),
-        Made::Old => (3, None),
-    };
-    if mode == 1 {
-        out.truncate(start);
-        return (single(out, lits), None);
-    }
-    if mode == 0 || size >= n.wrapping_sub(min_gain(n)) {
-        out.truncate(start);
-        return (raw(out, lits), None);
-    }
-    let format = if head == 3 { if one { 0 } else { 1 } } else if head == 4 { 2 } else { 3 };
-    let width = if head == 3 { 14 } else if head == 4 { 18 } else { 22 };
-    let mut header = mode | format << 2 | (n % (1 << 20)) << 4 | (size % (1 << 20)) << width;
-    'header: for i in start..body {
-        if i < out.len() {
-            out[i] = (header % 256) as u8;
+    // ZSTD_minLiteralsToCompress
+    let few = if strategy == BTULTRA2 { 7 } else if strategy == BTULTRA { 15 } else if strategy == BTOPT { 31 } else { 63 };
+    if n > few && !plain && !(newer && sequences <= n / 20 && is_flat(lits)) {
+        let (done, tree) = compressed(lits, before, strategy, newer, room, out);
+        if done {
+            return tree;
         }
-        header = header >> 8;
     }
-    (out, tree)
+    raw(lits, out);
+    None
 }
 
 /// ZSTD_noCompressLiterals: a Raw_Literals_Block
-fn raw(out: Vec<u8>, lits: &[u8]) -> Vec<u8> {
-    let mut out = header(out, 0, lits.len());
+fn raw(lits: &[u8], out: &mut Vec<u8>)
+    requires { length lits.now ≤ 131072 }
+    ensures {
+        (bytes : List ℕ) × (out.new ≡ out.old ++ bytes)
+            × ((previous : Option Code) (tail : List ℕ) → twin.literals previous (bytes ++ tail) ≡ Some ((lits.now, previous), tail))
+    }
+{
+    header(0, lits.len(), out);
     out.extend_from_slice(lits);
-    out
 }
 
-/// ZSTD_compressRleLiteralsBlock: an RLE_Literals_Block
-fn single(out: Vec<u8>, lits: &[u8]) -> Vec<u8> {
-    let mut out = header(out, 1, lits.len());
-    if lits.len() > 0 {
-        out.push(lits[0]);
+/// ZSTD_compressRleLiteralsBlock: an RLE_Literals_Block of `n` of the byte
+fn single(byte: u8, n: usize, out: &mut Vec<u8>)
+    requires { n ≤ 131072 }
+    ensures {
+        (bytes : List ℕ) × (out.new ≡ out.old ++ bytes)
+            × ((previous : Option Code) (tail : List ℕ)
+                → twin.literals previous (bytes ++ tail) ≡ Some ((replicate n byte, previous), tail))
     }
-    out
+{
+    header(1, n, out);
+    out.push(byte);
 }
 
-/// The header of a raw or RLE section of `n` bytes, the shortest there is
-fn header(mut out: Vec<u8>, mode: usize, n: usize) -> Vec<u8> {
-    let (value, bytes) = if n > 4095 {
-        (mode | 12 | (n % (1 << 20)) << 4, 3)
+/// The header of a raw (0) or RLE (1) section of `n` bytes, the shortest there is
+fn header(kind: usize, n: usize, out: &mut Vec<u8>)
+    requires { (kind ≤ 1) × (n ≤ 131072) }
+    ensures { out.new ≡ out.old ++ specs.raw_header kind n }
+{
+    if n > 4095 {
+        put(out, (kind + 12 + 16 * n) as u64, 3);
     } else if n > 31 {
-        (mode | 4 | n << 4, 2)
+        put(out, (kind + 4 + 16 * n) as u64, 2);
     } else {
-        (mode | n << 3, 1)
-    };
-    let mut rest = value;
-    'bytes: for _ in 0..bytes {
-        out.push((rest % 256) as u8);
-        rest = rest >> 8;
+        put(out, (kind + 8 * n) as u64, 1);
     }
-    out
 }
 
-/// What `compressed` does
-#[derive(Drop)]
-enum Made {
-    /// Nothing: the literals don't compress
-    Raw,
-    /// They are one byte, again and again
-    Single,
-    /// A section with a tree of its own
-    New(Codes),
-    /// A section with the tree before
-    Old,
+/// ZSTD_isRLE: whether the bytes, if any, are one byte, again and again
+pub fn all_same(bytes: &[u8]) -> bool
+    ensures { result ≡ true → bytes.now ≡ replicate (length bytes.now) (get_or bytes.now 0 0) }
+{
+    if bytes.len() == 0 {
+        return true;
+    }
+    let first = bytes[0];
+    'bytes: for i in 0..bytes.len() {
+        if bytes[i] != first {
+            return false;
+        }
+    }
+    true
 }
 
-/// HUF_compress_internal: appends the tree and the streams, `one` or four, with the tree before if
-/// that is thought to be better, and if it fits and `prefer_old`, always
-fn compressed(out: Vec<u8>, lits: &[u8], one: bool, before: &Option<Codes>, prefer_old: bool) -> (Vec<u8>, Made) {
+/// HUF_compress_internal: appends the section, coded with a tree of its own or, if that is thought to be better, the
+/// tree before; and if that one fits, for few literals and the strategies before lazy, always with it. Or, for one byte again and again, the RLE one.
+/// Says whether it did, or else appended nothing, and gives the new tree if there is one.
+fn compressed(
+    lits: &[u8],
+    before: &Option<Codes>,
+    strategy: usize,
+    newer: bool,
+    room: &mut Vec<u8>,
+    out: &mut Vec<u8>,
+) -> (bool, Option<Codes>)
+    requires { (length lits.now ≤ 131072) × (0 < length lits.now) }
+    ensures some {
+        result.0 ≡ true → (bytes : List ℕ) × (out.new ≡ out.old ++ bytes)
+            × specs.ReadsLiterals bytes lits.now before.now (specs.renewed result.1 before.now)
+    }
+    ensures none { result.0 ≡ false → out.new ≡ out.old }
+{
     let n = lits.len();
     let counts = count(lits);
     let mut max = 0;
@@ -129,78 +148,166 @@ fn compressed(out: Vec<u8>, lits: &[u8], one: bool, before: &Option<Codes>, pref
             }
         }
     }
-    if most == n {
-        return (out, Made::Single);
+    if most == n && all_same(lits) {
+        single(lits[0], n, out);
+        return (true, None);
     }
     // "heuristic : probably not compressible enough"
     if most <= (n >> 7) + 4 {
-        return (out, Made::Raw);
+        return (false, None);
     }
     // the tree before, if it has a code for each byte (HUF_validateCTable)
     let old = match before {
-        Some(old) => if covers(old, &counts) { Some(old) } else { None },
-        None => None,
+        Some(old) => covers(old, &counts),
+        None => false,
     };
-    if prefer_old {
-        if let Some(old) = old {
-            return streams(out, lits, one, old, 0, Made::Old);
-        }
+    if strategy < LAZY && n <= 1024 && old {
+        return (again(lits, before, strategy, room, out), None);
     }
-    let Some((codes, max_bits)) = build(&counts, max, optimal_log(MAX_BITS, n, max, 1)) else {
-        return (out, Made::Raw);
+    let Some((_, desc)) = shape(&counts, n, max, strategy, newer) else {
+        return (false, None);
     };
-    let Some(tree) = describe_tree(&codes, max, max_bits) else {
-        return (out, Made::Raw);
+    let Some(codes) = codes_of(&desc) else {
+        return (false, None);
     };
-    let too_long = tree.len().wrapping_add(12) >= n;
-    if let Some(old) = old {
-        if estimate(old, &counts) <= tree.len().wrapping_add(estimate(&codes, &counts)) || too_long {
-            return streams(out, lits, one, old, 0, Made::Old);
-        }
+    let too_long = desc.len().wrapping_add(12) >= n;
+    if old && (too_long || better(before, &codes, desc.len(), &counts)) {
+        return (again(lits, before, strategy, room, out), None);
     }
-    if too_long {
-        return (out, Made::Raw);
+    if !too_long && streams(lits, 2, &desc, &codes, strategy, room, out) {
+        (true, Some(codes))
+    } else {
+        (false, None)
     }
-    let mut out = out;
-    out.extend_from_slice(&tree);
-    let (out, fits) = write(out, lits, one, &codes, tree.len());
-    (out, if fits { Made::New(codes) } else { Made::Raw })
 }
 
-/// The streams with the tree before
-fn streams(out: Vec<u8>, lits: &[u8], one: bool, codes: &Codes, size: usize, made: Made) -> (Vec<u8>, Made) {
-    let (out, fits) = write(out, lits, one, codes, size);
-    (out, if fits { made } else { Made::Raw })
+/// Whether the tree before is thought to be better than the codes, whose description has `size` bytes
+fn better(before: &Option<Codes>, codes: &Codes, size: usize, counts: &[usize; 256]) -> bool {
+    match before {
+        Some(old) => estimate(old, counts) <= size.wrapping_add(estimate(codes, counts)),
+        None => false,
+    }
+}
+
+/// Appends a Treeless_Literals_Block, with the tree before, or nothing, and says which
+fn again(lits: &[u8], before: &Option<Codes>, strategy: usize, room: &mut Vec<u8>, out: &mut Vec<u8>) -> bool
+    requires { (length lits.now ≤ 131072) × (0 < length lits.now) }
+    ensures some {
+        result ≡ true → (bytes : List ℕ) × (out.new ≡ out.old ++ bytes)
+            × specs.ReadsLiterals bytes lits.now before.now before.now
+    }
+    ensures none { result ≡ false → out.new ≡ out.old }
+{
+    match before {
+        Some(codes) => streams(lits, 3, &[], codes, strategy, room, out),
+        None => false,
+    }
+}
+
+/// The code of the bytes that occur, up to `max`, `n` of them in all: each one's bits, and the tree's description. From btultra
+/// on, HUF_optimalTableLog tries each depth, from the least that is enough, until they take more.
+fn shape(counts: &[usize; 256], n: usize, max: usize, strategy: usize, newer: bool) -> Option<([usize; 256], Vec<u8>)> {
+    if strategy < BTULTRA {
+        let (lens, max_bits) = build(counts, max, optimal_log(MAX_BITS, n, max, 1), newer)?;
+        let desc = describe_tree(&lens, max, max_bits)?;
+        return Some((lens, desc));
+    }
+    let mut kinds: usize = 0;
+    'counts: for &x in counts {
+        if x > 0 {
+            kinds = kinds.wrapping_add(1);
+        }
+    }
+    let first = high_bit(kinds).wrapping_add(1);
+    let mut best = None;
+    let mut least = usize::MAX - 1;
+    'depths: for depth in first..MAX_BITS + 1 {
+        let Some((lens, max_bits)) = build(counts, max, depth, newer) else {
+            continue 'depths;
+        };
+        if max_bits < depth && depth > first {
+            break 'depths;
+        }
+        let Some(desc) = describe_tree(&lens, max, max_bits) else {
+            continue 'depths;
+        };
+        let size = taken(&lens, counts).wrapping_add(desc.len());
+        if size > least.saturating_add(1) {
+            break 'depths;
+        }
+        if size < least {
+            least = size;
+            best = Some((lens, desc));
+        }
+    }
+    best
+}
+
+/// HUF_estimateCompressedSize, from how many bits each byte takes
+fn taken(lens: &[usize; 256], counts: &[usize; 256]) -> usize {
+    let mut bits: usize = 0;
+    'symbols: for s in 0..256 {
+        bits = bits.wrapping_add(lens[s].wrapping_mul(counts[s]));
+    }
+    bits >> 3
+}
+
+/// ZSTD_buildBlockEntropyStats_literals and ZSTD_estimateBlockSize_literal, for 1.5.7's optimal parsers: how many bytes the section of
+/// the literals is thought to take, given the tree of the blocks before; or none where libzstd fails
+pub fn guess(lits: &[u8], before: &Option<Codes>, strategy: usize) -> Option<usize> {
+    let n = lits.len();
+    if n <= 63 {
+        return Some(n);
+    }
+    let counts = count(lits);
+    let mut max = 0;
+    let mut most = 0;
+    'counts: for s in 0..256 {
+        if counts[s] > 0 {
+            max = s;
+            if counts[s] > most {
+                most = counts[s];
+            }
+        }
+    }
+    if most == n {
+        return Some(1);
+    }
+    if most <= (n >> 7).wrapping_add(4) {
+        return Some(n);
+    }
+    let header = 3 + (if n >= 1024 { 1 } else { 0 }) + (if n >= 16384 { 1 } else { 0 }) + (if n >= 256 { 6 } else { 0 });
+    let (lens, desc) = shape(&counts, n, max, strategy, true)?;
+    let new = taken(&lens, &counts).wrapping_add(desc.len());
+    if let Some(old) = before {
+        if covers(old, &counts) {
+            let again = estimate(old, &counts);
+            if again < n && (again <= new || desc.len().wrapping_add(12) >= n) {
+                return Some(again.wrapping_add(header));
+            }
+        }
+    }
+    if new >= n {
+        return Some(n);
+    }
+    Some(new.wrapping_add(header))
 }
 
 /// How many times each byte occurs
 #[inline(never)]
 fn count(lits: &[u8]) -> [usize; 256] {
-    // two tables, so that a byte that repeats doesn't wait for its count
-    let mut even = [0usize; 256];
-    let mut odd = [0usize; 256];
-    let mut i = lits.len();
-    'pairs: while i >= 2 {
-        i -= 2;
-        let a = lits[i] as usize;
-        let b = lits[i + 1] as usize;
-        even[a] = even[a].wrapping_add(1);
-        odd[b] = odd[b].wrapping_add(1);
+    let small = huffman::count(lits);
+    let mut counts = [0usize; 256];
+    'symbols: for s in 0..256 {
+        counts[s] = small[s] as usize;
     }
-    if i == 1 {
-        let a = lits[0] as usize;
-        even[a] = even[a].wrapping_add(1);
-    }
-    'sums: for s in 0..256 {
-        even[s] = even[s].wrapping_add(odd[s]);
-    }
-    even
+    counts
 }
 
 /// HUF_validateCTable: whether each byte that occurs has a code
 fn covers(codes: &Codes, counts: &[usize; 256]) -> bool {
     'symbols: for s in 0..256 {
-        if counts[s] > 0 && codes.codes[s] >> 16 == 0 {
+        if counts[s] > 0 && codes.words[s] == 0 {
             return false;
         }
     }
@@ -211,15 +318,146 @@ fn covers(codes: &Codes, counts: &[usize; 256]) -> bool {
 fn estimate(codes: &Codes, counts: &[usize; 256]) -> usize {
     let mut bits: usize = 0;
     'symbols: for s in 0..256 {
-        bits = bits.wrapping_add(((codes.codes[s] >> 16) as usize).wrapping_mul(counts[s]));
+        bits = bits.wrapping_add(((codes.words[s] >> 32) as usize).wrapping_mul(counts[s]));
     }
     bits >> 3
 }
 
-/// HUF_buildCTable: Huffman's codes for the counts of the bytes up to `max`, of at most `limit` bits,
-/// and the most bits that one has
+/// HUF_compressCTable_internal and the end of ZSTD_compressLiterals: appends a Compressed_Literals_Block (kind 2), with the
+/// tree of the description, or a Treeless_Literals_Block (3), without one; or nothing, if it doesn't save enough
+fn streams(
+    lits: &[u8],
+    kind: usize,
+    desc: &[u8],
+    codes: &Codes,
+    strategy: usize,
+    room: &mut Vec<u8>,
+    out: &mut Vec<u8>,
+) -> bool
+    requires { (length lits.now ≤ 131072) × (0 < length lits.now) × specs.TreeOf kind desc.now codes.now }
+    ensures some {
+        result ≡ true → (bytes : List ℕ) × (out.new ≡ out.old ++ bytes) × ((previous : Option Code) (tail : List ℕ)
+            → (kind ≡ 3 → previous ≡ Some codes.now)
+            → twin.literals previous (bytes ++ tail) ≡ Some ((lits.now, Some codes.now), tail))
+    }
+    ensures none { result ≡ false → out.new ≡ out.old }
+{
+    let n = lits.len();
+    // for 4 streams of (n + 3) / 4 literals
+    ready(room, 2 * n + 80);
+    let least = min_gain(n, strategy);
+    if n < 256 {
+        one_stream(lits, kind, desc, codes, least, room.as_mut_slice(), out)
+    } else {
+        four_streams(lits, kind, desc, codes, least, room.as_mut_slice(), out)
+    }
+}
+
+/// The block with 1 stream: Size_Format 0, and sizes of 10 bits. It has to save more than `least` bytes.
+fn one_stream(
+    lits: &[u8],
+    kind: usize,
+    desc: &[u8],
+    codes: &Codes,
+    least: usize,
+    room: &mut [u8],
+    out: &mut Vec<u8>,
+) -> bool
+    requires { (length lits.now < 256) × specs.TreeOf kind desc.now codes.now }
+    ensures some {
+        result ≡ true → (bytes : List ℕ) × (out.new ≡ out.old ++ bytes) × ((previous : Option Code) (tail : List ℕ)
+            → (kind ≡ 3 → previous ≡ Some codes.now)
+            → twin.literals previous (bytes ++ tail) ≡ Some ((lits.now, Some codes.now), tail))
+    }
+    ensures none { result ≡ false → out.new ≡ out.old }
+{
+    let n = lits.len();
+    let Some(s) = stream(lits, codes, room) else {
+        return false;
+    };
+    let size = desc.len() + s;
+    if size >= n || n - size <= least {
+        return false;
+    }
+    put(out, (kind + 16 * n + (size << 14)) as u64, 3);
+    out.extend_from_slice(desc);
+    out.extend_from_slice(&room[..s]);
+    true
+}
+
+/// The block with 4 streams, the first 3 of (Regenerated_Size + 3) / 4 literals, and a Jump_Table
+/// of their sizes (3.1.1.3.1.6). Size_Format is the least that has bits enough for the literals' count.
+fn four_streams(
+    lits: &[u8],
+    kind: usize,
+    desc: &[u8],
+    codes: &Codes,
+    least: usize,
+    room: &mut [u8],
+    out: &mut Vec<u8>,
+) -> bool
+    requires {
+        (256 ≤ length lits.now) × (length lits.now ≤ 131072) × (2 * length lits.now + 80 ≤ length room.old)
+        × specs.TreeOf kind desc.now codes.now
+    }
+    ensures some {
+        result ≡ true → (bytes : List ℕ) × (out.new ≡ out.old ++ bytes) × ((previous : Option Code) (tail : List ℕ)
+            → (kind ≡ 3 → previous ≡ Some codes.now)
+            → twin.literals previous (bytes ++ tail) ≡ Some ((lits.now, Some codes.now), tail))
+    }
+    ensures none { result ≡ false → out.new ≡ out.old }
+{
+    let n = lits.len();
+    let segment = (n + 3) / 4;
+    let each = 2 * segment + 16;
+    if room.len() < 4 * each {
+        return false;
+    }
+    let (r1, rest) = room.split_at_mut(each);
+    let (r2, rest) = rest.split_at_mut(each);
+    let (r3, r4) = rest.split_at_mut(each);
+    let Some(s1) = stream(&lits[..segment], codes, r1) else {
+        return false;
+    };
+    let Some(s2) = stream(&lits[segment..2 * segment], codes, r2) else {
+        return false;
+    };
+    let Some(s3) = stream(&lits[2 * segment..3 * segment], codes, r3) else {
+        return false;
+    };
+    let Some(s4) = stream(&lits[3 * segment..], codes, r4) else {
+        return false;
+    };
+    if s1 >= 65536 || s2 >= 65536 || s3 >= 65536 || s4 >= 65536 {
+        return false;
+    }
+    let size = desc.len() + 6 + s1 + s2 + s3 + s4;
+    if size >= n || n - size <= least {
+        return false;
+    }
+    if n < 1024 {
+        put(out, (kind + 4 + 16 * n + (size << 14)) as u64, 3);
+    } else if n < 16384 {
+        put(out, (kind + 8 + 16 * n + (size << 18)) as u64, 4);
+    } else {
+        put(out, (kind + 12 + 16 * n + (size << 22)) as u64, 5);
+    }
+    out.extend_from_slice(desc);
+    put(out, s1 as u64, 2);
+    put(out, s2 as u64, 2);
+    put(out, s3 as u64, 2);
+    out.extend_from_slice(&r1[..s1]);
+    out.extend_from_slice(&r2[..s2]);
+    out.extend_from_slice(&r3[..s3]);
+    out.extend_from_slice(&r4[..s4]);
+    true
+}
+
+/// HUF_buildCTable: how many bits each byte's code has, or 0 if it has none, for Huffman's codes for the counts of
+/// the bytes up to `max`, of at most `limit` bits; and the most bits that one has. `newer` is for libzstd 1.5.7's order
+/// of the bytes.
 #[inline(never)]
-fn build(counts: &[usize; 256], max: usize, limit: usize) -> Option<(Codes, usize)> {
+fn build(counts: &[usize; 256], max: usize, limit: usize, newer: bool) -> Option<([usize; 256], usize)> {
     // HUF_sort: by count, from the most frequent, and those of the same count by their value. In
     // `count`, a node's is one place later, after a barrier.
     let mut keys = Vec::with_capacity(256);
@@ -229,6 +467,9 @@ fn build(counts: &[usize; 256], max: usize, limit: usize) -> Option<(Codes, usiz
         }
     }
     keys.sort_unstable();
+    if newer {
+        unsort(&mut keys, counts);
+    }
     let mut symbols = [0u8; 256];
     let mut count = [1usize << 30; 514];
     count[0] = 1 << 31;
@@ -285,35 +526,88 @@ fn build(counts: &[usize; 256], max: usize, limit: usize) -> Option<(Codes, usiz
     if max_bits > 12 {
         return None;
     }
-    // HUF_buildCTableFromTree
-    let mut per = [0usize; 16];
-    'per: for i in 0..256 {
-        if i < used {
-            per[lens[i] % 16] = per[lens[i] % 16].wrapping_add(1);
-        }
-    }
-    let mut next = [0usize; 16];
-    let mut least: usize = 0;
-    'starts: for j in 0..max_bits {
-        let l = max_bits - j;
-        next[l % 16] = least;
-        least = least.wrapping_add(per[l % 16]) >> 1;
-    }
     let mut by_symbol = [0usize; 256];
     'by_symbol: for i in 0..256 {
         if i < used {
             by_symbol[symbols[i] as usize] = lens[i] % 16;
         }
     }
-    let mut codes = [0u32; 256];
-    'codes: for s in 0..256 {
-        let l = by_symbol[s] % 16;
-        if l > 0 {
-            codes[s] = (next[l] % 65536) as u32 | (l as u32) << 16;
-            next[l] = next[l].wrapping_add(1);
+    Some((by_symbol, max_bits))
+}
+
+/// HUF_getIndex: 1.5.7's bucket of a count
+fn bucket(count: usize) -> usize {
+    if count < 166 { count } else { high_bit(count).wrapping_add(158) }
+}
+
+/// The bytes of a sorted run of keys in the order of 1.5.7's HUF_sort, which isn't by value for those of the same count,
+/// if more than 8 share a bucket: it puts them there by value, and then HUF_simpleQuickSort moves them
+fn unsort(keys: &mut Vec<usize>, counts: &[usize; 256]) {
+    let mut low = 0;
+    'buckets: while low < keys.len() {
+        let b = bucket(counts[keys[low] % 256]);
+        let mut end = low + 1;
+        'same: while end < keys.len() && bucket(counts[keys[end] % 256]) == b {
+            end += 1;
+        }
+        // up to 8 are sorted by insertion, which leaves them by value, and so does a bucket of one count
+        if b >= 165 && end - low > 8 {
+            // from the order by count to the one by value
+            'by_value: for i in low..end {
+                keys[i] = keys[i] % 256;
+            }
+            keys[low..end].sort_unstable();
+            quicksort(&mut keys[low..end], counts);
+        }
+        low = end;
+    }
+}
+
+/// HUF_simpleQuickSort of the bytes, the most frequent first, from 9 of them on
+fn quicksort(bytes: &mut [usize], counts: &[usize; 256]) {
+    // the parts that are left, each from its first to the one after its last, and whether it may be sorted by insertion
+    let mut left: Vec<(usize, usize, bool)> = Vec::new();
+    left.push((0, bytes.len(), false));
+    'parts: for _ in 0..1024 {
+        let Some((low, end, small)) = left.pop() else {
+            return;
+        };
+        if end > bytes.len() || end < low.wrapping_add(2) || low >= end {
+            continue 'parts;
+        }
+        if small && end - low <= 8 {
+            insertion(&mut bytes[low..end], counts);
+            continue 'parts;
+        }
+        // HUF_quickSortPartition, with the last as the pivot
+        let pivot = counts[bytes[end - 1] % 256];
+        let mut at = low;
+        'partition: for j in low..end - 1 {
+            if counts[bytes[j] % 256] > pivot && at < end {
+                bytes.swap(at, j);
+                at += 1;
+            }
+        }
+        if at >= end {
+            return;
+        }
+        bytes.swap(at, end - 1);
+        // the shorter part goes to a call of its own, which looks at its length first
+        let shorter = at - low < end - 1 - at;
+        left.push((low, at, shorter));
+        left.push((at + 1, end, !shorter));
+    }
+}
+
+/// HUF_insertionSort
+fn insertion(bytes: &mut [usize], counts: &[usize; 256]) {
+    'keys: for i in 1..bytes.len() {
+        let mut j = i;
+        'back: while j > 0 && j < bytes.len() && counts[bytes[j - 1] % 256] < counts[bytes[j] % 256] {
+            bytes.swap(j - 1, j);
+            j -= 1;
         }
     }
-    Some((Codes { codes }, max_bits))
 }
 
 /// No symbol has a rank
@@ -429,14 +723,14 @@ fn limit_height(lens: &mut [usize; 256], count: &[usize; 514], last: usize, limi
 }
 
 /// HUF_writeCTable: the Huffman_Tree_Description, or none where libzstd fails
-fn describe_tree(codes: &Codes, max: usize, max_bits: usize) -> Option<Vec<u8>> {
+fn describe_tree(lens: &[usize; 256], max: usize, max_bits: usize) -> Option<Vec<u8>> {
     if max == 0 || max > 255 {
         return None;
     }
     let mut weights: Vec<u8> = Vec::with_capacity(256);
     'weights: for s in 0..256 {
         if s < max {
-            let l = (codes.codes[s] >> 16) as usize;
+            let l = lens[s];
             weights.push(if l > 0 { (max_bits.wrapping_add(1).wrapping_sub(l) % 16) as u8 } else { 0 });
         }
     }
@@ -489,65 +783,4 @@ fn compress_weights(weights: &[u8]) -> Option<Vec<u8>> {
         out[0] = (size % 256) as u8;
     }
     Some(out)
-}
-
-/// HUF_compressCTable_internal: appends the streams, and says whether that and the `size` bytes before
-/// save anything
-fn write(out: Vec<u8>, lits: &[u8], one: bool, codes: &Codes, size: usize) -> (Vec<u8>, bool) {
-    let n = lits.len();
-    let start = out.len();
-    let out = if one {
-        stream(out, lits, codes)
-    } else {
-        let mut out = out;
-        out.resize(start.wrapping_add(6), 0);
-        // three of (n + 3) / 4 bytes, and the rest
-        let part = n / 4 + if n % 4 > 0 { 1 } else { 0 };
-        let mut rest = lits;
-        'streams: for k in 0..4 {
-            let from = out.len();
-            let cut = if k < 3 && part <= rest.len() { part } else { rest.len() };
-            out = stream(out, &rest[..cut], codes);
-            rest = &rest[cut..];
-            if k < 3 {
-                // the Jump_Table
-                let written = out.len().wrapping_sub(from);
-                let at = start.wrapping_add(2 * k);
-                if at < out.len() && out.len() - at > 1 {
-                    out[at] = (written % 256) as u8;
-                    out[at + 1] = ((written >> 8) % 256) as u8;
-                }
-            }
-        }
-        out
-    };
-    let whole = out.len().wrapping_sub(start).wrapping_add(size);
-    (out, whole < n.wrapping_sub(1))
-}
-
-/// HUF_compress1X_usingCTable: appends a stream of the bytes' codes, from the last
-#[inline(never)]
-fn stream(out: Vec<u8>, part: &[u8], codes: &Codes) -> Vec<u8> {
-    let table = &codes.codes;
-    let mut w = Writer::after(out, part.len());
-    let mut i = part.len();
-    'fours: while i >= 4 {
-        i -= 4;
-        let a = table[part[i + 3] as usize];
-        let b = table[part[i + 2] as usize];
-        let c = table[part[i + 1] as usize];
-        let d = table[part[i] as usize];
-        w.put_exact((a % 65536) as usize, (a >> 16) as usize);
-        w.put_exact((b % 65536) as usize, (b >> 16) as usize);
-        w.put_exact((c % 65536) as usize, (c >> 16) as usize);
-        w.put_exact((d % 65536) as usize, (d >> 16) as usize);
-        w.flush();
-    }
-    'ones: while i > 0 {
-        i -= 1;
-        let a = table[part[i] as usize];
-        w.put_exact((a % 65536) as usize, (a >> 16) as usize);
-        w.flush();
-    }
-    w.close()
 }

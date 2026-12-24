@@ -1,0 +1,21 @@
+//! New tables. Their memory comes from the kernel, which gives a page of 4 KB at the first access to it: if that is a load, as in most
+//! searches, only a shared page of zeros, and the first store then costs a second fault. So a store to each page comes first here.
+
+ghost { from native.List use replicate };
+
+/// The number of 32-bit entries in a page
+const PAGE: usize = 1024;
+
+/// A table of `n` zeros, each page of which has been written to
+pub fn zeros(n: usize) -> Vec<u32>
+    requires { n < 2 ^ 60 }
+    ensures zeros { result ≡ replicate n 0 }
+{
+    let mut table = vec![0; n];
+    let mut at = 0;
+    while at < n {
+        table[at] = 0;
+        at += PAGE;
+    }
+    table
+}

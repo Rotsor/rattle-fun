@@ -1,0 +1,119 @@
+-- A compressed block's content, for a Block_Maximum_Size that may be less than 128 KiB: what runs with more room
+-- runs with less too, if the bytes fit in it. And the block that the byte-exact mode writes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use ◌⊎◌
+from Rattle.encoder.crate.proofs.Compressed use compressed-block
+from Rattle.encoder.crate.proofs.Takes use bytes-gave
+from Rattle.encoder.specs use BlockStep, Executes, Rep, little_endian, recent, room
+from Rattle.format.specs.Block use compressed
+from Rattle.format.specs.Bytes use bytes
+from Rattle.format.specs.Huffman use Code
+from Rattle.format.specs.Literals use literals
+from Rattle.format.specs.Parser use and_then, with, if◌then◌else◌, ◌≤?◌
+from Rattle.format.specs.Parsing use then_gave
+from Rattle.format.specs.Sequences use Sequence, Tables, copy_back, execute, offset, run, runs, sequences
+from native.List use length, length-append, length-take, take
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+with_gave : {A X : Type 0} (o : Option A) (K : A → Option X) (x : X) → with o K ≡ some x
+    → (y : A) × (o ≡ some y) × (K y ≡ some x)
+unfolding with
+with_gave none K x is = absurd cc
+with_gave (some y) K x is = (y, refl, is)
+
+if_gave : {X : Type 0} (c : Bool) (o : Option X) (x : X) → (if c then o else none) ≡ some x → (c ≡ true) × (o ≡ some x)
+unfolding if◌then◌else◌
+if_gave true o x is = (refl, is)
+if_gave false o x is = absurd cc
+
+length-copy_back : (n d : ℕ) (out : List ℕ) → length (copy_back n d out) ≡ length out + n
+unfolding copy_back
+length-copy_back zero d out = omega
+length-copy_back (suc n) d out = length-copy_back n d _ ∙ rw (length-append out _) omega
+
+mod _ (most start : ℕ) where
+  -- One sequence
+  run-room : (s : Sequence) (now next : List ℕ × List ℕ × List ℕ) → run room start s now ≡ some next
+      → start ≤ length now.2 → length next.2 ≤ start + most
+      → run most start s now ≡ some next
+  unfolding with and_then if◌then◌else◌
+  run-room s now next is from fits =
+      let (lits, rest, one, two) = then_gave (bytes s.0 now.0) _ next is in
+      let out = now.2 ++ lits in
+      let (found, three, four) = with_gave (offset s.1 s.0 now.1) _ next two in
+      let (five, six) = if_gave _ _ next four in
+      let (_, seven) = if_gave _ _ next six in
+      let near : (found.0 ≤? length out) ≡ true = five in
+      let last : copy_back s.2 found.0 out ≡ next.2 = ap (λ o. elim o [ some x ↦ x.2 | none ↦ next.2 ]) seven in
+      let len : length next.2 ≡ length out + s.2 = rw (← last) (length-copy_back s.2 found.0 out) in
+      let more : length out ≡ length now.2 + length lits = length-append now.2 lits in
+      let small : (length out - start + s.2 ≤? most) ≡ true = grind (len, more, from, fits) in
+      rw (one, three, near, small) seven
+
+  run-longer : (s : Sequence) (now next : List ℕ × List ℕ × List ℕ) → run room start s now ≡ some next → length now.2 ≤ length next.2
+  run-longer s now next is =
+      let (lits, rest, one, two) = then_gave (bytes s.0 now.0) _ next is in
+      let out = now.2 ++ lits in
+      let (found, three, four) = with_gave (offset s.1 s.0 now.1) _ next two in
+      let (five, six) = if_gave _ _ next four in
+      let (_, seven) = if_gave _ _ next six in
+      let last : copy_back s.2 found.0 out ≡ next.2 = ap (λ o. elim o [ some x ↦ x.2 | none ↦ next.2 ]) seven in
+      let len : length next.2 ≡ length out + s.2 = rw (← last) (length-copy_back s.2 found.0 out) in
+      omega (len, length-append now.2 lits)
+
+  runs-longer : (ss : List Sequence) (now last : List ℕ × List ℕ × List ℕ) → runs room start ss now ≡ some last → length now.2 ≤ length last.2
+  unfolding runs
+  runs-longer [] now last is = let same : now ≡ last = ap (λ o. elim o [ some x ↦ x | none ↦ last ]) is in rw same omega
+  runs-longer (s ∷ ss) now last is =
+      let (next, one, two) = with_gave (run room start s now) _ last is in
+      omega (run-longer s now next one, runs-longer ss next last two)
+
+  runs-room : (ss : List Sequence) (now last : List ℕ × List ℕ × List ℕ) → runs room start ss now ≡ some last
+      → start ≤ length now.2 → length last.2 ≤ start + most
+      → runs most start ss now ≡ some last
+  unfolding runs with
+  runs-room [] now last is from fits = is
+  runs-room (s ∷ ss) now last is from fits =
+      let (next, one, two) = with_gave (run room start s now) _ last is in
+      let longer = runs-longer ss next last two in
+      let first = run-longer s now next one in
+      rw (run-room s now next one from (omega (longer, fits))) (runs-room ss next last two (omega (first, from)) fits)
+
+pub execute-room : (most : ℕ) (lits : List ℕ) (seqs : List Sequence) (r : List ℕ) (out : List ℕ) (done : List ℕ × List ℕ)
+    → execute lits seqs r room out ≡ some done → length done.0 ≤ length out + most
+    → execute lits seqs r most out ≡ some done
+unfolding with if◌then◌else◌
+execute-room most lits seqs r out done is fits =
+    let (now, one, two) = with_gave (runs room (length out) seqs (lits, r, out)) _ done is in
+    let (_, three) = if_gave _ _ done two in
+    let all : now.2 ++ now.0 ≡ done.0 = ap (λ o. elim o [ some x ↦ x.0 | none ↦ done.0 ]) three in
+    let len : length done.0 ≡ length now.2 + length now.0 = rw (← all) (length-append now.2 now.0) in
+    let small : (length (now.2 ++ now.0) - length out ≤? most) ≡ true = grind (length-append now.2 now.0, len, fits) in
+    rw (runs-room most (length out) seqs (lits, r, out) now one omega (omega (len, fits)), small) three
+
+-- The block that `exact.rt`'s `compressed` writes, from a state of the decoder's to the next
+pub exact-step : (source : List ℕ) (start end : ℕ) (last : Bool) (v : ℕ) (before after : Rep)
+    (code code' : Option Code) (tables tables' : Tables) (head tail lits : List ℕ) (seqs : List Sequence)
+    → ((last ≡ true) × (v ≡ 1)) ⊎ ((last ≡ false) × (v ≡ 0))
+    → start ≤ end → end ≤ length source
+    → length head + length tail ≤ end - start
+    → literals code (head ++ tail) ≡ some ((lits, code'), tail)
+    → sequences tables tail ≡ some (seqs, tables')
+    → Executes source start end before after lits seqs
+    → BlockStep source start end last (code, tables, recent before) (code', tables', recent after)
+        (little_endian 3 (v + 4 + 8 * (length head + length tail)) ++ (head ++ tail))
+unfolding and_then with
+exact-step source start end last v before after code code' tables tables' head tail lits seqs which le inside fits read_lits read runs
+    most rest enough under =
+    let content = head ++ tail in
+    let len : length content ≡ length head + length tail = length-append head tail in
+    let runs' = execute-room most lits seqs (recent before) (take start source) (take end source, recent after) runs
+        (omega (length-take start source, length-take end source, le, inside, enough)) in
+    let inner : compressed content most (code, tables, recent before) (take start source)
+        ≡ some ((code', tables', recent after), take end source) = rw (read_lits, read, runs') refl in
+    compressed-block most (code, tables, recent before) (take start source) content rest last v
+      (length head + length tail) (code', tables', recent after) (take end source) which len (omega (fits, enough)) under inner

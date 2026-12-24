@@ -1,24 +1,217 @@
+-- The goals of `ll_code`, `ml_code` and `of_code` in `src/sequences.rt`: the codes of lengths and
+-- offsets, by tables for the short ones and by the highest bit for the rest.
 from RattleGenerated.Prelude use ThisTarget
 mod Codes {𝓁} ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌, ◌%◌
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌&&◌, ◌⊎◌
+use Rattle.encoder.crate.needs {𝓁} as needs
 from Rattle.core.specs.Lemmas.Numbers.Integers.Bits use one_shifted
-from Rattle.encoder.crate.needs use codes-code-returns-then-extra-k-goal
-from Rattle.encoder.crate.proofs.Bytes use read-get_or
-from native.List use get_elem?, get_elem?-eq-get_or, get_or, length
-from std.List use List
+from Rattle.encoder.crate.contracts {𝓁} use codes-LL_SHORT-value, codes-ML_SHORT-value
+from Rattle.format.specs.Parsing use read
+from RattleLanguage.Target use address_space
+from Rattle.format.specs.Tables use
+    literals_length_baselines, literals_length_bits, match_length_baselines, match_length_bits
+from native.Bits use log2_self-le, lt-log2_self, two-pow-pos
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, get_or, length
+from native.Nat use mod-lt, pow-le-pow_right
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
 from std.Option use some, some-injective
-from std.Path use ap, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
-pub codes-code-returns-then-extra-k : codes-code-returns-then-extra-k-goal {𝓁}
-codes-code-returns-then-extra-k known c b k same =
-    let e = some-injective _ _ same in
-    let ec : known.codes.c ≡ c = ap (λ t. t.0) e in
-    let eb : known.extra.result ≡ b = ap (λ t. t.1) e in
-    let ek : known.element-bits.value ≡ k = ap (λ t. t.2) e in
-    let base = read-get_or known.args.baselines.now known.codes.c known.element-baselines.value (omega (known.if-c-len.is, known.len.ensures.value)) known.element-baselines.is in
-    let bits = read-get_or known.args.bits.now known.codes.c known.element-bits.value (omega (known.if-c-len-then-c-len.is, known.len-then-c-len.ensures.value)) known.element-bits.is in
-    let power = one_shifted known.element-bits.value 64 (omega known.if-k-lt32.is) in
-    rw (← ec, ← eb, ← ek)
-      (omega (base, known.extra.is, known.if-base-value.is), bits,
-       omega (known.if-extra-k.is, power, known.wide_words.address_space))
+-- ---- tables, checked by computing
+
+-- a word of `LL_SHORT` or `ML_SHORT`: the length's code, how many extra bits it has, and their value
+code_of : ℕ → ℕ
+code_of x = x / 2 ^ 16
+
+bits_of : ℕ → ℕ
+bits_of x = x / 2 ^ 8 % 256
+
+good : (base bits : List ℕ) (more most v x : ℕ) → Bool
+unfolding code_of bits_of
+good base bits more most v x =
+    (eqb (get_or base (code_of x) 0 + x % 256) (v + more) && eqb (get_or bits (code_of x) 0) (bits_of x))
+      && (ltb (x % 256) (2 ^ bits_of x) && (ltb (code_of x) most && leb (bits_of x) 16))
+
+goods : (base bits : List ℕ) (more most v : ℕ) (words : List ℕ) → Bool
+unfolding good
+goods base bits more most v [] = true
+goods base bits more most v (x ∷ xs) = good base bits more most v x && goods base bits more most (suc v) xs
+
+-- What the contracts of `ll_code` and `ml_code` say of a code c, its extra bits' value b and their number k
+abbrev Is : (base bits : List ℕ) (most v c b k : ℕ) → Type 0
+Is base bits most v c b k = (get_or base c 0 + b ≡ v) × (get_or bits c 0 ≡ k) × (b < 2 ^ k) × (c < most) × (k ≤ 16)
+
+goods-at : (base bits : List ℕ) (more most v : ℕ) (words : List ℕ) (i x : ℕ)
+    → goods base bits more most v words ≡ true → get_elem? words i ≡ some x
+    → Is base bits most (v + i + more) (x / 2 ^ 16) (x % 256) (x / 2 ^ 8 % 256)
+unfolding goods good code_of bits_of
+goods-at base bits more most v [] i x ok is = absurd cc
+goods-at base bits more most v (y ∷ ys) zero x ok is =
+    let same : y ≡ x = cc in
+    let at : v + 0 ≡ v = omega in
+    rw (at, ← same) (grind ok, grind ok, grind ok, grind ok, grind ok)
+goods-at base bits more most v (y ∷ ys) (suc i) x ok is =
+    let at : v + suc i ≡ suc v + i = omega in
+    rw at (goods-at base bits more most (suc v) ys i x (grind ok) is)
+
+-- a longer length's code c, whose extra bits are v's low bits
+abbrev Good : (base bits : List ℕ) (more most v c : ℕ) → Type 0
+Good base bits more most v c =
+    (get_or base c 0 + v % 2 ^ get_or bits c 0 ≡ v + more) × (c < most) × (get_or bits c 0 ≤ 16)
+
+-- from the h-th power of 2 on, each code has the lengths, less `more`, with that highest bit
+highs : (base bits : List ℕ) (more off h n : ℕ) → Bool
+highs base bits more off h zero = true
+highs base bits more off h (suc n) =
+    (eqb (get_or base (h + off) 0) (2 ^ h + more) && eqb (get_or bits (h + off) 0) h) && highs base bits more off (suc h) n
+
+highs-at : (base bits : List ℕ) (more off h n k : ℕ) → highs base bits more off h n ≡ true → k < n
+    → (get_or base (h + k + off) 0 ≡ 2 ^ (h + k) + more) × (get_or bits (h + k + off) 0 ≡ h + k)
+unfolding highs
+highs-at base bits more off h zero k ok small = absurd (omega small)
+highs-at base bits more off h (suc n) zero ok small =
+    let at : h + 0 ≡ h = omega in rw at (grind ok, grind ok)
+highs-at base bits more off h (suc n) (suc k) ok small =
+    let at : h + suc k ≡ suc h + k = omega in
+    rw at (highs-at base bits more off (suc h) n k (grind ok) (omega small))
+
+-- the highest bit is between those of the bounds
+log2-between : (v a b : ℕ) → 2 ^ a ≤ v → v < 2 ^ b → (a ≤ log2 v) × (log2 v < b)
+log2-between v a b low high =
+    let above = lt-log2_self v in
+    let below = log2_self-le v (omega (low, two-pow-pos a)) in
+    let one : (a ≤ log2 v) ⊎ (suc (log2 v) ≤ a) = omega in
+    let two : (log2 v < b) ⊎ (b ≤ log2 v) = omega in
+    (elim one [
+       | inl it ↦ it
+       | inr it ↦ absurd (omega (pow-le-pow_right {n = 2} omega {i = suc (log2 v)} {j = a} it, above, low))
+     ],
+     elim two [
+       | inl it ↦ it
+       | inr it ↦ absurd (omega (pow-le-pow_right {n = 2} omega {i = b} {j = log2 v} it, below, high))
+     ])
+
+-- without its highest bit
+rest-mod : (v h : ℕ) → 2 ^ h ≤ v → v < 2 ^ suc h → 2 ^ h + v % 2 ^ h ≡ v
+rest-mod v h low high =
+    let p = two-pow-pos h in
+    let twice : 2 ^ suc h ≡ 2 * 2 ^ h = omega in
+    grind (low, high, p, twice)
+
+good-high : (base bits : List ℕ) (more most off a n v : ℕ) → highs base bits more off a n ≡ true
+    → a + n ≤ 17 → a + n + off ≤ most → 2 ^ a ≤ v → v < 2 ^ (a + n) → Good base bits more most v (log2 v + off)
+good-high base bits more most off a n v ok n17 inside low high =
+    let (from, to) = log2-between v a (a + n) low high in
+    let k = log2 v - a in
+    let is : a + k ≡ log2 v = omega from in
+    let (b, c) = rw is at (highs-at base bits more off a n k ok (omega (from, to))) in
+    let rest = rest-mod v (log2 v) (log2_self-le v (omega (low, two-pow-pos a))) (lt-log2_self v) in
+    (rw (b, c) (omega rest), omega (to, inside), rw c (omega (to, n17)))
+
+ll-low : goods literals_length_baselines literals_length_bits 0 36 0 codes-LL_SHORT-value ≡ true
+unfolding goods good code_of bits_of literals_length_baselines literals_length_bits
+ll-low = refl
+
+ll-high : highs literals_length_baselines literals_length_bits 0 19 6 11 ≡ true
+unfolding highs literals_length_baselines literals_length_bits
+ll-high = refl
+
+ml-low : goods match_length_baselines match_length_bits 3 53 0 codes-ML_SHORT-value ≡ true
+unfolding goods good code_of bits_of match_length_baselines match_length_bits
+ml-low = refl
+
+ml-high : highs match_length_baselines match_length_bits 3 36 7 10 ≡ true
+unfolding highs match_length_baselines match_length_bits
+ml-high = refl
+
+-- ---- the goals
+
+pub sequences-ll_code-returns-then-value-lt64 : needs.sequences-ll_code-returns-then-value-lt64-goal
+sequences-ll_code-returns-then-value-lt64 known c b k same =
+    let x = known.element-value.value in
+    let e = rw known.x.is at (some-injective _ _ same) in
+    let at : 0 + known.args.value + 0 ≡ known.args.value = omega in
+    rw (← ap (λ t. t.0) e, ← ap (λ t. t.1) e, ← ap (λ t. t.2) e)
+      (rw at at (goods-at _ _ 0 36 0 codes-LL_SHORT-value known.args.value x ll-low known.element-value.is))
+
+pub sequences-ml_code-returns-then-over-lt128 : needs.sequences-ml_code-returns-then-over-lt128-goal
+sequences-ml_code-returns-then-over-lt128 known c b k same =
+    let x = known.element-value.value in
+    let e = rw known.x.is at (some-injective _ _ same) in
+    let at : 0 + known.over.result + 3 ≡ known.args.value = omega (known.over.is, known.if-value-lt3.is) in
+    rw (← ap (λ t. t.0) e, ← ap (λ t. t.1) e, ← ap (λ t. t.2) e)
+      (rw at at (goods-at _ _ 3 53 0 codes-ML_SHORT-value known.over.result x ml-low known.element-value.is))
+
+ll-is : (v c h : ℕ) → v < 2 ^ 17 → 64 ≤ v → c ≡ h + 19 → h ≡ log2 v
+    → Good literals_length_baselines literals_length_bits 0 36 v c
+ll-is v c h small high c_is h_is = rw (c_is, h_is) (good-high _ _ 0 36 19 6 11 v ll-high omega omega (omega high) (omega small))
+
+ml-is : (v c h : ℕ) → v < 2 ^ 17 → 128 ≤ v → c ≡ h + 36 → h ≡ log2 v
+    → Good match_length_baselines match_length_bits 3 53 v c
+ml-is v c h small high c_is h_is = rw (c_is, h_is) (good-high _ _ 3 53 36 7 10 v ml-high omega omega (omega high) (omega small))
+
+pub sequences-ll_code-in_bounds-value-2 : needs.sequences-ll_code-in_bounds-value-2-goal
+sequences-ll_code-in_bounds-value-2 known =
+    (ll-is known.args.value known.c.result known.high_bit.result (rw known.wide_words.address_space at known.if-value.is)
+      known.if-value-lt64.is known.c.is known.high_bit.ensures.value.0).1
+
+pub sequences-ll_code-returns : needs.sequences-ll_code-returns-goal
+unfolding literals_length_bits
+sequences-ll_code-returns known c b k same =
+    let v = known.args.value in
+    let found = ll-is v known.c.result known.high_bit.result (rw known.wide_words.address_space at known.if-value.is)
+        known.if-value-lt64.is known.c.is known.high_bit.ensures.value.0 in
+    let bits : known.element-value.value ≡ get_or literals_length_bits known.c.result 0 =
+        read literals_length_bits known.c.result known.element-value.is in
+    let (is, c36, k16) = rw (← bits) at found in
+    let power : (1 * 2 ^ known.element-value.value) % address_space known.target ≡ 2 ^ known.element-value.value =
+        rw known.wide_words.address_space (one_shifted known.element-value.value 64 (omega k16)) in
+    let e = rw power at (some-injective _ _ same) in
+    rw (← ap (λ t. t.0) e, ← ap (λ t. t.1) e, ← ap (λ t. t.2) e)
+      (omega is, sym bits, mod-lt v {m = 2 ^ known.element-value.value} (two-pow-pos _), c36, k16)
+
+pub sequences-ml_code-in_bounds-value-2 : needs.sequences-ml_code-in_bounds-value-2-goal
+sequences-ml_code-in_bounds-value-2 known =
+    (ml-is known.over.result known.c.result known.high_bit.result (rw known.wide_words.address_space at known.if-over.is)
+      known.if-over-lt128.is known.c.is known.high_bit.ensures.value.0).1
+
+pub sequences-ml_code-returns : needs.sequences-ml_code-returns-goal
+unfolding match_length_bits
+sequences-ml_code-returns known c b k same =
+    let v = known.over.result in
+    let found = ml-is v known.c.result known.high_bit.result (rw known.wide_words.address_space at known.if-over.is)
+        known.if-over-lt128.is known.c.is known.high_bit.ensures.value.0 in
+    let bits : known.element-value.value ≡ get_or match_length_bits known.c.result 0 =
+        read match_length_bits known.c.result known.element-value.is in
+    let (is, c53, k16) = rw (← bits) at found in
+    let power : (1 * 2 ^ known.element-value.value) % address_space known.target ≡ 2 ^ known.element-value.value =
+        rw known.wide_words.address_space (one_shifted known.element-value.value 64 (omega k16)) in
+    let e = rw power at (some-injective _ _ same) in
+    rw (← ap (λ t. t.0) e, ← ap (λ t. t.1) e, ← ap (λ t. t.2) e)
+      (omega (is, known.over.is, known.if-value-lt3.is), sym bits,
+       mod-lt v {m = 2 ^ known.element-value.value} (two-pow-pos _), c53, k16)
+
+pub sequences-of_code-overflow_sub-result : needs.sequences-of_code-overflow_sub-result-goal
+sequences-of_code-overflow_sub-result known =
+    let v = known.args.value in
+    let (h_is, h64) = known.high_bit-c.ensures.value in
+    rw (known.wide_words.address_space, one_shifted known.high_bit-c.result 64 h64, h_is)
+      (log2_self-le v (omega known.if-value-eq0.is))
+
+pub sequences-of_code-returns : needs.sequences-of_code-returns-goal
+sequences-of_code-returns known c b same =
+    let v = known.args.value in
+    let (h_is, h64) = known.high_bit-c.ensures.value in
+    let power : (1 * 2 ^ known.high_bit-c.result) % address_space known.target ≡ 2 ^ known.high_bit-c.result =
+        rw known.wide_words.address_space (one_shifted known.high_bit-c.result 64 h64) in
+    let e = rw power at (some-injective _ _ same) in
+    let positive : 0 < v = omega known.if-value-eq0.is in
+    let low : 2 ^ known.high_bit-c.result ≤ v = rw h_is (log2_self-le v positive) in
+    let high : v < 2 ^ suc known.high_bit-c.result = rw h_is (lt-log2_self v) in
+    let most = log2-between v 0 28 (omega positive) (rw known.wide_words.address_space at known.if-value.is) in
+    rw (← ap (λ t. t.0) e, ← ap (λ t. t.1) e)
+      (omega low, omega (low, high), omega (most.1, h_is))

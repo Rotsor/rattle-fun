@@ -27,14 +27,18 @@ huffman-direct_weights = record {
   loop-byte = λ now. now.weights ++ nibbles now.byte-iterator ≡ nibbles now.args.bytes.now;
 }
 
-abbrev pub huffman-code : given.huffman-code-given
-huffman-code = record {
+abbrev pub huffman-whole : given.huffman-whole-given
+huffman-whole = record {
   loop-weight = λ now.
       (now.sum + total now.weight-iterator ≡ total now.weights)
       × (small now.weight-iterator ≡ small now.weights)
       × (length now.weight-iterator ≤ length now.weights)
       × (now.sum ≤ 1024 * (length now.weights - length now.weight-iterator));
-  loop-weight-2 = λ now.
+}
+
+abbrev pub huffman-code : given.huffman-code-given
+huffman-code = record {
+  loop-weight = λ now.
       (1 ≤ now.weight)
       × (now.table ++ codes now.weight (now.max_bits + 1 - now.weight) now.weights
           ≡ codes 1 now.max_bits now.weights);

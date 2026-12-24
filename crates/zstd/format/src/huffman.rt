@@ -75,21 +75,40 @@ impl Huffman {
 pub fn tree(input: &mut &[u8]) -> Option<Huffman>
     ensures { result leaving input.new.now ≡ twin.tree input.old.now }
 {
+    code(weights(input)?)
+}
+
+/// The weights that the description gives, all but the last one's
+fn weights(input: &mut &[u8]) -> Option<Vec<usize>>
+    ensures twin { result leaving input.new.now ≡ twin.weights input.old.now }
+    ensures fits { (ws : List ℕ) → result ≡ Some ws → length ws ≤ 255 }
+{
     let header = next(input)? as usize;
-    let weights = if header < 128 {
-        fse_weights(take(input, header)?)?
+    if header < 128 {
+        fse_weights(take(input, header)?)
     } else {
         let count = header - 127;
-        direct_weights(take(input, (count + 1) / 2)?, count)
-    };
-    code(weights)
+        Some(direct_weights(take(input, (count + 1) / 2)?, count))
+    }
+}
+
+/// 4.2.1, for an encoder, which needs no table: Max_Number_of_Bits and each symbol's weight, the last
+/// one's included
+pub fn tree_weights(input: &mut &[u8]) -> Option<(usize, Vec<usize>)>
+    ensures {
+        (max_bits : ℕ) (weights : List ℕ) → result ≡ Some (max_bits, weights)
+            → (max_bits ≤ 11) × (length weights ≤ 256)
+              × (twin.tree input.old.now ≡ Some ((max_bits, weights, twin.codes 1 max_bits weights), input.new.now))
+    }
+{
+    whole(weights(input)?)
 }
 
 /// 4.2.1.1: 4 bits each, the first in the high half of a byte
 fn direct_weights(bytes: &[u8], count: usize) -> Vec<usize>
     ensures { result ≡ twin.direct_weights bytes.now count }
 {
-    let mut weights = Vec::new();
+    let mut weights = Vec::with_capacity(160);
     for &byte in bytes {
         weights.push(byte as usize >> 4);
         weights.push(byte as usize & 15);
@@ -110,7 +129,7 @@ fn fse_weights(mut bytes: &[u8]) -> Option<Vec<usize>>
     let mut bits = back_bits(bytes)?;
     let mut state = table.first(&mut bits)?;
     let mut other = table.first(&mut bits)?;
-    let mut weights = Vec::new();
+    let mut weights = Vec::with_capacity(256);
     'turns: loop {
         require(weights.len() < 255)?;
         weights.push(table.symbol(state));
@@ -125,13 +144,32 @@ fn fse_weights(mut bytes: &[u8]) -> Option<Vec<usize>>
     }
 }
 
-/// 4.2.1 and 4.2.1.3: the last symbol's weight completes the sum of 2^(Weight - 1) to a power of
-/// 2, whose log is Max_Number_of_Bits - 1. The codes are given in order, from the lowest weight
-/// up, and within a weight from the lowest symbol up. A code of Max_Number_of_Bits + 1 - Weight
-/// bits begins 2^(Weight - 1) of the numbers of Max_Number_of_Bits bits.
-fn code(mut weights: Vec<usize>) -> Option<Huffman>
+/// 4.2.1.3: the codes are given in order, from the lowest weight up, and within a weight from the lowest
+/// symbol up. A code of Max_Number_of_Bits + 1 - Weight bits begins 2^(Weight - 1) of the numbers of
+/// Max_Number_of_Bits bits.
+fn code(weights: Vec<usize>) -> Option<Huffman>
     requires { length weights ≤ 255 }
     ensures { result ≡ twin.code weights }
+{
+    let (max_bits, weights) = whole(weights)?;
+    let mut table = Vec::new();
+    for weight in 1..max_bits + 1 {
+        of_weight(&weights, weight, &mut table);
+    }
+    let widths = widths(&table, &weights, max_bits);
+    Some(Huffman { max_bits, weights, table, widths })
+}
+
+/// 4.2.1: the last symbol's weight completes the sum of 2^(Weight - 1) to a power of 2, whose log is
+/// Max_Number_of_Bits - 1. That number, and all the weights
+fn whole(mut weights: Vec<usize>) -> Option<(usize, Vec<usize>)>
+    requires { length weights ≤ 255 }
+    ensures gives {
+        (max_bits : ℕ) (all : List ℕ) → result ≡ Some (max_bits, all)
+            → (max_bits ≤ 11) × (length all ≤ 256) × (twin.total all ≡ 2 ^ max_bits) × All (λ w. w ≤ max_bits) all
+              × (twin.code weights ≡ Some (max_bits, all, twin.codes 1 max_bits all))
+    }
+    ensures fails { result ≡ None → twin.code weights ≡ None }
 {
     let mut sum = 0;
     for &weight in &weights {
@@ -147,12 +185,7 @@ fn code(mut weights: Vec<usize>) -> Option<Huffman>
     let rest = (1 << max_bits) - sum;
     require(rest == 1 << highbit(rest))?;
     weights.push(highbit(rest) + 1);
-    let mut table = Vec::new();
-    for weight in 1..max_bits + 1 {
-        of_weight(&weights, weight, &mut table);
-    }
-    let widths = widths(&table, &weights, max_bits);
-    Some(Huffman { max_bits, weights, table, widths })
+    Some((max_bits, weights))
 }
 
 /// The bits of the code of each symbol in the table

@@ -1,0 +1,42 @@
+//! `count calls|functions LEVELS OUT FILE..`, for `make.sh`: compresses the files at the levels (`3x` is 3 of the
+//! byte-exact mode for 1.4.8, and `3y` for 1.5.7), and writes one kind
+//! of a profile's lines, from the counters that the patched compiler puts in
+use encoder::{compress_exact, compress_level, exact_fast, Version};
+use std::env;
+use std::fs::File;
+use std::io::{self, Read, Write};
+
+#[unconfined]
+fn main() {
+    let mut arguments = env::args().skip(1);
+    let what = arguments.next().unwrap();
+    let levels = arguments.next().unwrap();
+    let out = arguments.next().unwrap();
+    while let Some(path) = arguments.next() {
+        let mut input = Vec::new();
+        File::open(&path).unwrap().read_to_end(&mut input).unwrap();
+        for level in levels.split(",") {
+            let newer = level.ends_with("y");
+            let exact = newer || level.ends_with("x");
+            let fast = level.starts_with("-");
+            let number = level.trim_start_matches("-").trim_end_matches("x").trim_end_matches("y").parse().unwrap();
+            let version = if newer { Version::V1_5_7 } else { Version::V1_4_8 };
+            let frame = if fast {
+                exact_fast(&input, number, version).ok().unwrap()
+            } else if exact {
+                compress_exact(&input, number, version)
+            } else {
+                compress_level(&input, number)
+            };
+            eprintln!("{} {}", path, frame.len());
+        }
+    }
+    let counts = base::counts::with_earlier("/nonexistent", true);
+    let lines = if what == "calls" { base::counts::calls(&counts) } else { base::counts::functions(&counts) };
+    let mut text = String::new();
+    for (_, line) in lines {
+        text.push_str(&line);
+        text.push('\n');
+    }
+    std::fs::write(out.as_str(), text).unwrap();
+}

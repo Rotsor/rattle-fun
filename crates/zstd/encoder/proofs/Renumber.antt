@@ -1,0 +1,222 @@
+-- The goals of `src/renumber.rt`: lowered tables still hold only earlier positions. And what a search finds in the input
+-- from some byte on is so in the whole input.
+from RattleGenerated.Prelude use ThisTarget
+mod Renumber {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from RattleLanguage.Target use address_space
+use Rattle.encoder.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.encoder.crate.proofs.Bytes use read-get_or
+from Rattle.encoder.specs use Executes, recent, room
+from Rattle.format.specs.Bytes use bytes
+from Rattle.format.specs.Parser use and_then, with, if◌then◌else◌, ◌≤?◌
+from Rattle.format.specs.Sequences use Sequence, copy_back, execute, offset, run, runs
+from native.Bits use two-pow-pos
+from native.Decide use ℕ_discrete
+from native.List use
+    drop, drop-take, get_or, get_or-append_right, get_or-eq_default, get_or-set-ne, get_or-set_same, length, length-append, length-set, length-take_of_le,
+    set, take, take-add, take-take
+from native.Nat use pow-le-pow_right
+from std.Bool use Bool, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- bytes before those that sequences are run on
+
+-- What is so if a test let something through
+passed : {X : Type 0} (test : Bool) {x : Option X} {y : X} → (if test then x else none) ≡ some y → (test ≡ true) × (x ≡ some y)
+unfolding if◌then◌else◌
+passed true is = (refl, is)
+passed false is = absurd (cc only is)
+
+copy-behind : (n d : ℕ) (p out : List ℕ) → d ≤ length out → copy_back n d (p ++ out) ≡ p ++ copy_back n d out
+unfolding copy_back
+copy-behind zero d p out back = refl
+copy-behind (suc n) d p out back =
+    let len : length (p ++ out) ≡ length p + length out = length-append p out in
+    let place : length (p ++ out) - d - length p ≡ length out - d = omega (len, back) in
+    let byte : get_or (p ++ out) (length (p ++ out) - d) 0 ≡ get_or out (length out - d) 0 =
+        get_or-append_right p out 0 (length (p ++ out) - d) (omega (len, back)) ∙ ap (λ i. get_or out i 0) place in
+    let more : d ≤ length (out ++ [ get_or out (length out - d) 0 ]) =
+        rw (length-append out [ get_or out (length out - d) 0 ]) (omega back) in
+    rw (byte, append_assoc) (copy-behind n d p (out ++ [ get_or out (length out - d) 0 ]) more)
+
+-- The state of `runs`, with bytes before the output
+behind : (p : List ℕ) → List ℕ × List ℕ × List ℕ → List ℕ × List ℕ × List ℕ
+behind p now = (now.0, now.1, p ++ now.2)
+
+-- The match of a sequence, once its offset is known
+matched : (r start m : ℕ) (rest p out : List ℕ) (found : Option (ℕ × List ℕ)) (next : List ℕ × List ℕ × List ℕ)
+    → with found (λ f. if f.0 ≤? length out then (if length out - start + m ≤? r then some (rest, f.1, copy_back m f.0 out) else none) else none)
+        ≡ some next
+    → with found (λ f. if f.0 ≤? length (p ++ out)
+          then (if length (p ++ out) - (length p + start) + m ≤? r then some (rest, f.1, copy_back m f.0 (p ++ out)) else none) else none)
+        ≡ some (behind p next)
+unfolding with behind if◌then◌else◌
+matched r start m rest p out none next is = absurd (cc only is)
+matched r start m rest p out (some f) next is =
+    let (back, inner) = passed (f.0 ≤? length out) is in
+    let (fits, all) = passed (length out - start + m ≤? r) inner in
+    let len : length (p ++ out) ≡ length p + length out = length-append p out in
+    let d_le : f.0 ≤ length out = grind back in
+    let back' : (f.0 ≤? length (p ++ out)) ≡ true = grind (d_le, len) in
+    let same : length (p ++ out) - (length p + start) ≡ length out - start = omega len in
+    rw (back', same, fits, copy-behind m f.0 p out d_le) (ap (λ n. some (behind p n)) (some-injective _ _ all))
+
+literals_of : (r start : ℕ) (x : Sequence) (p b c : List ℕ) (found : Option (List ℕ × List ℕ)) (next : List ℕ × List ℕ × List ℕ)
+    → and_then found (λ literals rest. let out = c ++ literals in with (offset x.1 x.0 b) λ f.
+        if f.0 ≤? length out then (if length out - start + x.2 ≤? r then some (rest, f.1, copy_back x.2 f.0 out) else none) else none)
+        ≡ some next
+    → and_then found (λ literals rest. let out = (p ++ c) ++ literals in with (offset x.1 x.0 b) λ f.
+        if f.0 ≤? length out then (if length out - (length p + start) + x.2 ≤? r then some (rest, f.1, copy_back x.2 f.0 out) else none) else none)
+        ≡ some (behind p next)
+unfolding and_then
+literals_of r start x p b c none next is = absurd (cc only is)
+literals_of r start x p b c (some (literals, rest)) next is =
+    rw (append_assoc p c literals) (matched r start x.2 rest p (c ++ literals) (offset x.1 x.0 b) next is)
+
+run-behind : (r start : ℕ) (x : Sequence) (p : List ℕ) (now next : List ℕ × List ℕ × List ℕ)
+    → run r start x now ≡ some next → run r (length p + start) x (behind p now) ≡ some (behind p next)
+unfolding behind
+run-behind r start x p now next is = literals_of r start x p now.1 now.2 (bytes x.0 now.0) next is
+
+-- One step after another
+steps-behind : (p : List ℕ) (first second : Option (List ℕ × List ℕ × List ℕ))
+    (f g : List ℕ × List ℕ × List ℕ → Option (List ℕ × List ℕ × List ℕ)) (next : List ℕ × List ℕ × List ℕ)
+    → ((n : List ℕ × List ℕ × List ℕ) → first ≡ some n → second ≡ some (behind p n))
+    → ((n : List ℕ × List ℕ × List ℕ) → f n ≡ some next → g (behind p n) ≡ some (behind p next))
+    → with first f ≡ some next → with second g ≡ some (behind p next)
+unfolding with
+steps-behind p none second f g next one two is = absurd (cc only is)
+steps-behind p (some n) second f g next one two is = rw (one n refl) (two n is)
+
+runs-behind : (r start : ℕ) (xs : List Sequence) (p : List ℕ) (now next : List ℕ × List ℕ × List ℕ)
+    → runs r start xs now ≡ some next → runs r (length p + start) xs (behind p now) ≡ some (behind p next)
+unfolding runs
+runs-behind r start [] p now next is = ap (λ n. some (behind p n)) (some-injective _ _ is)
+runs-behind r start (x ∷ xs) p now next is =
+    steps-behind p (run r start x now) (run r (length p + start) x (behind p now)) (λ n. runs r start xs n)
+      (λ n. runs r (length p + start) xs n) next (λ n first. run-behind r start x p now n first)
+      (λ n rest. runs-behind r start xs p n next rest) is
+
+-- The last literals too
+last-behind : (r : ℕ) (p out : List ℕ) (first second : Option (List ℕ × List ℕ × List ℕ)) (end recent' : List ℕ)
+    → ((n : List ℕ × List ℕ × List ℕ) → first ≡ some n → second ≡ some (behind p n))
+    → with {X = List ℕ × List ℕ} first (λ now. let all = now.2 ++ now.0 in if length all - length out ≤? r then some (all, now.1) else none) ≡ some (end, recent')
+    → with {X = List ℕ × List ℕ} second (λ now. let all = now.2 ++ now.0 in if length all - length (p ++ out) ≤? r then some (all, now.1) else none)
+        ≡ some (p ++ end, recent')
+unfolding with behind if◌then◌else◌
+last-behind r p out none second end recent' one is = absurd (cc only is)
+last-behind r p out (some n) second end recent' one is =
+    let (fits, all) = passed (length (n.2 ++ n.0) - length out ≤? r) is in
+    let same : length (p ++ (n.2 ++ n.0)) - length (p ++ out) ≡ length (n.2 ++ n.0) - length out =
+        omega (length-append p (n.2 ++ n.0), length-append p out) in
+    rw (one n refl, append_assoc p n.2 n.0, same, fits) (ap (λ (x : List ℕ × List ℕ). some (p ++ x.0, x.1)) (some-injective _ _ all))
+
+execute-behind : (lits : List ℕ) (seqs : List Sequence) (r : ℕ) (p out end before after : List ℕ)
+    → execute lits seqs before r out ≡ some (end, after) → execute lits seqs before r (p ++ out) ≡ some (p ++ end, after)
+unfolding behind
+execute-behind lits seqs r p out end before after is =
+    last-behind r p out (runs r (length out) seqs (lits, before, out)) (runs r (length (p ++ out)) seqs (lits, before, p ++ out)) end after
+      (λ n first. rw (length-append p out) (runs-behind r (length out) seqs p (lits, before, out) n first)) is
+
+-- the bytes before `from`, and then those of a part of the source that starts there
+part-of : (source : List ℕ) (from at to : ℕ) → from ≤ at → at ≤ to → take from source ++ take (at - from) (drop from (take to source)) ≡ take at source
+part-of source from at to f_a a_t =
+    let least : min (at - from) (to - from) ≡ at - from = omega (f_a, a_t) in
+    let inner : take (at - from) (drop from (take to source)) ≡ take (at - from) (drop from source) =
+        rw (drop-take from to source, take-take (at - from) (to - from) (drop from source), least) refl in
+    let total : from + (at - from) ≡ at = omega f_a in
+    rw inner (sym (take-add from (at - from) source) ∙ ap (λ i. take i source) total)
+
+-- What takes a part of the source from one place to another takes the source so.
+pub executes-in : (source : List ℕ) (from to start end : ℕ) (before after : ℕ × ℕ × ℕ) (lits : List ℕ) (seqs : List Sequence)
+    → from ≤ start → start ≤ end → end ≤ to
+    → Executes (drop from (take to source)) (start - from) (end - from) before after lits seqs
+    → Executes source start end before after lits seqs
+executes-in source from to start end before after lits seqs f_s s_e e_t is =
+    rw (part-of source from start to f_s (omega (s_e, e_t)), part-of source from end to (omega (f_s, s_e)) e_t) at
+      (execute-behind lits seqs room (take from source) _ _ (recent before) (recent after) is)
+
+pub levels-search_exact-returns : needs.levels-search_exact-returns-goal
+levels-search_exact-returns known found is real knows =
+    let (s_e, e_len, small) = known.requires in
+    let (after, knows', runs) = known.search.ensures.value found is real knows in
+    let e_to : known.args.end ≤ known.if-newer.to =
+      elim known.if-newer.branch [
+        | inl way ↦ omega way.to-is
+        | inr way ↦ omega (way.to-is, way.len-to.ensures.value, e_len)
+      ] in
+    (after, knows', executes-in known.args.data.now known.args.m.old.from known.if-newer.to known.args.start known.args.end real after found.0 found.1
+      known.if-from-start.is s_e e_to (rw known.index.ensures.value at runs))
+
+-- ---- renumber.rt
+
+pow-small : (k : ℕ) → k ≤ 30 → (1 ≤ 2 ^ k) × (2 ^ k ≤ 1073741824)
+pow-small k le = (two-pow-pos k, pow-le-pow_right {n = 2} omega {i = k} {j = 30} le)
+
+powers : (k x space : ℕ) → k ≤ 30 → space ≡ 2 ^ 64 → x ≡ 1 * 2 ^ k % space → (1 ≤ x) × (x ≤ 1073741824)
+powers k x space le is_space is =
+    let (least, most) = pow-small k le in
+    grind (least, most, is_space, is)
+
+pub renumber-lowered-nonzero_rem-inside : needs.renumber-lowered-nonzero_rem-inside-goal
+renumber-lowered-nonzero_rem-inside known =
+    (powers known.args.cycle_log known.cycle.result (address_space known.target) known.requires.0 known.wide_words.address_space known.cycle.is).0
+
+pub renumber-lowered-overflow_add-to : needs.renumber-lowered-overflow_add-to-goal
+renumber-lowered-overflow_add-to known =
+    let (least, most) = powers known.args.cycle_log known.cycle.result (address_space known.target) known.requires.0 known.wide_words.address_space known.cycle.is in
+    let inside : known.inside.result < known.cycle.result = grind (least, known.inside.is) in
+    let more : known.if-inside-ge2.more ≤ 1073741824 = grind (most, known.if-inside-ge2.branch) in
+    grind (inside, more, most, known.wide_words.address_space)
+
+pub renumber-lowered-overflow_add-to-2 : needs.renumber-lowered-overflow_add-to-2-goal
+renumber-lowered-overflow_add-to-2 known =
+    let (least, most) = powers known.args.cycle_log known.cycle.result (address_space known.target) known.requires.0 known.wide_words.address_space known.cycle.is in
+    let (_, most') = powers known.args.wlog known.window.result (address_space known.target) known.requires.1 known.wide_words.address_space known.window.is in
+    let inside : known.inside.result < known.cycle.result = grind (least, known.inside.is) in
+    let more : known.if-inside-ge2.more ≤ 1073741824 = grind (most, known.if-inside-ge2.branch) in
+    let value : known.if-window-cycle.value ≤ 1073741824 = grind (most, most', known.if-window-cycle.branch) in
+    grind (inside, more, most, value, known.wide_words.address_space)
+
+pub renumber-reduce-entries-preserved : needs.renumber-reduce-entries-preserved-goal
+renumber-reduce-entries-preserved known =
+    let (same, after, before) = known.entries.invariant in
+    let i = known.entries.i in
+    let t = known.entries.table in
+    let v = known.if-x-mark.value in
+    let inside : i < length t = at_bound t i known.element-table.is in
+    let next : (i + 1) % address_space known.target ≡ suc i =
+        grind (inside, same, known.ranges.table-length) in
+    let x : known.element-table.value ≡ get_or known.args.table.old i 0 =
+        sym (read-get_or t i known.element-table.value inside known.element-table.is) ∙ after i omega in
+    ( length-set t i v ∙ same,
+      λ j le. get_or-set-ne t i j v 0 (λ e. absurd (omega (rw next at le, e))) ∙ after j (omega (rw next at le)),
+      λ is_none j less.
+        elim (ℕ_discrete i j) [
+          | yes e ↦
+              let is : get_or (set t i v) j 0 ≡ v = rw (← e) (get_or-set_same t i v 0 inside) in
+              let small : v ≤ get_or known.args.table.old i 0 - known.args.by =
+                elim known.if-x-mark.branch [
+                  | inl way ↦ omega (way.value-is, way.if-x-mark.is, is_none)
+                  | inr way ↦ omega (way.value-is, way.saturating_sub.ensures.value, x)
+                ] in
+              rw (is, ← e) small
+          | no e ↦ rw (get_or-set-ne t i j v 0 e) (before is_none j (omega (rw next at less, e)))
+        ] )
+
+pub renumber-reduce-returns-clause-earlier : needs.renumber-reduce-returns-clause-earlier-goal
+renumber-reduce-returns-clause-earlier known is_none bound below j some_j =
+    let (same, after, before) = known.entries.invariant in
+    let is : get_or known.args.table.new j 0 ≡ get_or known.entries.table j 0 = ap (λ t. get_or t j 0) known.end-table in
+    let cases : (j < known.entries.i) ⊎ (known.entries.i ≤ j) = omega in
+    elim cases [
+      | inl less ↦
+          let small = before is_none j less in
+          omega (is, small, some_j, below j (omega (is, small, some_j)))
+      | inr more ↦ absurd (omega (is, some_j, get_or-eq_default known.entries.table 0 {n = j} (omega (more, same, known.entries-test.is, known.len.ensures.value))))
+    ]

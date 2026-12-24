@@ -1,8 +1,15 @@
-//! `loop LEVEL REPS FILE`: compresses the file REPS times in this process, one after the other, and
-//! prints the time of all of them in nanoseconds on standard error and the last frame on standard
-//! output. `../zloop.c` does the same with libzstd. For `../tune.py`; unproved.
+//! `loop LEVEL PASSES FILE...`: compresses the files one after the other in this process, and all of
+//! them PASSES times. It prints each file's least time in nanoseconds on standard error, a line each,
+//! and the frames of the last pass on standard output. LEVEL is `3`, or `3x` for the
+//! byte-exact mode of 1.4.8 and `3y` for that of 1.5.7,
+//! which also has negative levels, as `-3y`. `3y/INDEX/WINDOW/FAR` is 1.5.7 with other limits than its own (`encoder::Limits`), for
+//! `../renumber.py`. `../zloop.c` does the same with libzstd. For
+//! `../tune.py`. Every step is proved safe, but nothing is said of what it does.
 
-use encoder::compress_level;
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+use encoder::{compress_exact, compress_level, exact_fast, exact_limited, Limits, Version};
 use std::env;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -11,16 +18,56 @@ use std::time::Instant;
 #[unconfined]
 fn main() {
     let mut arguments = env::args().skip(1);
-    let level: usize = arguments.next().unwrap().parse().unwrap();
-    let reps: usize = arguments.next().unwrap().parse().unwrap();
-    let mut input = Vec::new();
-    File::open(&arguments.next().unwrap()).unwrap().read_to_end(&mut input).unwrap();
-    let mut frame = Vec::new();
-    let start = Instant::now();
-    for _ in 0..reps {
-        frame = compress_level(&input, level);
+    let words = arguments.next().unwrap();
+    let mut words = words.split('/');
+    let level = words.next().unwrap();
+    let limits = match words.next() {
+        Some(index) => Some(Limits {
+            index: index.parse().unwrap(),
+            window: words.next().unwrap().parse().unwrap(),
+            far: words.next().unwrap().parse().unwrap(),
+        }),
+        None => None,
+    };
+    // `3x` is level 3 of the byte-exact mode for libzstd 1.4.8, and `3y` for 1.5.7
+    let newer = level.ends_with("y");
+    let exact = newer || level.ends_with("x");
+    let fast = level.starts_with("-");
+    let level: usize = level.trim_start_matches("-").trim_end_matches("x").trim_end_matches("y").parse().unwrap();
+    let version = if newer { Version::V1_5_7 } else { Version::V1_4_8 };
+    let passes: usize = arguments.next().unwrap().parse().unwrap();
+    let mut inputs: Vec<Vec<u8>> = Vec::new();
+    while let Some(path) = arguments.next() {
+        let mut input = Vec::new();
+        File::open(&path).unwrap().read_to_end(&mut input).unwrap();
+        inputs.push(input);
     }
-    let time = start.elapsed();
-    io::stdout().write_all(&frame).unwrap();
-    eprintln!("{}", time.as_nanos());
+    let mut least: Vec<u128> = Vec::new();
+    for _ in 0..inputs.len() {
+        least.push(u128::MAX);
+    }
+    for pass in 0..passes {
+        for i in 0..inputs.len() {
+            let start = Instant::now();
+            let frame = if let Some(limits) = limits {
+                exact_limited(&inputs[i], if fast { 0 } else { level }, if fast { level } else { 0 }, limits).ok().unwrap()
+            } else if fast {
+                exact_fast(&inputs[i], level, version).ok().unwrap()
+            } else if exact { 
+                compress_exact(&inputs[i], level, version)
+            } else {
+                compress_level(&inputs[i], level)
+            };
+            let time = start.elapsed().as_nanos();
+            if time < least[i] {
+                least[i] = time;
+            }
+            if pass + 1 == passes {
+                io::stdout().write_all(&frame).unwrap();
+            }
+        }
+    }
+    for time in &least {
+        eprintln!("{}", time);
+    }
 }

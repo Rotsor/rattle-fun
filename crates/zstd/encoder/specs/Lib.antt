@@ -4,20 +4,24 @@ pub mod Bitstream
 pub from Bitstream use *
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.format.specs.Block use State, first_state
-from Rattle.format.specs.Frame use Blocks as Decoded, block
+pub from Rattle.format.specs.Block use State
+from Rattle.format.specs.Block use first_state
+from Rattle.format.specs.Frame use Blocks as Decoded, block, decode
 from Rattle.format.specs.Fse use Table, entry, first, table
-from Rattle.format.specs.Huffman use Code, symbol
-from Rattle.format.specs.Parser use Turn, again, done, loop, times, if◌then◌else◌, ◌<?◌, ◌>>=◌
-from Rattle.format.specs.Sequences use Sequence, Tables, decoding, execute, runs, values
+from Rattle.format.specs.Huffman use Code, symbol, tree
+from Rattle.format.specs.Literals use literals
+from Rattle.format.specs.Parser use Parser, Turn, again, done, loop, times, if◌then◌else◌, ◌<?◌, ◌==◌, ◌>>=◌
+from Rattle.format.specs.Sequences use Sequence, Tables, choose, decoding, execute, runs, values
 from Rattle.format.specs.Tables use
     literals_length_baselines, literals_length_bits, literals_length_default, literals_length_default_log,
     match_length_baselines, match_length_bits, match_length_default, match_length_default_log, offset_default,
     offset_default_log
 from native.List use drop, get_or, length, take
-from std.Bool use Bool, false, true
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌||◌
 from std.List use List, [], reverse, ◌++◌, ◌∷◌
-from std.Option use Option, some
+from std.Option use Option, none, some
+from RattleGenerated.Prelude use min, ℤ, ◌⊎◌
 from std.Path use ◌≡◌
 
 -- the `count` lowest bytes of n, the lowest first
@@ -80,26 +84,42 @@ abbrev pub Leads : Table → (s symbol next : ℕ) → Type 0
 Leads t s symbol next =
     (s < 2 ^ t.0) × ((entry t s).0 ≡ symbol) × ((entry t s).2 ≤ next) × (next < (entry t s).2 + 2 ^ (entry t s).1)
 
--- A word with a state s of the table, plus 2^log, its bits, and its baseline plus 2^log plus 4096
--- times its symbol: (s + 2^log) + 2^16 bits + 2^32 (baseline + 2^log + 4096 symbol), so that the
--- encoder checks the symbol and the range of next states in one subtraction
+-- A word with a state s of the table, plus 2^log, and its bits: (s + 2^log) + 2^16 bits. Its
+-- baseline, plus 2^log, is a multiple of 2^bits.
 abbrev pub Info : Table → ℕ → Type 0
 Info t x =
     (t.0 ≤ 9) × (2 ^ t.0 ≤ x % 2 ^ 16) × (x % 2 ^ 16 < 2 ^ t.0 + 2 ^ t.0)
     × ((entry t (x % 2 ^ 16 - 2 ^ t.0)).1 ≡ x / 2 ^ 16 % 2 ^ 8) × (x / 2 ^ 16 % 2 ^ 8 ≤ 9)
-    × ((entry t (x % 2 ^ 16 - 2 ^ t.0)).2 < 512)
-    × (x / 2 ^ 32 ≡ (entry t (x % 2 ^ 16 - 2 ^ t.0)).2 + 2 ^ t.0 + 4096 * (entry t (x % 2 ^ 16 - 2 ^ t.0)).0)
+    × (((entry t (x % 2 ^ 16 - 2 ^ t.0)).2 + 2 ^ t.0) % 2 ^ (x / 2 ^ 16 % 2 ^ 8) ≡ 0)
+
+-- how many states a symbol has, from its value in the distribution
+abbrev pub states_of : ℕ → ℕ
+states_of v = if v == 0 then 1 else v - 1
+
+-- where the encoder looks for the state that leads to y - 2^log, by its symbol's two numbers
+abbrev pub slot : (delta base y : ℕ) → ℕ
+slot delta base y = (base + y / 2 ^ ((y + delta) % 2 ^ 64 / 2 ^ 16 % 64)) % 2 ^ 64 % 512
+
+-- From each next state, that finds the word of a state of the symbol that leads to it.
+abbrev pub Placed : Table → (info : List ℕ) → (at delta base symbol : ℕ) → Type 0
+Placed t info at delta base symbol =
+    (y : ℕ) → 2 ^ t.0 ≤ y → y < 2 ^ t.0 + 2 ^ t.0
+      → Leads t (get_or info (at + slot delta base y) 0 % 2 ^ 16 - 2 ^ t.0) symbol (y - 2 ^ t.0)
 
 -- 512 such words
 abbrev pub TableInfos : Table → List ℕ → Type 0
 TableInfos t info = (length info ≡ 512) × ((at : ℕ) → at < 512 → Info t (get_or info at 0))
 
--- Those of the tables of literals lengths, offsets and match lengths, one after the other, and 384
--- more words
+-- Those of the tables of literals lengths, offsets and match lengths, one after the other, and then
+-- the two numbers of each table's 64 symbols, of which the first is 0 for a symbol without states
 abbrev pub Infos : (ll of ml : Table) → List ℕ → Type 0
 Infos ll of ml info =
     (length info ≡ 1920)
     × ((j : ℕ) → j < 512 → Info ll (get_or info j 0) × Info of (get_or info (512 + j) 0) × Info ml (get_or info (1024 + j) 0))
+    × ((s : ℕ) → s < 64
+        → (0 < get_or info (1536 + s) 0 → Placed ll info 0 (get_or info (1536 + s) 0) (get_or info (1728 + s) 0) s)
+          × (0 < get_or info (1600 + s) 0 → Placed of info 512 (get_or info (1600 + s) 0) (get_or info (1792 + s) 0) s)
+          × (0 < get_or info (1664 + s) 0 → Placed ml info 1024 (get_or info (1664 + s) 0) (get_or info (1856 + s) 0) s))
 
 -- The codes and extra bits of a sequence (x, y, z), in two words r: in the first, the extra bits
 -- of the literals length and then those of the match length, as one value, plus 2^32 times how
@@ -117,13 +137,33 @@ Coding x r =
     × (r.0 % 2 ^ 32 ≡ mb * 2 ^ get_or literals_length_bits (r.1 / 2 ^ 40 % 2 ^ 8) 0 + lb)
     × (r.0 / 2 ^ 32 ≡ get_or literals_length_bits (r.1 / 2 ^ 40 % 2 ^ 8) 0 + get_or match_length_bits (r.1 / 2 ^ 48) 0)
     × (2 ^ (r.1 / 2 ^ 32 % 2 ^ 8) + r.1 % 2 ^ 32 ≡ x.1) × (r.1 % 2 ^ 32 < 2 ^ (r.1 / 2 ^ 32 % 2 ^ 8))
-    × (r.1 / 2 ^ 32 % 2 ^ 8 ≤ 24)
+    × (r.1 / 2 ^ 32 % 2 ^ 8 ≤ 27)
 
 -- Those of each sequence
 abbrev pub Codings : List (ℕ × ℕ × ℕ) → List (ℕ × ℕ) → Type 0
 Codings seqs recs =
     (length recs ≡ length seqs)
     × ((i : ℕ) → i < length seqs → Coding (get_or seqs i (0, 0, 0)) (get_or recs i (0, 0)))
+
+-- Each sequence's three codes are counted.
+abbrev pub Counted : List (ℕ × ℕ) → (counts : List ℕ) → Type 0
+Counted recs counts =
+    (i : ℕ) → i < length recs → let r = (get_or recs i (0, 0)).1 in
+      (0 < get_or counts (r / 2 ^ 40 % 2 ^ 8) 0) × (0 < get_or counts (64 + r / 2 ^ 32 % 2 ^ 8) 0)
+      × (0 < get_or counts (128 + r / 2 ^ 48) 0)
+
+-- Each sequence's three codes have states in the tables that `info` is of.
+abbrev pub Covered : List (ℕ × ℕ) → (info : List ℕ) → Type 0
+Covered recs info =
+    (i : ℕ) → i < length recs → let r = (get_or recs i (0, 0)).1 in
+      (0 < get_or info (1536 + r / 2 ^ 40 % 2 ^ 8) 0) × (0 < get_or info (1600 + r / 2 ^ 32 % 2 ^ 8) 0)
+      × (0 < get_or info (1664 + r / 2 ^ 48) 0)
+
+-- States of the three tables, with 2^Accuracy_Log added
+abbrev pub NextStates : (ll of ml : Table) → (states : ℕ × ℕ × ℕ) → Type 0
+NextStates ll of ml y =
+    (2 ^ ll.0 ≤ y.0) × (y.0 < 2 ^ ll.0 + 2 ^ ll.0) × (2 ^ of.0 ≤ y.1) × (y.1 < 2 ^ of.0 + 2 ^ of.0)
+    × (2 ^ ml.0 ≤ y.2) × (y.2 < 2 ^ ml.0 + 2 ^ ml.0)
 
 -- The decoder's twin reads the sequences from the bits, from the last written: first the states,
 -- then each sequence.
@@ -152,6 +192,23 @@ count_bytes n =
 -- The m bytes from p repeat those d before them.
 abbrev pub Repeats : (source : List ℕ) (p d m : ℕ) → Type 0
 Repeats source p d m = (k : ℕ) → k < m → get_or source (p + k) 0 ≡ get_or source (p - d + k) 0
+
+-- Each entry of a search's table is 0 or a position before the bound.
+abbrev pub Below : (table : List ℕ) (bound : ℕ) → Type 0
+Below table bound = (j : ℕ) → 0 < get_or table j 0 → get_or table j 0 < bound
+
+-- The searches of levels 1 to 4 code a match from a table as a new offset, and one at a recent offset as
+-- a repeat. So they use only the decoder's two most recent offsets, and the third isn't followed at run
+-- time: what is known of the decoder's offsets `real` is two of them if the search is fast, and else all.
+abbrev pub is_fast : (strategy : ℕ) → Bool
+is_fast strategy = eqb strategy 1 || eqb strategy 2
+
+abbrev pub Known : (fast : Bool) (known real : Rep) → Type 0
+Known fast known real = (known.0 ≡ real.0) × (known.1 ≡ real.1) × (fast ≡ false → known.2 ≡ real.2)
+
+-- the second recent offset: the search's, or, if that is 0, the one put aside
+abbrev pub other : (offset saved : ℕ) → ℕ
+other offset saved = cond (eqb offset 0) saved offset
 
 -- What a lazy search has found: a match that starts at found.0, not before `low`, from found.1 back,
 -- of found.2 bytes, that ends by `end`. (found.3 is its cost, for the search.)
@@ -197,3 +254,96 @@ Codebook c codes =
 -- none.
 abbrev pub Coded : Code → List ℕ → List ℕ → Type 0
 Coded c symbols bits = Bits bits × (times (length symbols) (symbol c) (reverse bits) ≡ some (symbols, []))
+
+-- ---- the byte-exact mode, whose blocks use the tables of those before them
+
+-- What the encoder knows of a table that the decoder may hold: nothing, or which one it is
+abbrev pub Held : {A : Type 0} → (known real : Option A) → Type 0
+Held none real = Unit {0}
+Held (some x) real = real ≡ some x
+
+abbrev pub HeldTables : (known real : Tables) → Type 0
+HeldTables known real = Held known.0 real.0 × Held known.1 real.1 × Held known.2 real.2
+
+-- what is known after a section that may bring something new
+abbrev pub renewed : {A : Type 0} → (new before : Option A) → Option A
+renewed none before = before
+renewed (some x) before = some x
+
+abbrev pub or_else : {A : Type 0} → (new : Option A) → (before : A) → A
+or_else none before = before
+or_else (some x) before = x
+
+-- Of the codes of literals lengths (0), offsets (1) and match lengths (2): the largest Accuracy_Log and
+-- code, and the default distribution
+abbrev pub max_log : ℕ → ℕ
+max_log which = if which == 1 then 8 else 9
+
+abbrev pub max_code : ℕ → ℕ
+max_code which = if which == 0 then 35 else if which == 1 then 31 else 52
+
+abbrev pub default_of : ℕ → List ℤ
+default_of which =
+    if which == 0 then literals_length_default else if which == 1 then offset_default else match_length_default
+
+abbrev pub default_log_of : ℕ → ℕ
+default_log_of which =
+    if which == 0 then literals_length_default_log
+    else if which == 1 then offset_default_log
+    else match_length_default_log
+
+-- The decoder's table for the codes, in the mode, from what the section has for it
+abbrev pub chosen : (which mode : ℕ) → Option Table → Parser (Option Table)
+chosen which mode = choose mode (max_log which) (max_code which) (default_of which) (default_log_of which)
+
+-- What the encoder knows of the decoder's state between blocks: recent offsets, tree and tables
+abbrev pub Kept : Type 0
+Kept = Rep × Option Code × Tables
+
+-- The bytes are a block that takes the frame's output from the source's first `start` bytes to its first
+-- `end`, and the decoder's state from `before` to `after`, for each Block_Maximum_Size that the block may have.
+abbrev pub BlockStep : (source : List ℕ) (start end : ℕ) (last : Bool) (before after : State) (bytes : List ℕ) → Type 0
+BlockStep source start end last before after bytes =
+    (most : ℕ) (rest : List ℕ) → end - start ≤ most → most ≤ 131072
+        → block most (before, take start source) (bytes ++ rest) ≡ some (turn last (after, take end source), rest)
+
+-- The same, from each state of which `known` holds to one of which `known'` does
+abbrev pub ExactStep : (fast : Bool) (source : List ℕ) (start end : ℕ) (last : Bool) (known known' : Kept) (bytes : List ℕ)
+    → Type 0
+ExactStep fast source start end last known known' bytes =
+    (real : Rep) (code : Option Code) (tables : Tables)
+        → Known fast known.0 real → Held known.1 code → HeldTables known.2 tables
+        → (real' : Rep) × (code' : Option Code) × (tables' : Tables)
+            × Known fast known'.0 real' × Held known'.1 code' × HeldTables known'.2 tables'
+            × BlockStep source start end last (code, tables, recent real) (code', tables', recent real') bytes
+
+-- Block_Maximum_Size in the byte-exact mode's frames of n bytes: a frame whose window is less than n has
+-- one of at least 128 KiB.
+abbrev pub most : ℕ → ℕ
+most n = min n 131072
+
+-- The bytes begin a frame of n bytes, and are what comes before its first block.
+abbrev pub Opens : (n : ℕ) (head : List ℕ) → Type 0
+Opens n head =
+    (source blocks : List ℕ) → length source ≡ n
+        → ((rest : List ℕ) → (t : State) × (loop (block (most n)) (first_state, []) (blocks ++ rest) ≡ some ((t, source), rest)))
+        → decode (head ++ blocks) ≡ some source
+
+-- Whatever follows, the decoder reads the literals from the bytes, given what is known of its tree before
+-- them, and then `after` is known of its tree.
+abbrev pub ReadsLiterals : (bytes lits : List ℕ) (before after : Option Code) → Type 0
+ReadsLiterals bytes lits before after =
+    (previous : Option Code) (tail : List ℕ) → Held before previous
+        → (code : Option Code) × Held after code × (literals previous (bytes ++ tail) ≡ some ((lits, code), tail))
+
+-- The streams' tree: a Compressed_Literals_Block (kind 2) begins with its description, and a
+-- Treeless_Literals_Block (3) has none.
+abbrev pub TreeOf : (kind : ℕ) (desc : List ℕ) (code : Code) → Type 0
+TreeOf kind desc code = ((kind ≡ 2) × (tree desc ≡ some (code, []))) ⊎ ((kind ≡ 3) × (desc ≡ []))
+
+-- The header of a Raw_Literals_Block (0) or an RLE_Literals_Block (1) of n bytes, the shortest there is
+abbrev pub raw_header : (kind n : ℕ) → List ℕ
+raw_header kind n =
+    if 4095 <? n then little_endian 3 (kind + 12 + 16 * n)
+    else if 31 <? n then little_endian 2 (kind + 4 + 16 * n)
+    else little_endian 1 (kind + 8 * n)

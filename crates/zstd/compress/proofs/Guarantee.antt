@@ -1,25 +1,25 @@
 -- What the verdict claims of the executable. This fails if `main` loses a mark or a clause.
 --
--- In words, unless one of the two arguments after the program's path is `--exact`: at every moment,
+-- In words, unless one of the two arguments after the program's path is `--exact` or begins with `--exact=`: at every moment,
 -- each system call so far reads standard input or writes standard output, and it has written nothing
 -- yet, or it has read all of the input and what it wrote is the start of a stream that the reference
 -- decoder decodes to the input, and that is no longer than `stored_size` of the input's length. It
 -- never panics. If it ends and no call failed, it has read all of the input, written such a stream,
 -- and exits with 0. If a call failed, it exits with 1.
 --
--- With `--exact`, all of that holds too, with one exception: the last system call may be a warning, a
+-- With such an argument, all of that holds too, with one exception: the last system call may be a warning, a
 -- single write to standard error. Then the claims are of the calls before it. So whether that write
 -- fails changes neither the output nor the status. What the warning says isn't claimed, except that
--- if it begins with `compress: warning: --exact doesn't cover level `, then the level that the
--- arguments name and the size of the input are outside of `is_covered`'s ranges. That a frame without
+-- if it begins with `compress: warning: --exact=1.4.8 doesn't cover level `, then the arguments ask for `1.4.8`, and the
+-- level that they name and the size of the input are outside of `is_covered_at_1_4_8`'s ranges, and so for `1.5.7`. That a frame without
 -- a warning is libzstd's isn't claimed either.
 from RattleGenerated.Prelude use ThisTarget
 mod Guarantee {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ℕ, ◌≤◌
 from Rattle.cli.specs.Filter use Exits, OnCourse
 from Rattle.compress.contracts {𝓁} use main-guarantee
-from Rattle.compress.specs use asks_for_exact, is_covered, level_in
-from Rattle.compress.types use NOT_COVERED
+from Rattle.compress.specs use asked_in, asks_for_exact, fast_in, is_covered_at_1_4_8, is_covered_at_1_5_7, level_in, name_1_4_8, name_1_5_7
+from Rattle.compress.types use NOT_COVERED_1_4_8, NOT_COVERED_1_5_7
 from Rattle.encoder.specs use stored_size
 from Rattle.format.specs.Frame use decode
 from Rattle.std.specs.Lemmas.Claims use AlwaysOfCalls, EndsOfCalls
@@ -44,8 +44,10 @@ mod _ (arguments : List (List ℕ)) where
   abbrev IsWarning : (input : List ℕ) → Exchange → Type 0
   IsWarning input call =
       (text : List ℕ) × IsWrite 2 text call
-      × ((rest : List ℕ) → text ≡ NOT_COVERED ++ rest
-          → is_covered (level_in arguments) (length input) ≡ false)
+      × ((rest : List ℕ) → text ≡ NOT_COVERED_1_4_8 ++ rest
+          → (asked_in arguments ≡ some name_1_4_8) × (is_covered_at_1_4_8 (fast_in arguments) (level_in arguments) (length input) ≡ false))
+      × ((rest : List ℕ) → text ≡ NOT_COVERED_1_5_7 ++ rest
+          → (asked_in arguments ≡ some name_1_5_7) × (is_covered_at_1_5_7 (fast_in arguments) (level_in arguments) ≡ false))
 
   abbrev MayWarn : (Holds : List Exchange → Type 0) → List Exchange → Type 0
   MayWarn Holds calls =

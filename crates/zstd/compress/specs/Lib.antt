@@ -1,6 +1,6 @@
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.cli.specs.Filter use Exits, OnCourse
-from Rattle.compress.types use NOT_COVERED
+from Rattle.compress.types use NOT_COVERED_1_4_8, NOT_COVERED_1_5_7
 from Rattle.core.specs.Traits.Cmp use list_eq
 from Rattle.encoder.specs use stored_size
 from Rattle.format.specs.Frame use decode
@@ -8,10 +8,10 @@ from Rattle.std.specs.System.Fs.Clauses use IsWrite
 from Rattle.std.specs.System.Io use Exchange, bytes_in
 from native.Bool use eqb, leb, ltb
 from native.List use drop, length, take
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌
-from std.Option use some
+from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
 -- The reference decoder gives the input back from the stream, which is no longer than raw blocks.
@@ -24,8 +24,12 @@ Compresses input stream = (decode stream ≡ some input) × (length stream ≤ s
 abbrev pub exact_word : List ℕ
 exact_word = [ 45, 45, 101, 120, 97, 99, 116 ]
 
-abbrev pub is_exact : (word : List ℕ) → Bool
-is_exact word = list_eq eqb word exact_word
+-- What a word that is `--exact`, or begins with `--exact=`, asks for: the text after the `=`, or nothing. Any other
+-- word leaves it as it was.
+abbrev pub asked_after : (asked : Option (List ℕ)) (word : List ℕ) → Option (List ℕ)
+asked_after asked word =
+    cond (list_eq eqb (take 8 word) (exact_word ++ [ 61 ])) (some (drop 8 word))
+      (cond (list_eq eqb word exact_word) (some []) asked)
 
 abbrev pub is_digit : ℕ → Bool
 is_digit byte = leb 48 byte && leb byte 57
@@ -37,39 +41,95 @@ level_after level (dash ∷ ten ∷ digit ∷ []) =
     cond (eqb dash 45 && (is_digit ten && is_digit digit)) (10 * (ten - 48) + (digit - 48)) level
 level_after level _ = level
 
-abbrev pub any_exact : List (List ℕ) → Bool
-any_exact [] = false
-any_exact (word ∷ rest) = is_exact word || any_exact rest
+abbrev pub last_asked : (asked : Option (List ℕ)) → List (List ℕ) → Option (List ℕ)
+last_asked asked [] = asked
+last_asked asked (word ∷ rest) = last_asked (asked_after asked word) rest
 
 abbrev pub last_level : (level : ℕ) → List (List ℕ) → ℕ
 last_level level [] = level
 last_level level (word ∷ rest) = last_level (level_after level word) rest
 
+-- `--fast=`
+abbrev pub fast_word : List ℕ
+fast_word = [ 45, 45, 102, 97, 115, 116, 61 ]
+
+-- The number that decimal digits write after those of `so_far`, if they are only digits and it is below 1000000
+abbrev pub number : (so_far : ℕ) (digits : List ℕ) → Option ℕ
+number so_far [] = some so_far
+number so_far (digit ∷ rest) =
+    cond (is_digit digit && leb so_far 99999) (number (10 * so_far + (digit - 48)) rest) none
+
+-- Whether a word is `-0` to `-99`
+abbrev pub names_level : (word : List ℕ) → Bool
+names_level (dash ∷ digit ∷ []) = eqb dash 45 && is_digit digit
+names_level (dash ∷ ten ∷ digit ∷ []) = eqb dash 45 && (is_digit ten && is_digit digit)
+names_level _ = false
+
+-- `--fast=N` names libzstd's level -N, until a word names another level. 0 is for no such level, and so are no digits.
+abbrev pub fast_after : (fast : ℕ) (word : List ℕ) → ℕ
+fast_after fast word =
+    cond (list_eq eqb (take 7 word) fast_word) (elim (number 0 (drop 7 word)) [ some n ↦ n | none ↦ fast ])
+      (cond (names_level word) 0 fast)
+
+abbrev pub last_fast : (fast : ℕ) → List (List ℕ) → ℕ
+last_fast fast [] = fast
+last_fast fast (word ∷ rest) = last_fast (fast_after fast word) rest
+
 abbrev pub options_in : (arguments : List (List ℕ)) → List (List ℕ)
 options_in arguments = take 2 (drop 1 arguments)
 
+-- The version of libzstd that the arguments ask for, as they write it, or `none`
+abbrev pub asked_in : (arguments : List (List ℕ)) → Option (List ℕ)
+asked_in arguments = last_asked none (options_in arguments)
+
 abbrev pub asks_for_exact : (arguments : List (List ℕ)) → Bool
-asks_for_exact arguments = any_exact (options_in arguments)
+asks_for_exact arguments = elim (asked_in arguments) [ some _ ↦ true | none ↦ false ]
 
 abbrev pub level_in : (arguments : List (List ℕ)) → ℕ
 level_in arguments = last_level 3 (options_in arguments)
 
+-- N for the level -N, or 0 if the level is `level_in`'s
+abbrev pub fast_in : (arguments : List (List ℕ)) → ℕ
+fast_in arguments = last_fast 0 (options_in arguments)
+
 -- ---- The warning
 
--- The levels and the sizes of input, in bytes, for which the byte-exact mode is made: up to 15, but
--- only to 12 for up to 256 KB and to 10 for up to 16 KB, and below 3.5 GiB
-abbrev pub is_covered : (level size : ℕ) → Bool
-is_covered level size =
+-- `1.4.8`
+abbrev pub name_1_4_8 : List ℕ
+name_1_4_8 = [ 49, 46, 52, 46, 56 ]
+
+-- The levels and the sizes of input, in bytes, for which the byte-exact mode is made, for libzstd 1.4.8: up to 15,
+-- but only to 12 for up to 256 KB and to 10 for up to 16 KB, and below 3.5 GiB
+abbrev pub is_covered_1_4_8 : (level size : ℕ) → Bool
+is_covered_1_4_8 level size =
     leb level (cond (leb size 16384) 10 (cond (leb size 262144) 12 15)) && ltb size 3758096384
 
--- A write to standard error. If it says that the level isn't covered, that is so.
+-- `1.5.7`
+abbrev pub name_1_5_7 : List ℕ
+name_1_5_7 = [ 49, 46, 53, 46, 55 ]
+
+-- The same for libzstd 1.5.7: all its levels, up to 22, whatever the size
+abbrev pub is_covered_1_5_7 : (level : ℕ) → Bool
+is_covered_1_5_7 level = leb level 22
+
+-- The same with `fast`, which is N for the level -N, and 0 if it is `level`. 1.4.8 isn't covered at negative levels.
+abbrev pub is_covered_at_1_4_8 : (fast level size : ℕ) → Bool
+is_covered_at_1_4_8 fast level size = cond (eqb fast 0) (is_covered_1_4_8 level size) false
+
+abbrev pub is_covered_at_1_5_7 : (fast level : ℕ) → Bool
+is_covered_at_1_5_7 fast level = cond (eqb fast 0) (is_covered_1_5_7 level) true
+
+-- A write to standard error. If it says that the level isn't covered for a version, that is so, and it is the
+-- version asked for.
 abbrev pub IsWarning : (arguments : List (List ℕ)) (input : List ℕ) → Exchange → Type 0
 IsWarning arguments input call =
     (text : List ℕ) × IsWrite 2 text call
-    × ((rest : List ℕ) → text ≡ NOT_COVERED ++ rest
-        → is_covered (level_in arguments) (length input) ≡ false)
+    × ((rest : List ℕ) → text ≡ NOT_COVERED_1_4_8 ++ rest
+        → (asked_in arguments ≡ some name_1_4_8) × (is_covered_at_1_4_8 (fast_in arguments) (level_in arguments) (length input) ≡ false))
+    × ((rest : List ℕ) → text ≡ NOT_COVERED_1_5_7 ++ rest
+        → (asked_in arguments ≡ some name_1_5_7) × (is_covered_at_1_5_7 (fast_in arguments) (level_in arguments) ≡ false))
 
--- The calls meet the claim; or `--exact` was given, the last call is a warning, and those before it
+-- The calls meet the claim; or `--exact` or `--exact=...` was given, the last call is a warning, and those before it
 -- meet the claim.
 abbrev pub MayWarn : (arguments : List (List ℕ)) (Claim : List Exchange → Type 0)
     → List Exchange → Type 0

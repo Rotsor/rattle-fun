@@ -2,98 +2,149 @@
 //! (`custom.rt`), which the section's bytes give the decoder as they give it to this
 
 use format::{
-    description, Table, LITERALS_LENGTH_BASELINES, LITERALS_LENGTH_BITS, MATCH_LENGTH_BASELINES, MATCH_LENGTH_BITS,
+    description, predefined_values, LITERALS_LENGTH_BASELINES, LITERALS_LENGTH_BITS, MATCH_LENGTH_BITS,
 };
 
-use crate::bits::{pack, put_bits};
-use crate::codes::{code, high_bit, ll_guess, ml_guess, offset_code};
+use crate::codes::{high_bit, LL_SHORT, ML_SHORT};
 use crate::custom;
-use crate::states::{hints, state, Coder};
+use crate::states::{infos, Distribution};
+use crate::ready;
 use crate::writer::{add, flush};
 
 ghost { use Rattle.format.specs.Sequences as twin };
 ghost { use Rattle.format.specs.Fse as fse };
 ghost { use Rattle.format.specs.Tables as tables };
-ghost { from native.List use get_or };
+ghost { from native.List use get_or, take };
+
+/// The tables of Predefined_Mode, with their words for `encode`
+#[derive(Drop)]
+pub struct Fixed {
+    ll: Distribution,
+    of: Distribution,
+    ml: Distribution,
+    info: Vec<u64>,
+    ghost right: {
+        (ll ≡ specs.ll_table) × (of ≡ specs.of_table) × (ml ≡ specs.ml_table) × specs.Infos ll of ml info
+    },
+}
+
+fn fixed_tables() -> Option<Fixed> {
+    let (ll, of, ml) = predefined_values();
+    let ll = Distribution { values: ll.0, log: ll.1 };
+    let of = Distribution { values: of.0, log: of.1 };
+    let ml = Distribution { values: ml.0, log: ml.1 };
+    let info = infos(&ll, &of, &ml)?;
+    Some(Fixed { ll, of, ml, info })
+}
 
 /// The section: Number_of_Sequences, the modes and the bitstream, with the predefined tables or
-/// the block's own, whichever is shorter
-pub fn section(
-    seqs: &[(usize, usize, usize)],
-    ll: &Table,
-    ll_found: &[usize],
-    of: &Table,
-    of_found: &[usize],
-    ml: &Table,
-    ml_found: &[usize],
-) -> Option<Vec<u8>>
-    requires { (ll.now ≡ specs.ll_table) × (of.now ≡ specs.of_table) × (ml.now ≡ specs.ml_table) }
+/// the block's own, whichever is shorter. `fixed` keeps the predefined tables, made when a block first
+/// needs them.
+pub fn section(seqs: &[(usize, usize, usize)], fixed: &mut Option<Fixed>, room: &mut Vec<u8>, out: &mut Vec<u8>) -> Option<()>
     ensures {
-        (bytes : List ℕ) → result ≡ Some bytes
-            → (tables : twin.Tables) → (new : twin.Tables) × (twin.sequences tables bytes ≡ Some (seqs.now, new))
+        elim result [
+          | Some _ ↦ (bytes : List ℕ) × (out.new ≡ out.old ++ bytes)
+              × ((tables : twin.Tables) → (new : twin.Tables) × (twin.sequences tables bytes ≡ Some (seqs.now, new)))
+          | None ↦ out.new ≡ out.old
+        ]
     }
 {
-    if seqs.len() == 0 {
+    let n = seqs.len();
+    if n == 0 {
         // Number_of_Sequences 0, and nothing after it
-        let mut out = Vec::new();
         out.push(0);
-        return Some(out);
+        return Some(());
     }
-    let Some(own) = custom_section(seqs) else {
-        return predefined_section(seqs, ll, ll_found, of, of_found, ml, ml_found);
-    };
-    // the tables' descriptions take some 50 bytes, which more sequences make up for
-    if seqs.len() > 64 {
-        return Some(own);
+    if n >= 0x7F00 + 0x10000 {
+        return None;
     }
-    let Some(fixed) = predefined_section(seqs, ll, ll_found, of, of_found, ml, ml_found) else {
-        return Some(own);
+    let mut counts = [0usize; 192];
+    let recs = codings(seqs, &mut counts)?;
+    // the tables' descriptions take some 50 bytes, which more than 64 sequences make up for
+    if n > 64 && custom_section(seqs, &recs, &counts, room, out).is_some() {
+        return Some(());
+    }
+    let own = if n > 64 { None } else { own_section(seqs, &recs, &counts, room) };
+    if fixed.is_none() {
+        *fixed = fixed_tables();
+    }
+    let short = match fixed {
+        Some(tables) => predefined_section(seqs, &recs, &counts, tables, room),
+        None => None,
     };
-    if own.len() < fixed.len() { Some(own) } else { Some(fixed) }
+    let shorter = match own {
+        Some(own) => match short {
+            Some(short) => if own.len() < short.len() { own } else { short },
+            None => own,
+        },
+        None => short?,
+    };
+    out.extend_from_slice(&shorter);
+    Some(())
 }
 
 /// The section with the predefined tables
 fn predefined_section(
     seqs: &[(usize, usize, usize)],
-    ll: &Table,
-    ll_found: &[usize],
-    of: &Table,
-    of_found: &[usize],
-    ml: &Table,
-    ml_found: &[usize],
+    recs: &[(u64, u64)],
+    counts: &[usize; 192],
+    fixed: &Fixed,
+    room: &mut Vec<u8>,
 ) -> Option<Vec<u8>>
-    requires { (ll.now ≡ specs.ll_table) × (of.now ≡ specs.of_table) × (ml.now ≡ specs.ml_table) }
+    requires { (0 < length seqs.now) × (length seqs.now < 98048) × specs.Codings seqs.now recs.now × specs.Counted recs.now counts.now }
     ensures {
         (bytes : List ℕ) → result ≡ Some bytes
             → (tables : twin.Tables) → twin.sequences tables bytes ≡ Some (seqs.now, specs.predefined)
     }
 {
-    let n = seqs.len();
-    if n == 0 || n >= 0x7F00 + 0x10000 {
-        return None;
-    }
-    let mut out = count_bytes(n);
+    let mut out = count_bytes(seqs.len());
     // Symbol_Compression_Modes: Predefined_Mode for all three
     out.push(0);
-    let bits = bitstream(seqs, ll, ll_found, of, of_found, ml, ml_found)?;
-    out.extend_from_slice(&pack(&bits));
+    if !covered(counts, &fixed.info) {
+        return None;
+    }
+    let size = encode(seqs, recs, &fixed.ll, &fixed.of, &fixed.ml, &fixed.info, least(&fixed.ll, &fixed.of, &fixed.ml), room)?;
+    out.extend_from_slice(&room[..size]);
     Some(out)
 }
 
-/// The section with the block's own tables
-fn custom_section(seqs: &[(usize, usize, usize)]) -> Option<Vec<u8>>
+/// `custom_section` by itself
+fn own_section(
+    seqs: &[(usize, usize, usize)],
+    recs: &[(u64, u64)],
+    counts: &[usize; 192],
+    room: &mut Vec<u8>,
+) -> Option<Vec<u8>>
+    requires { (0 < length seqs.now) × (length seqs.now < 98048) × specs.Codings seqs.now recs.now × specs.Counted recs.now counts.now }
     ensures {
         (bytes : List ℕ) → result ≡ Some bytes
             → (tables : twin.Tables) → (new : twin.Tables) × (twin.sequences tables bytes ≡ Some (seqs.now, new))
     }
 {
-    let n = seqs.len();
-    if n == 0 || n >= 0x7F00 + 0x10000 {
-        return None;
+    let mut out = Vec::new();
+    custom_section(seqs, recs, counts, room, &mut out)?;
+    Some(out)
+}
+
+/// Appends the section with the block's own tables, or nothing
+fn custom_section(
+    seqs: &[(usize, usize, usize)],
+    recs: &[(u64, u64)],
+    counts: &[usize; 192],
+    room: &mut Vec<u8>,
+    out: &mut Vec<u8>,
+) -> Option<()>
+    requires { (0 < length seqs.now) × (length seqs.now < 98048) × specs.Codings seqs.now recs.now × specs.Counted recs.now counts.now }
+    ensures {
+        elim result [
+          | Some _ ↦ (bytes : List ℕ) × (out.new ≡ out.old ++ bytes)
+              × ((tables : twin.Tables) → (new : twin.Tables) × (twin.sequences tables bytes ≡ Some (seqs.now, new)))
+          | None ↦ out.new ≡ out.old
+        ]
     }
-    let mut counts = [0usize; 192];
-    let recs = codings(seqs, &mut counts)?;
-    let descriptions = custom::descriptions(&counts, n)?;
+{
+    let n = seqs.len();
+    let descriptions = custom::descriptions(counts, n)?;
     // the tables that the decoder makes of them
     let mut input: &[u8] = &descriptions;
     let (ll_values, ll_log) = description(&mut input, 9, 35)?;
@@ -102,22 +153,32 @@ fn custom_section(seqs: &[(usize, usize, usize)]) -> Option<Vec<u8>>
     if input.len() != 0 || ll_values.is_empty() || of_values.is_empty() || ml_values.is_empty() {
         return None;
     }
-    let ll = Table::new(&ll_values, ll_log);
-    let of = Table::new(&of_values, of_log);
-    let ml = Table::new(&ml_values, ml_log);
+    let ll = Distribution { values: ll_values, log: ll_log };
+    let of = Distribution { values: of_values, log: of_log };
+    let ml = Distribution { values: ml_values, log: ml_log };
     let info = infos(&ll, &of, &ml)?;
-    let bitstream = encode(seqs, &recs, &ll, &of, &ml, &info)?;
-    let mut out = Vec::with_capacity(131136);
+    if !covered(counts, &info) {
+        return None;
+    }
+    let size = encode(seqs, recs, &ll, &of, &ml, &info, least(&ll, &of, &ml), room)?;
     out.extend_from_slice(&count_bytes(n));
     // Symbol_Compression_Modes: FSE_Compressed_Mode for all three
     out.push(168);
     out.extend_from_slice(&descriptions);
-    out.extend_from_slice(&bitstream);
-    Some(out)
+    out.extend_from_slice(&room[..size]);
+    Some(())
+}
+
+/// The first next states for `encode`, which the decoder never reaches: the lowest
+#[inline(always)]
+fn least(ll: &Distribution, of: &Distribution, ml: &Distribution) -> (u64, u64, u64)
+    ensures { specs.NextStates ll.now of.now ml.now result }
+{
+    (1 << ll.log(), 1 << of.log(), 1 << ml.log())
 }
 
 /// Number_of_Sequences
-fn count_bytes(n: usize) -> Vec<u8>
+pub fn count_bytes(n: usize) -> Vec<u8>
     requires { (0 < n) × (n < 98048) }
     ensures { result ≡ specs.count_bytes n }
 {
@@ -135,61 +196,8 @@ fn count_bytes(n: usize) -> Vec<u8>
     out
 }
 
-/// The bitstream's bits. The decoder reads it from the end, so the last sequence comes first, and
-/// the first states last.
-pub fn bitstream(
-    seqs: &[(usize, usize, usize)],
-    ll: &Table,
-    ll_found: &[usize],
-    of: &Table,
-    of_found: &[usize],
-    ml: &Table,
-    ml_found: &[usize],
-) -> Option<Vec<u8>>
-    ensures {
-        (w : List ℕ) → result ≡ Some w → specs.Bits w × specs.Encodes ll.now of.now ml.now seqs.now w
-    }
-{
-    let n = seqs.len();
-    let mut bits = Vec::new();
-    // the states of the sequence after the next one
-    let mut sl = 0;
-    let mut so = 0;
-    let mut sm = 0;
-    let mut i = n;
-    'seqs: while i > 0 {
-        i -= 1;
-        let (ll_value, of_value, ml_value) = seqs[i];
-        let (lc, lb, lk) = code(ll_value, ll_guess(ll_value), &LITERALS_LENGTH_BASELINES, &LITERALS_LENGTH_BITS)?;
-        let (mc, mb, mk) = code(ml_value, ml_guess(ml_value), &MATCH_LENGTH_BASELINES, &MATCH_LENGTH_BITS)?;
-        let (oc, ob) = offset_code(of_value)?;
-        let nl = state(ll, ll_found, lc, sl)?;
-        let no = state(of, of_found, oc, so)?;
-        let nm = state(ml, ml_found, mc, sm)?;
-        if i + 1 < n {
-            // the updates, which the decoder reads in the order literals length, match length,
-            // offset
-            put_bits(&mut bits, so - of.baseline(no), of.bits(no));
-            put_bits(&mut bits, sm - ml.baseline(nm), ml.bits(nm));
-            put_bits(&mut bits, sl - ll.baseline(nl), ll.bits(nl));
-        }
-        // the extra bits, which it reads in the order offset, match length, literals length
-        put_bits(&mut bits, lb, lk);
-        put_bits(&mut bits, mb, mk);
-        put_bits(&mut bits, ob, oc);
-        sl = nl;
-        so = no;
-        sm = nm;
-    }
-    // the first states, which it reads in the order literals length, offset, match length
-    put_bits(&mut bits, sm, ml.log());
-    put_bits(&mut bits, so, of.log());
-    put_bits(&mut bits, sl, ll.log());
-    Some(bits)
-}
-
-/// The code of a literals length, its extra bits' value and how many they are, from the guess if
-/// it is right, else as `code` finds it
+/// The code of a literals length, its extra bits' value and how many they are. The value's low bits are
+/// its extra bits, since each code's baseline is a multiple of 2^k.
 #[inline(always)]
 fn ll_code(value: usize) -> Option<(usize, usize, usize)>
     ensures {
@@ -198,19 +206,19 @@ fn ll_code(value: usize) -> Option<(usize, usize, usize)>
               × (get_or tables.literals_length_bits c 0 ≡ k) × (b < 2 ^ k) × (c < 36) × (k ≤ 16)
     }
 {
-    let guess = ll_guess(value);
-    if guess < 36 {
-        let base = LITERALS_LENGTH_BASELINES[guess];
-        let k = LITERALS_LENGTH_BITS[guess];
-        if base <= value && k <= 16 && value - base < 1 << k {
-            return Some((guess, value - base, k));
-        }
+    if value < 64 {
+        let x = LL_SHORT[value] as usize;
+        return Some((x >> 16, x % 256, (x >> 8) % 256));
     }
-    let (c, b, k) = code(value, guess, &LITERALS_LENGTH_BASELINES, &LITERALS_LENGTH_BITS)?;
-    if c < 36 && k <= 16 { Some((c, b, k)) } else { None }
+    if value >= 1 << 17 {
+        return None;
+    }
+    let c = high_bit(value) + 19;
+    let k = LITERALS_LENGTH_BITS[c];
+    Some((c, value % (1 << k), k))
 }
 
-/// The same for a match length
+/// The same for a match length: what it is over 3 has the extra bits
 #[inline(always)]
 fn ml_code(value: usize) -> Option<(usize, usize, usize)>
     ensures {
@@ -219,40 +227,41 @@ fn ml_code(value: usize) -> Option<(usize, usize, usize)>
               × (get_or tables.match_length_bits c 0 ≡ k) × (b < 2 ^ k) × (c < 53) × (k ≤ 16)
     }
 {
-    let guess = ml_guess(value);
-    if guess < 53 {
-        let base = MATCH_LENGTH_BASELINES[guess];
-        let k = MATCH_LENGTH_BITS[guess];
-        if base <= value && k <= 16 && value - base < 1 << k {
-            return Some((guess, value - base, k));
-        }
+    if value < 3 {
+        return None;
     }
-    let (c, b, k) = code(value, guess, &MATCH_LENGTH_BASELINES, &MATCH_LENGTH_BITS)?;
-    if c < 53 && k <= 16 { Some((c, b, k)) } else { None }
+    let over = value - 3;
+    if over < 128 {
+        let x = ML_SHORT[over] as usize;
+        return Some((x >> 16, x % 256, (x >> 8) % 256));
+    }
+    if over >= 1 << 17 {
+        return None;
+    }
+    let c = high_bit(over) + 36;
+    let k = MATCH_LENGTH_BITS[c];
+    Some((c, over % (1 << k), k))
 }
 
-/// Offset_Code and the value of its extra bits, for an Offset_Value below 2^25
+/// Offset_Code and the value of its extra bits, for an Offset_Value below 2^28
 #[inline(always)]
 fn of_code(value: usize) -> Option<(usize, usize)>
-    ensures { (c b : ℕ) → result ≡ Some (c, b) → (2 ^ c + b ≡ value) × (b < 2 ^ c) × (c ≤ 24) }
+    ensures { (c b : ℕ) → result ≡ Some (c, b) → (2 ^ c + b ≡ value) × (b < 2 ^ c) × (c ≤ 27) }
 {
-    if value == 0 || value >= 1 << 25 {
+    if value == 0 || value >= 1 << 28 {
         return None;
     }
     let c = high_bit(value);
-    if c > 24 {
-        return None;
-    }
-    let low: usize = 1 << c;
-    if low <= value && value - low < low { Some((c, value - low)) } else { None }
+    Some((c, value - (1 << c)))
 }
 
 /// Each sequence's codes and extra bits, in two words as `encode` reads them (`specs.Coding`), and
 /// the counts of the codes: at c, 64 + c and 128 + c those of literals lengths, offsets and match
 /// lengths
 #[inline(never)]
-fn codings(seqs: &[(usize, usize, usize)], counts: &mut [usize; 192]) -> Option<Vec<(u64, u64)>>
-    ensures { (recs : List (ℕ × ℕ)) → result ≡ Some recs → specs.Codings seqs.now recs }
+pub fn codings(seqs: &[(usize, usize, usize)], counts: &mut [usize; 192]) -> Option<Vec<(u64, u64)>>
+    requires { (length seqs.now < 98048) × ((j : ℕ) → get_or counts.old j 0 ≡ 0) }
+    ensures { (recs : List (ℕ × ℕ)) → result ≡ Some recs → specs.Codings seqs.now recs × specs.Counted recs counts.new }
 {
     let n = seqs.len();
     let mut recs: Vec<(u64, u64)> = Vec::with_capacity(32768);
@@ -271,93 +280,87 @@ fn codings(seqs: &[(usize, usize, usize)], counts: &mut [usize; 192]) -> Option<
     Some(recs)
 }
 
-/// The words of the three tables, for `encode` (`specs.Infos`): at 512 t + j, for t = 0 (literals
-/// lengths), 1 (offsets) and 2 (match lengths), the word of a state of table t that its coder can
-/// find; then the coders' numbers (`states::hints`)
-fn infos(ll: &Table, of: &Table, ml: &Table) -> Option<Vec<u64>>
-    ensures { (info : List ℕ) → result ≡ Some info → specs.Infos ll.now of.now ml.now info }
-{
-    let ll_coder = Coder::new(ll)?;
-    let of_coder = Coder::new(of)?;
-    let ml_coder = Coder::new(ml)?;
-    let mut info = table_infos(ll, &ll_coder)?;
-    info.extend_from_slice(&table_infos(of, &of_coder)?);
-    info.extend_from_slice(&table_infos(ml, &ml_coder)?);
-    info.extend_from_slice(&hints(&ll_coder, &of_coder, &ml_coder));
-    Some(info)
-}
-
-/// For each index of the coder, its state, and the state's bits, baseline and symbol, as
-/// y + 2^16 bits + 2^32 (baseline + 2^log + 4096 symbol), where y is the state plus 2^log
-/// (`specs.Info`), so that `lead` reads them in one load
-fn table_infos(table: &Table, coder: &Coder) -> Option<Vec<u64>>
-    ensures { (info : List ℕ) → result ≡ Some info → specs.TableInfos table.now info }
-{
-    let log = table.log();
-    if log > 9 {
-        return None;
-    }
-    let size: usize = 1 << log;
-    let mut info: Vec<u64> = Vec::with_capacity(512);
-    'states: for at in 0..512 {
-        let s = coder.state_at(at) % size;
-        let symbol = table.symbol(s);
-        let bits = table.bits(s);
-        let base = table.baseline(s);
-        if symbol >= 256 || bits > 9 || base >= 512 {
-            return None;
-        }
-        info.push(((s + size) + (bits << 16) + ((base + size + (symbol << 12)) << 32)) as u64);
-    }
-    Some(info)
-}
-
-/// The state of the symbol from which the decoder reaches the next state, as the coder finds it,
-/// checked, and the bits that take the decoder there, and how many. The next state `y`, and the
-/// state found, have 2^Accuracy_Log added. The table's words are at `at` in `info`.
+/// The state of the symbol from which the decoder reaches the next state, and the bits that take the
+/// decoder there, and how many. The next state `y`, and the state found, have 2^Accuracy_Log added. The
+/// table's words are at `at` in `info`.
 #[inline(always)]
-fn lead(info: &[u64], at: usize, table: &Table, symbol: usize, y: u64) -> Option<(u64, u64, usize)>
+fn lead(info: &[u64], at: usize, table: &Distribution, symbol: usize, y: u64) -> (u64, u64, usize)
     requires {
         (length info.now ≡ 1920) × (at ≤ 1024) × (symbol < 64)
         × ((j : ℕ) → j < 512 → specs.Info table.now (get_or info.now (at + j) 0))
+        × specs.Placed table.now info.now at (get_or info.now (1536 + at / 8 + symbol) 0)
+            (get_or info.now (1728 + at / 8 + symbol) 0) symbol
         × (2 ^ table.now.0 ≤ y) × (y < 2 ^ table.now.0 + 2 ^ table.now.0)
     }
     ensures {
-        (z d k : ℕ) → result ≡ Some (z, d, k)
-            → specs.Leads table.now (z - 2 ^ table.now.0) symbol (y - 2 ^ table.now.0)
-              × (2 ^ table.now.0 ≤ z) × (z < 2 ^ table.now.0 + 2 ^ table.now.0)
-              × (k ≡ (fse.entry table.now (z - 2 ^ table.now.0)).1)
-              × (d ≡ y - 2 ^ table.now.0 - (fse.entry table.now (z - 2 ^ table.now.0)).2) × (k ≤ 9) × (d < 2 ^ k)
+        specs.Leads table.now (result.0 - 2 ^ table.now.0) symbol (y - 2 ^ table.now.0)
+        × (2 ^ table.now.0 ≤ result.0) × (result.0 < 2 ^ table.now.0 + 2 ^ table.now.0)
+        × (result.2 ≡ (fse.entry table.now (result.0 - 2 ^ table.now.0)).1)
+        × (result.1 ≡ y - 2 ^ table.now.0 - (fse.entry table.now (result.0 - 2 ^ table.now.0)).2)
+        × (result.2 ≤ 9) × (result.1 < 2 ^ result.2)
     }
 {
     let delta = info[1536 + at / 8 + symbol];
     let base = info[1728 + at / 8 + symbol];
     let bits = ((y.wrapping_add(delta) >> 16) % 64) as u32;
-    let index = (base.wrapping_add(y.wrapping_shr(bits)) % 512) as usize;
+    let index = (base.wrapping_add(y >> bits) % 512) as usize;
     let x = info[at + index];
     let k = ((x >> 16) % 256) as usize;
-    let d = (y + ((symbol as u64) << 12)).wrapping_sub(x >> 32);
-    if d >> k != 0 {
-        return None;
-    }
-    Some((x % 65536, d, k))
+    (x % 65536, y % (1 << k), k)
 }
 
-/// The bitstream's bytes, as `bitstream` and `pack` make them, a word at a time, from the codes
-/// and extra bits that `codings` found, with the states that the coders find, each checked
+/// Whether each code that occurs has a state in the tables that `info` is of
+pub fn covered(counts: &[usize; 192], info: &[u64]) -> bool
+    requires { length info.now ≡ 1920 }
+    ensures { result ≡ true → (j : ℕ) → j < 192 → 0 < get_or counts.now j 0 → 0 < get_or info.now (1536 + j) 0 }
+{
+    'codes: for j in 0..192 {
+        if counts[j] > 0 && info[1536 + j] == 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Adds `n` bits when there is no room above the word for them and an offset's extra bits, so that there is afterwards.
+/// (Inlined, it costs `encode` 1% of the time of whole blocks, though it seldom runs.)
 #[inline(never)]
-fn encode(
+fn spill(buffer: &mut [u8], at: usize, word: u64, count: usize, value: u64, n: usize) -> (usize, u64, usize)
+    requires { (at + 16 ≤ length buffer.old) × (word < 2 ^ count) × (count < 64) × (value < 2 ^ n) × (n ≤ 56) }
+    ensures {
+        (8 * result.0 + result.2 ≡ 8 * at + count + n) × (result.2 < 8) × (result.1 < 2 ^ result.2)
+        × (length buffer.new ≡ length buffer.old)
+        × (specs.written buffer.new result.0 result.1 result.2 ≡ specs.written buffer.old at word count ++ specs.lsb n value)
+    }
+{
+    let (a4, w4, c4) = flush(buffer, at, word, count);
+    let (w5, c5) = add(w4, c4, value, n);
+    flush(buffer, a4, w5, c5)
+}
+
+/// Writes the bitstream's bytes to the room, and gives how many: as `bitstream` and `pack` make them, a word at a time, from the codes
+/// and extra bits that `codings` found, with the states that the coders find. The last sequence's states are those that would lead to
+/// `next`, though the decoder goes on to no others.
+#[inline(never)]
+pub fn encode(
     seqs: &[(usize, usize, usize)],
     recs: &[(u64, u64)],
-    ll: &Table,
-    of: &Table,
-    ml: &Table,
+    ll: &Distribution,
+    of: &Distribution,
+    ml: &Distribution,
     info: &[u64],
-) -> Option<Vec<u8>>
-    requires { specs.Infos ll.now of.now ml.now info.now × specs.Codings seqs.now recs.now }
+    next: (u64, u64, u64),
+    room: &mut Vec<u8>,
+) -> Option<usize>
+    requires {
+        specs.Infos ll.now of.now ml.now info.now × specs.Codings seqs.now recs.now × specs.Covered recs.now info.now
+        × specs.NextStates ll.now of.now ml.now next
+    }
     ensures {
-        (bytes : List ℕ) → result ≡ Some bytes
-            → (w : List ℕ) × specs.Bits w × specs.Encodes ll.now of.now ml.now seqs.now w × (bytes ≡ specs.pack w)
+        (size : ℕ) → result ≡ Some size
+            → (size ≤ length room.new)
+                × (w : List ℕ) × specs.Bits w × specs.Encodes ll.now of.now ml.now seqs.now w
+                × (take size room.new ≡ specs.pack w)
     }
 {
     let n = recs.len();
@@ -367,16 +370,14 @@ fn encode(
     let ll_size: u64 = 1 << ll.log();
     let of_size: u64 = 1 << of.log();
     let ml_size: u64 = 1 << ml.log();
-    // at most 27 bits of updates and 56 extra bits a sequence, then the first states and the 1
-    let mut buffer: Vec<u8> = Vec::with_capacity(524304);
-    buffer.resize(n * 12 + 16, 0);
+    // at most 27 bits of updates and 59 extra bits a sequence, then the first states and the 1
+    ready(room, n * 12 + 16);
+    let buffer = room.as_mut_slice();
     let mut at = 0;
     let mut word: u64 = 0;
     let mut count = 0;
     // the states of the sequence after the next one, with the sizes added
-    let mut yl = ll_size;
-    let mut yo = of_size;
-    let mut ym = ml_size;
+    let (mut yl, mut yo, mut ym) = next;
     let mut i = n;
     'seqs: while i > 0 {
         i -= 1;
@@ -384,9 +385,9 @@ fn encode(
         let oc = ((codes >> 32) % 256) as usize;
         let lc = ((codes >> 40) % 256) as usize;
         let mc = (codes >> 48) as usize;
-        let (nl, ul, wl) = lead(info, 0, ll, lc, yl)?;
-        let (no, uo, wo) = lead(info, 512, of, oc, yo)?;
-        let (nm, um, wm) = lead(info, 1024, ml, mc, ym)?;
+        let (nl, ul, wl) = lead(info, 0, ll, lc, yl);
+        let (no, uo, wo) = lead(info, 512, of, oc, yo);
+        let (nm, um, wm) = lead(info, 1024, ml, mc, ym);
         if i + 1 < n {
             // the updates, which the decoder reads in the order literals length, match length,
             // offset
@@ -396,11 +397,17 @@ fn encode(
             word = w3;
             count = c3;
         }
-        let (a4, w4, c4) = flush(buffer.as_mut_slice(), at, word, count);
-        // the extra bits, which it reads in the order offset, match length, literals length
-        let (w5, c5) = add(w4, c4, extra % (1 << 32), (extra >> 32) as usize);
+        // the extra bits, which it reads in the order offset, match length, literals length; seldom do they not fit
+        // above those
+        let eb = (extra >> 32) as usize;
+        let (a5, w5, c5) = if count + eb + oc < 64 {
+            let (w5, c5) = add(word, count, extra % (1 << 32), eb);
+            (at, w5, c5)
+        } else {
+            spill(buffer, at, word, count, extra % (1 << 32), eb)
+        };
         let (w6, c6) = add(w5, c5, codes % (1 << 32), oc);
-        let (a7, w7, c7) = flush(buffer.as_mut_slice(), a4, w6, c6);
+        let (a7, w7, c7) = flush(buffer, a5, w6, c6);
         at = a7;
         word = w7;
         count = c7;
@@ -414,7 +421,6 @@ fn encode(
     let (w2, c2) = add(w1, c1, yo - of_size, of.log());
     let (w3, c3) = add(w2, c2, yl - ll_size, ll.log());
     let (w4, c4) = add(w3, c3, 1, 1);
-    let (a5, _, c5) = flush(buffer.as_mut_slice(), at, w4, c4);
-    buffer.truncate(if c5 > 0 { a5 + 1 } else { a5 });
-    Some(buffer)
+    let (a5, _, c5) = flush(buffer, at, w4, c4);
+    Some(if c5 > 0 { a5 + 1 } else { a5 })
 }

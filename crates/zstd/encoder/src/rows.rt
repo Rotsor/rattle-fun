@@ -1,0 +1,566 @@
+//! Our own search on rows, of levels 5 to 9 for inputs over 256 KB; and the rows of `cheapest.rt`.
+//!
+//! The rows are a hash table each of whose entries is a row of the last 8, 16 or 32 positions with a hash, the last one
+//! first. A position has one word of 32 bits: its lowest 24 bits, and below them a tag, 8 more bits of its hash. The word
+//! of the position searched less a word of its row is 256 times their distance if the tags are the same; so one
+//! comparison of vectors says which are worth a look, and nothing depends on how long the input is. A new position
+//! moves the others by a place, which is one or two instructions for 8 of them.
+//!
+//! The hash is of 4, 6 or 7 bytes, by `key`, which `levels.rt` chooses by what a literal costs, and may change between two blocks
+//! (`rekey`): then the last `BACK` positions are put in the rows again. The older ones stay where they are, and are
+//! hardly found any more.
+//!
+//! The hashes are made 32 positions ahead, and each writes a 0 to the last place of its row, whose position is the next
+//! to go: so that the row is in the processor's cache when it is searched. (Rattle's only prefetch is in assembly, a call.
+//! `ahead` uses it for rows of 32 positions, in two of the cache's lines, and writes nothing. For rows of 16, which are one line,
+//! the 0 is as fast as a prefetch, and the 16th position is hardly ever missed.)
+//!
+//! `lazy` is libzstd's loop for lazy and lazy2 (`lazy.rt`, `lazy157.rt`) with `find` for its search. Nothing is
+//! proved of what the rows hold: a distance is tested to be in the input and the window, and each match is counted.
+
+use crate::fast::{append, catch_up, checked, extend, kept, read32, read64, same4, KEY4, KEY6};
+use crate::fresh::zeros;
+use crate::lazy::{count_first, high, least, low32};
+use crate::lazy157::repeat;
+use crate::matches::value_of;
+use core::slice::copy_chunk_at;
+use std::simd::prelude::SimdPartialEq;
+use std::simd::Simd;
+
+ghost {
+  from RattleAssembly.Mnemonics use
+    and, at, cmp, eax, imm, imul, indexed, inc, jae, jb, label, machine_code, mov,
+    prefetcht0, r10, r11, r11d, r8, r9, rax, rcx, rdi, rdx, ret, rsi, rsp, shl, shr, shrx
+};
+ghost { from Rattle.core.specs.Numbers.Bits use of_little_endian };
+ghost { from native.List use get_or };
+
+/// How many positions are hashed at once
+const AHEAD: usize = 32;
+/// After more bytes than this in which nothing was looked for, such as a long match's, only the last `TAIL` of them are
+/// put in the rows, beside those hashed already
+const GAP: usize = 64;
+const TAIL: usize = 16;
+/// How many of the last positions are put in the rows again when the key changes
+const BACK: usize = 1 << 17;
+/// Before a position after at least so many that aren't in the rows yet, `look` looks for runs.
+const RUN: usize = 16;
+/// A search stops this many bytes before the end of a block
+const MARGIN: usize = 8;
+
+#[derive(Drop)]
+pub struct Rows {
+    /// The words: each row's, from the last position to the first
+    pub table: Vec<u32>,
+    /// How many positions a row has: 8, 16 or 32
+    pub width: usize,
+    /// The number of rows less 1, all of its bits set
+    mask: usize,
+    /// How many bits of the hash are used: the row's number and the tag
+    bits: usize,
+    /// The hash's key, one of `fast.rt`'s
+    key: u64,
+    /// The hashes of the positions from `next` to `hashed`, by the position's lowest bits
+    hashes: [u32; 128],
+    hashed: usize,
+    /// The positions before it are in the rows, or passed over
+    next: usize,
+    /// The size of the window
+    window: usize,
+    /// How many positions of a row are tried
+    pub tries: usize,
+    ghost fits: {
+        (1 ≤ bits) × (bits ≤ 64) × (window < 2 ^ 24) × (width ≤ 32) × (length table ≡ (mask + 1) * width)
+    },
+}
+
+impl Rows {
+    /// Empty rows of 2^wide positions, 2^hlog in all but at least two rows, for a window of 2^wlog bytes
+    pub fn new(hlog: usize, wide: usize, wlog: usize, tries: usize) -> Rows
+        requires { (hlog ≤ 24) × (wide ≤ 5) × (wlog < 24) }
+    {
+        let log = if hlog > wide { hlog - wide } else { 1 };
+        // `look` stores in a smaller row before it loads from it, so that only the pages of rows in use are asked for
+        Rows {
+            table: if wide == 5 { zeros((1 << log) * (1 << wide)) } else { vec![0; (1 << log) * (1 << wide)] },
+            width: 1 << wide,
+            mask: (1 << log) - 1,
+            bits: log + 8,
+            key: KEY6,
+            hashes: [0; 128],
+            hashed: 0,
+            next: 0,
+            window: 1 << wlog,
+            tries,
+        }
+    }
+
+    /// The positions before `p` aren't put in the rows, if they aren't yet.
+    #[inline(always)]
+    pub fn pass(&mut self, p: usize)
+        ensures { self.new.width ≡ self.old.width }
+    {
+        if p > self.next {
+            self.next = p;
+        }
+        if p > self.hashed {
+            self.hashed = p;
+        }
+    }
+
+    /// Hashes by another key from now on. The last positions are put in the rows again, by it.
+    pub fn rekey(&mut self, data: &[u8], key: u64)
+        ensures { self.new.width ≡ self.old.width }
+    {
+        if key == self.key {
+            return;
+        }
+        self.key = key;
+        self.hashed = self.next;
+        match self.width {
+            8 => refill::<8>(data, self),
+            16 => refill::<16>(data, self),
+            32 => refill::<32>(data, self),
+            _ => (),
+        }
+    }
+
+    /// `rekey` for the hash of 4 bytes, when the rows are empty
+    pub fn start_short(&mut self)
+        ensures { self.new.width ≡ self.old.width }
+    {
+        self.key = KEY4;
+    }
+}
+
+#[inline(always)]
+pub fn load(t: &[u32], at: usize) -> Simd<u32, 8>
+    requires { at + 8 ≤ length t.now }
+{
+    Simd::from_array(copy_chunk_at(t, at))
+}
+
+#[inline(always)]
+pub fn store(t: &mut [u32], at: usize, v: Simd<u32, 8>)
+    requires { at + 8 ≤ length t.old }
+    ensures { length t.new ≡ length t.old }
+{
+    v.copy_to_slice(&mut t[at..at + 8]);
+}
+
+/// Where the hash's row starts. It masks the hash, which was made for a row there is, so that this needs no proof.
+#[inline(always)]
+fn row_of<const N: usize>(h: u32, mask: usize) -> usize
+    requires { (mask + 1) * N < 2 ^ 64 }
+    ensures { result + N ≤ (mask + 1) * N }
+{
+    ((h >> 8) as usize & mask) * N
+}
+
+/// The word of the position `p` with the hash
+#[inline(always)]
+fn word(p: usize, h: u32) -> u32 {
+    low32(p << 8) | h & 255
+}
+
+/// Moves the row's words by a place, the last one out of it, and puts `x` in the first.
+#[inline(always)]
+fn push<const N: usize>(t: &mut [u32], row: usize, x: u32)
+    requires { (8 ≤ N) × (N ≤ 32) × (row + N ≤ length t.old) }
+    ensures { length t.new ≡ length t.old }
+{
+    let mut i = N - 8;
+    'eights: while i >= 8 {
+        let v = load(t, row + i - 1);
+        store(t, row + i, v);
+        i -= 8;
+    }
+    let v = load(t, row).rotate_elements_right::<1>();
+    store(t, row, v);
+    t[row] = x;
+}
+
+/// `push` for the words of 8 positions with the same hash, of which `x` is the last's
+#[inline(always)]
+fn push8<const N: usize>(t: &mut [u32], row: usize, x: u32)
+    requires { (8 ≤ N) × (N ≤ 32) × (row + N ≤ length t.old) }
+    ensures { length t.new ≡ length t.old }
+{
+    let mut i = N - 8;
+    'eights: while i >= 8 {
+        let v = load(t, row + i - 8);
+        store(t, row + i, v);
+        i -= 8;
+    }
+    let before: Simd<u32, 8> = Simd::from_array([0, 256, 512, 768, 1024, 1280, 1536, 1792]);
+    store(t, row, Simd::splat(x) - before);
+}
+
+/// Puts the last `BACK` of the positions before `next` in the rows.
+#[inline(never)]
+fn refill<const N: usize>(data: &[u8], r: &mut Rows)
+    requires { (8 ≤ N) × (r.old.width ≡ N) }
+    ensures { r.new.width ≡ N }
+{
+    let (mask, bits, key, next) = (r.mask, r.bits, r.key, r.next);
+    let table = r.table.as_mut_slice();
+    let mut p = next.saturating_sub(BACK);
+    'back: while p < next && data.len() >= 8 && p <= data.len() - 8 {
+        let h = low32((read64(data, p).wrapping_mul(key) >> ((64 - bits) as u32)) as usize);
+        push::<N>(table, row_of::<N>(h, mask), word(p, h));
+        p += 1;
+    }
+}
+
+/// Whether the 8 positions from `p` have the hash; or false, if they aren't side by side in `hashes`
+#[inline(always)]
+fn alike(hashes: &[u32; 128], p: usize, h: u32) -> bool {
+    let i = p % 128;
+    i <= 120 && load(hashes, i).simd_eq(Simd::splat(h)).all()
+}
+
+/// Which places of the row have the tag of `x`
+#[inline(always)]
+fn hits<const N: usize>(t: &[u32], row: usize, x: u32) -> u64
+    requires { (N ≤ 32) × (row + N ≤ length t.now) }
+{
+    let mut found = 0;
+    let mut i = 0;
+    'eights: while i + 8 <= N {
+        let apart = Simd::splat(x) - load(t, row + i);
+        found |= (apart & Simd::splat(255)).simd_eq(Simd::splat(0)).to_bitmask() << i as u32;
+        i += 8;
+    }
+    found
+}
+
+/// `look`'s loop that hashes the positions before `to`, for rows of 32 positions, which are two of the processor's cache lines:
+/// it asks for both lines of each one's row, which Rattle can't.
+#[total]
+asm fn ahead(
+    data: &[u8],
+    table: &[u32],
+    hashes: &mut [u32; 128],
+    from: usize,
+    to: usize,
+    mask: usize,
+    shift: usize,
+    key: u64,
+)
+    requires { (from ≤ to) × (to + 7 ≤ length data.now) × (to ≤ from + 128) × (shift < 64) }
+    ensures {
+        let hash : ℕ → ℕ = λ k.
+            of_little_endian (take 8 (drop k data.now)) * key % 2 ^ 64 / 2 ^ shift % 2 ^ 32 in
+        ((k : ℕ) → from ≤ k → k < to → get_or hashes.new (k % 128) 0 ≡ hash k)
+        × ((j : ℕ) → j < 128 → ((k : ℕ) → from ≤ k → k < to → k % 128 ≢ j)
+            → get_or hashes.new j 0 ≡ get_or hashes.old j 0)
+    }
+    for "x86-64-v3" {
+        machine_code [
+            mov rsi (at rsp 16), mov rcx (at rsp 24), mov r10 (at rsp 32),
+            cmp r9 (at rsp 8), jae 1,
+            label 0,
+            mov rax (indexed rdi r9 1 0), imul rax r10, shrx rax rax rcx,
+            mov r11 r9, and r11 (imm 127), mov (indexed r8 r11 4 0) eax,
+            shr eax 8, and rax rsi, shl rax 7,
+            prefetcht0 (indexed rdx rax 1 0), prefetcht0 (indexed rdx rax 1 64),
+            inc r9, cmp r9 (at rsp 8), jb 0,
+            label 1, ret
+        ]
+    }
+{
+    let mut i = from;
+    while i < to {
+        hashes[i % 128] = ((read64(data, i).wrapping_mul(key) >> shift as u32) % 4294967296) as u32;
+        i += 1;
+    }
+}
+
+/// Puts the positions before `p` in the rows. Gives where p's row starts, p's word, and which places of the row have
+/// its tag.
+#[inline(always)]
+pub fn look<const N: usize>(data: &[u8], p: usize, end: usize, r: &mut Rows) -> (usize, u32, u64)
+    requires { (p + 8 ≤ end) × (end ≤ length data.now) × (8 ≤ N) × (r.old.width ≡ N) }
+    ensures { (result.0 + N ≤ length r.new.table) × (r.new.width ≡ N) }
+{
+    let (mask, bits, key) = (r.mask, r.bits, r.key);
+    let mut next = r.next;
+    let mut hashed = r.hashed;
+    let table = r.table.as_mut_slice();
+    if p.saturating_sub(next) > GAP {
+        'hashed: while next < hashed {
+            let h = r.hashes[next % 128];
+            push::<N>(table, row_of::<N>(h, mask), word(next, h));
+            next += 1;
+        }
+        next = p - TAIL;
+        hashed = next;
+    }
+    if hashed <= p {
+        let to = if end - p > 8 + AHEAD { p + AHEAD } else { end - 7 };
+        if N == 32 && hashed < to && to - hashed <= 128 {
+            ahead(data, table, &mut r.hashes, hashed, to, mask, 64 - bits, key);
+            hashed = to;
+        }
+        'hash: while hashed < to {
+            let h = low32((read64(data, hashed).wrapping_mul(key) >> ((64 - bits) as u32)) as usize);
+            r.hashes[hashed % 128] = h;
+            table[row_of::<N>(h, mask) + N - 1] = 0;
+            hashed += 1;
+        }
+    }
+    if p.saturating_sub(next) >= RUN {
+        // In a run of one byte, or of few, each `push` would wait for the one before.
+        'runs: while p.saturating_sub(next) >= 8 {
+            let h = r.hashes[next % 128];
+            if r.hashes[(next + 1) % 128] == h && alike(&r.hashes, next, h) {
+                push8::<N>(table, row_of::<N>(h, mask), word(next + 7, h));
+                next += 8;
+            } else {
+                push::<N>(table, row_of::<N>(h, mask), word(next, h));
+                next += 1;
+            }
+        }
+    }
+    'insert: while next < p {
+        let h = r.hashes[next % 128];
+        push::<N>(table, row_of::<N>(h, mask), word(next, h));
+        next += 1;
+    }
+    r.next = next;
+    r.hashed = hashed;
+    let h = r.hashes[p % 128];
+    let row = row_of::<N>(h, mask);
+    let x = word(p, h);
+    (row, x, hits::<N>(table, row, x))
+}
+
+/// The longest match at `p` among the positions in its row, if it is longer than `least`, and how far back it is; or
+/// a length of 3
+#[inline(always)]
+fn find<const N: usize>(data: &[u8], p: usize, end: usize, least: usize, r: &mut Rows) -> (usize, usize)
+    requires { (p + 8 ≤ end) × (end ≤ length data.now) × (3 ≤ least) × (8 ≤ N) × (r.old.width ≡ N) }
+    ensures {
+        3 < result.0 → (1 ≤ result.1) × (result.1 ≤ p) × (result.1 < 2 ^ 32) × (p + result.0 ≤ end)
+            × specs.Repeats data.now p result.1 result.0
+    }
+    ensures same { r.new.width ≡ r.old.width }
+{
+    let (row, x, places) = look::<N>(data, p, end, r);
+    let table = r.table.as_slice();
+    let span = if p > r.window { r.window } else { p };
+    let first = read64(data, p);
+    let mut hits = places;
+    let mut left = r.tries;
+    let mut best = if least < end - p { least } else { 3 };
+    let mut far = 0;
+    // a longer match has the best one's last 3 bytes and the byte after
+    let mut want = read32(data, p + best - 3);
+    'hits: while left > 0 && hits != 0 {
+        left -= 1;
+        let d = (x.wrapping_sub(table[row + hits.trailing_zeros() as usize % N]) >> 8) as usize;
+        hits &= hits - 1;
+        if d == 0 || d > span {
+            break 'hits;
+        }
+        if read32(data, p - d + best - 3) == want {
+            let n = count_first(data, p - d, p, end, first);
+            if n > best {
+                best = n;
+                far = d;
+                if p + n == end {
+                    break 'hits;
+                }
+                want = read32(data, p + n - 3);
+            }
+        }
+    }
+    if far == 0 {
+        return (3, 0);
+    }
+    (best, far)
+}
+
+/// `find`, out of line, for `better`
+#[inline(never)]
+fn find_apart<const N: usize>(data: &[u8], p: usize, end: usize, least: usize, r: &mut Rows) -> (usize, usize)
+    requires { (p + 8 ≤ end) × (end ≤ length data.now) × (3 ≤ least) × (8 ≤ N) × (r.old.width ≡ N) }
+    ensures {
+        3 < result.0 → (1 ≤ result.1) × (result.1 ≤ p) × (result.1 < 2 ^ 32) × (p + result.0 ≤ end)
+            × specs.Repeats data.now p result.1 result.0
+    }
+    ensures same { r.new.width ≡ r.old.width }
+{
+    find::<N>(data, p, end, least, r)
+}
+
+/// `lazy.rt`'s: the longest match at `ip` in the rows, and whether it saves more than the one found so
+/// far, by more than `edge`
+#[inline(always)]
+fn longer<const N: usize>(
+    data: &[u8],
+    ip: usize,
+    end: usize,
+    edge: usize,
+    found: (usize, usize, usize, usize),
+    r: &mut Rows,
+) -> ((usize, usize, usize, usize), bool)
+    requires {
+        (ip + 8 ≤ end) × (end ≤ length data.now) × (end ≤ ip + 131072) × (edge ≤ 7) × (found.2 ≤ 131072)
+        × (found.3 ≤ 63) × (8 ≤ N) × (r.old.width ≡ N)
+    }
+    ensures { result.1 ≡ true → specs.Found data.now ip end result.0 }
+    ensures same { r.new.width ≡ r.old.width }
+{
+    let (m, d) = find_apart::<N>(data, ip, end, least(found, edge), r);
+    if m < 4 {
+        return (found, false);
+    }
+    let cost = high(d + 3);
+    ((ip, d, m, cost), m * 4 + found.3 > found.2 * 4 + edge + cost)
+}
+
+/// The match found at `ip0`, or a better one that starts later: libzstd's loop for lazy and, if
+/// `twice`, lazy2
+#[inline(never)]
+fn better<const N: usize>(
+    data: &[u8],
+    ip0: usize,
+    end: usize,
+    off1: usize,
+    twice: bool,
+    first: (usize, usize, usize, usize),
+    r: &mut Rows,
+) -> (usize, usize, usize, usize)
+    requires {
+        (end ≤ length data.now) × (end ≤ ip0 + 131072) × (off1 ≤ ip0) × (off1 < 2 ^ 32) × (8 ≤ N) × (r.old.width ≡ N)
+    }
+    requires found { specs.Found data.now ip0 end first }
+    ensures { specs.Found data.now ip0 end result }
+    ensures same { r.new.width ≡ r.old.width }
+{
+    let mut ip = ip0;
+    let mut found = first;
+    'deeper: while ip + MARGIN < end {
+        ip += 1;
+        found = repeat(data, ip, end, off1, 3, found);
+        let (next, better) = longer::<N>(data, ip, end, 4, found, r);
+        if better {
+            found = next;
+            continue 'deeper;
+        }
+        if !twice || ip + MARGIN >= end {
+            return found;
+        }
+        ip += 1;
+        found = repeat(data, ip, end, off1, 4, found);
+        let (next, better) = longer::<N>(data, ip, end, 7, found, r);
+        if !better {
+            return found;
+        }
+        found = next;
+    }
+    found
+}
+
+/// The match that libzstd's loop takes at `ip`: the best of a repeat of `off1` at the next byte, of the longest in the
+/// rows, and of those that `better` finds after them. One from the rows is moved back while it can be, not before
+/// `anchor`. Where it starts, how far back it is, how long, and whether it came from the rows; or a length of 0.
+#[inline(always)]
+fn choose<const N: usize>(
+    data: &[u8],
+    ip: usize,
+    end: usize,
+    off1: usize,
+    twice: bool,
+    anchor: usize,
+    r: &mut Rows,
+) -> (usize, usize, usize, bool)
+    requires {
+        (anchor ≤ ip) × (ip + 9 ≤ end) × (end ≤ length data.now) × (end ≤ ip + 131072) × (off1 ≤ ip)
+        × (off1 < 2 ^ 32) × (8 ≤ N) × (r.old.width ≡ N)
+    }
+    ensures {
+        0 < result.2 → (anchor ≤ result.0) × (1 ≤ result.1) × (result.1 ≤ result.0) × (result.1 < 2 ^ 32)
+            × (ip + 4 ≤ result.0 + result.2) × (result.0 + result.2 ≤ end)
+            × specs.Repeats data.now result.0 result.1 result.2
+    }
+    ensures same { r.new.width ≡ r.old.width }
+{
+    let mut n = 0;
+    if off1 > 0 && same4(data, ip + 1 - off1, ip + 1) {
+        n = extend(data, ip + 1, ip + 1 - off1, 4, end);
+    }
+    let (m, d) = find::<N>(data, ip, end, 3, r);
+    let mut found = (ip + 1, off1, n, 0);
+    if m > 3 && m > n {
+        found = (ip, d, m, high(d + 3));
+    } else if n == 0 {
+        return (ip, 0, 0, false);
+    }
+    let (s, d, m, cost) = better::<N>(data, ip, end, off1, twice, found, r);
+    if cost == 0 {
+        return (s, d, m, false);
+    }
+    let (q, _, n) = catch_up(data, s, s - d, m, anchor, 0);
+    (q, d, n, true)
+}
+
+/// The same as `lazy.rt`'s `lazy` for lazy and, if `twice`, lazy2, by rows of `N` positions
+#[inline(never)]
+pub fn lazy<const N: usize>(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    r: &mut Rows,
+    twice: bool,
+    offsets: (usize, usize),
+    rep: (usize, usize, usize),
+) -> (Vec<u8>, Vec<(usize, usize, usize)>, (usize, usize, usize), (usize, usize))
+    requires { (start ≤ end) × (end ≤ length data.now) × (end - start ≤ 131072) × (8 ≤ N) × (r.old.width ≡ N) }
+    ensures { specs.Executes data.now start end rep result.2 result.0 result.1 }
+{
+    let mut lits = Vec::with_capacity(131072);
+    let mut seqs = Vec::with_capacity(16384);
+    let mut reps = rep;
+    let mut anchor = start;
+    let mut ip = if start == 0 { 1 } else { start };
+    let (mut off1, mut off2, saved) = checked(ip, r.window, offsets);
+    'search: while ip + MARGIN < end {
+        let (p, d, m, from_rows) = choose::<N>(data, ip, end, off1, twice, anchor, r);
+        if m == 0 {
+            // further and further, the longer no match is found; once by more than 8 bytes, what is passed over isn't put
+            // in the rows
+            let step = ((ip - anchor) >> 8) + 1;
+            ip += step;
+            if step > 8 {
+                r.pass(ip);
+            }
+            continue 'search;
+        }
+        if from_rows {
+            off2 = off1;
+            off1 = d;
+        }
+        append(&mut lits, data, anchor, p);
+        let (ov, after) = value_of::<false>(d, p - anchor, reps, from_rows);
+        seqs.push((p - anchor, ov, m));
+        reps = after;
+        ip = p + m;
+        anchor = ip;
+        // Repeated_Offset2 right after the match, as long as it goes on
+        'again: while ip + MARGIN <= end && off2 > 0 && same4(data, ip - off2, ip) {
+            let n = extend(data, ip, ip - off2, 4, end);
+            let swapped = off2;
+            off2 = off1;
+            off1 = swapped;
+            let (ov, after) = value_of::<false>(off1, 0, reps, false);
+            seqs.push((0, ov, n));
+            reps = after;
+            ip += n;
+            anchor = ip;
+        }
+    }
+    lits.extend_from_slice(&data[anchor..end]);
+    (lits, seqs, reps, kept(off1, off2, saved))
+}

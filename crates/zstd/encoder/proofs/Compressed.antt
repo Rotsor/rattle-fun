@@ -66,19 +66,19 @@ compressed-content code tables source start end before after head tail lits seqs
     (code', new, rw (read_lits, read, runs) refl)
 
 -- 3.1.1.2: a Compressed_Block's header has Last_Block, Block_Type 2 and Block_Size.
-pub compressed-block : (s : State) (out content rest : List ℕ) (last : Bool) (v n : ℕ) (t : State) (out' : List ℕ)
+pub compressed-block : (most : ℕ) (s : State) (out content rest : List ℕ) (last : Bool) (v n : ℕ) (t : State) (out' : List ℕ)
     → ((last ≡ true) × (v ≡ 1)) ⊎ ((last ≡ false) × (v ≡ 0))
-    → length content ≡ n → n ≤ room
-    → compressed content room s out ≡ some (t, out')
-    → block room (s, out) (little_endian 3 (v + 4 + 8 * n) ++ content ++ rest) ≡ some (turn last (t, out'), rest)
+    → length content ≡ n → n ≤ most → most ≤ 131072
+    → compressed content most s out ≡ some (t, out')
+    → block most (s, out) (little_endian 3 (v + 4 + 8 * n) ++ content ++ rest) ≡ some (turn last (t, out'), rest)
 unfolding and_then if◌then◌else◌ number bytes little_endian with
-compressed-block s out content rest last v n t out' which len few inner =
+compressed-block most s out content rest last v n t out' which len few under inner =
     let small : v ≤ 1 = elim which [ inl w ↦ omega w.1 | inr w ↦ omega w.1 ] in
     let header = v + 4 + 8 * n in
-    let read = number-little_endian 3 header (content ++ rest) (omega (small, few)) in
+    let read = number-little_endian 3 header (content ++ rest) (omega (small, few, under)) in
     let size : header / 2 ^ 3 ≡ n = omega small in
     let kind : header / 2 % 4 ≡ 2 = omega small in
-    let fits : (n ≤? room) ≡ true = grind few in
+    let fits : (n ≤? most) ≡ true = grind few in
     let body : bytes n (content ++ rest) ≡ some (content, rest) = rw len at (bytes-front content rest) in
     elim which [
       | inl w ↦
@@ -108,5 +108,5 @@ compressed-step source start end last v before after head tail lits seqs which f
         let shape : ((block_header ++ head) ++ tail) ++ rest ≡ (block_header ++ content) ++ rest =
             rw (append_assoc block_header head tail) refl in
         rw shape
-          (compressed-block (code, tables, recent before) (take start source) content rest last v
-             (length head + length tail) (code', tables', recent after) (take end source) which len fits inner))
+          (compressed-block room (code, tables, recent before) (take start source) content rest last v
+             (length head + length tail) (code', tables', recent after) (take end source) which len fits omega inner))

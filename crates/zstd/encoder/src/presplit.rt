@@ -1,0 +1,165 @@
+//! Where libzstd 1.5.7 ends a block before 128 KiB, since the bytes change their nature: `split` is
+//! `ZSTD_splitBlock` of `lib/compress/zstd_preSplit.c`. That file is
+//! Copyright (c) Meta Platforms, Inc. and affiliates, all rights reserved, under the BSD license of libzstd's
+//! `LICENSE`.
+//!
+//! It compares counts of bytes. Of the result it is proved only that it is a block's size.
+
+use core::slice::copy_chunk_at;
+use std::simd::prelude::SimdUint;
+use std::simd::Simd;
+
+use crate::levels::{BTOPT, BTULTRA2, DOUBLE_FAST, FAST, GREEDY, LAZY};
+
+/// CHUNKSIZE
+const CHUNK: usize = 8 << 10;
+/// SEGMENT_SIZE
+const SEGMENT: usize = 512;
+const KNUTH: u32 = 0x9e3779b9;
+
+/// The size of the block that starts at `start`, where at least 128 KiB are left
+pub fn split(data: &[u8], start: usize, strategy: usize) -> usize
+    requires { start + 131072 ≤ length data.now }
+    ensures { (0 < result) × (result ≤ 131072) }
+{
+    if strategy == FAST {
+        borders(data, start)
+    } else if strategy == DOUBLE_FAST {
+        chunks::<43, 8, 256>(data, start)
+    } else if strategy == GREEDY || strategy == LAZY {
+        chunks::<11, 9, 512>(data, start)
+    } else if strategy >= BTOPT && strategy <= BTULTRA2 {
+        all_chunks(data, start)
+    } else {
+        chunks::<5, 10, 1024>(data, start)
+    }
+}
+
+/// ZSTD_splitBlock_fromBorders: 128, 64, 32 or 96 KiB, by the first, the last and the middle 512 bytes
+fn borders(data: &[u8], start: usize) -> usize
+    requires { start + 131072 ≤ length data.now }
+    ensures { (0 < result) × (result ≤ 131072) }
+{
+    let first = counts(&data[start..start + SEGMENT]);
+    let last = counts(&data[start + 131072 - SEGMENT..start + 131072]);
+    if apart(&first, &last, 1) * 512 < 512 * 512 * 14 / 16 {
+        return 131072;
+    }
+    let middle = counts(&data[start + 65536 - SEGMENT / 2..start + 65536 + SEGMENT / 2]);
+    let from_first = apart(&first, &middle, 1) * 512;
+    let from_last = apart(&last, &middle, 1) * 512;
+    if from_first.abs_diff(from_last) < 512 * 512 / 3 {
+        65536
+    } else if from_first > from_last {
+        32768
+    } else {
+        98304
+    }
+}
+
+/// HIST_add: how often each byte occurs
+fn counts(bytes: &[u8]) -> [u16; 256] {
+    let mut counts = [0u16; 256];
+    'bytes: for &byte in bytes {
+        counts[byte as usize] = counts[byte as usize].wrapping_add(1);
+    }
+    counts
+}
+
+/// ZSTD_splitBlock_byChunks: the first multiple of 8 KiB whose next 8 KiB differ too much from all before them, by a
+/// sample of the bytes, or pairs of bytes, one every `RATE`, counted by a hash of 2^`LOG` = `SIZE` values; the more, the fewer there are
+/// before them
+fn chunks<const RATE: usize, const LOG: usize, const SIZE: usize>(data: &[u8], start: usize) -> usize
+    requires { (start + 131072 ≤ length data.now) × (5 ≤ RATE) × (RATE ≤ 43) × (8 ≤ LOG) × (LOG ≤ 10) × (SIZE ≡ 2 ^ LOG) }
+    ensures { (0 < result) × (result ≤ 131072) }
+{
+    let events = (CHUNK - 1) / RATE;
+    let mut past = sample::<RATE, LOG, SIZE>(&data[start..start + CHUNK]);
+    'chunks: for i in 1..16 {
+        let new = sample::<RATE, LOG, SIZE>(&data[start + i * CHUNK..start + i * CHUNK + CHUNK]);
+        // Before this chunk there are i others. A sample has one more than `events`, which is what libzstd counts.
+        let penalty = if i < 4 { 4 - i } else { 0 };
+        if apart(&past, &new, i as u16) * events >= i * events * events * (14 + penalty) / 16 {
+            return i * CHUNK;
+        }
+        add(&mut past, &new);
+    }
+    131072
+}
+
+/// ZSTD_recordFingerprint: counts each `RATE`th byte of a chunk, up to its last but one, for a `LOG` of 8, and
+/// else a hash of it and the next
+fn sample<const RATE: usize, const LOG: usize, const SIZE: usize>(chunk: &[u8]) -> [u16; SIZE]
+    requires { (length chunk.now ≡ 8192) × (5 ≤ RATE) × (RATE ≤ 43) × (8 ≤ LOG) × (LOG ≤ 10) × (SIZE ≡ 2 ^ LOG) }
+{
+    let mut counts = [0u16; SIZE];
+    let mut p = 0;
+    'bytes: while p < 8191 {
+        let pair = u16::from_le_bytes(copy_chunk_at(chunk, p));
+        let event = if LOG == 8 { pair as usize } else { (pair as u32).wrapping_mul(KNUTH) as usize >> (32 - LOG as u32) };
+        counts[event % SIZE] = counts[event % SIZE].wrapping_add(1);
+        p += RATE;
+    }
+    counts
+}
+
+/// How far the counts `a` are from `times` the counts `b`, all together; which is libzstd's fpDistance by the number of bytes in `b`,
+/// if there are `times` as many in `a`
+fn apart<const SIZE: usize>(a: &[u16; SIZE], b: &[u16; SIZE], times: u16) -> usize
+    ensures { result < 65536 }
+{
+    let mut sum: Simd<u16, 8> = Simd::splat(0);
+    let times: Simd<u16, 8> = Simd::splat(times);
+    'eights: for s in 0..SIZE / 8 {
+        let x: Simd<u16, 8> = Simd::from_slice(&a[8 * s..8 * s + 8]);
+        let y: Simd<u16, 8> = Simd::from_slice(&b[8 * s..8 * s + 8]);
+        sum += x.abs_diff(y * times);
+    }
+    sum.reduce_sum() as usize
+}
+
+/// Adds the counts to those before
+fn add<const SIZE: usize>(past: &mut [u16; SIZE], new: &[u16; SIZE]) {
+    'eights: for s in 0..SIZE / 8 {
+        let x: Simd<u16, 8> = Simd::from_slice(&past[8 * s..8 * s + 8]);
+        let y: Simd<u16, 8> = Simd::from_slice(&new[8 * s..8 * s + 8]);
+        (x + y).copy_to_slice(&mut past[8 * s..8 * s + 8]);
+    }
+}
+
+/// `chunks` for the optimal parsers, with every pair of bytes: its sums need more than 16 bits
+fn all_chunks(data: &[u8], start: usize) -> usize
+    requires { start + 131072 ≤ length data.now }
+    ensures { (0 < result) × (result ≤ 131072) }
+{
+    let events = CHUNK - 1;
+    let mut past = [0u32; 1024];
+    pairs(&data[start..start + CHUNK], &mut past);
+    'chunks: for i in 1..16 {
+        let mut new = [0u32; 1024];
+        pairs(&data[start + i * CHUNK..start + i * CHUNK + CHUNK], &mut new);
+        let penalty = if i < 4 { 4 - i } else { 0 };
+        let mut sum: u32 = 0;
+        'values: for s in 0..1024 {
+            sum = sum.wrapping_add(past[s].abs_diff(new[s].wrapping_mul(i as u32)));
+        }
+        if sum as usize * events >= i * events * events * (14 + penalty) / 16 {
+            return i * CHUNK;
+        }
+        'add: for s in 0..1024 {
+            past[s] = past[s].wrapping_add(new[s]);
+        }
+    }
+    131072
+}
+
+/// ZSTD_recordFingerprint with each pair of bytes
+fn pairs(chunk: &[u8], counts: &mut [u32; 1024])
+    requires { length chunk.now ≡ 8192 }
+{
+    'bytes: for p in 0..8191 {
+        let pair = u16::from_le_bytes(copy_chunk_at(chunk, p));
+        let event = (pair as u32).wrapping_mul(KNUTH) as usize >> 22;
+        counts[event % 1024] = counts[event % 1024].wrapping_add(1);
+    }
+}

@@ -1,0 +1,341 @@
+//! libzstd 1.5.7's two fastest searches, ported tie-break for tie-break: `fast` is
+//! `ZSTD_compressBlock_fast_noDict_generic` (`lib/compress/zstd_fast.c`) and `double_fast` is
+//! `ZSTD_compressBlock_doubleFast_noDict_generic` (`lib/compress/zstd_double_fast.c`), as one call of
+//! `ZSTD_compress` runs them. Those files are Copyright (c) Meta Platforms, Inc. and affiliates, all rights
+//! reserved, under the BSD license of libzstd's `LICENSE`.
+//!
+//! They differ from 1.4.8's (`fast.rt`, which has what both use, and says what is proved and why) in the
+//! way from a match to the next (`fly`, `double_fly`). It has the hashes and the tables' entries of the positions
+//! ahead at hand before it needs them, and it steps further every 128 or 256 bytes, counted from where it starts, where
+//! 1.4.8's step follows the distance from the last match. A match may start from the lowest position of the
+//! window here, except for position 0, which the tables never hold: so the bound for candidates is `least`, and
+//! `lowest`, one more, is the one for moving a match back.
+
+use crate::fast::{catch_up, coded, extend, hash, lowest_of, place, same4, same8, second_of, KEY8};
+use std::slot::Slots;
+
+ghost { from native.List use drop, take };
+
+/// The highest position that a candidate has to be above, for the lowest position of the window
+#[inline(always)]
+fn least_of(lowest: usize) -> usize {
+    if lowest > 0 { lowest - 1 } else { 0 }
+}
+
+/// From `ip0` on, the next match that the fast search finds before `end`: Repeated_Offset1 ahead, or a byte
+/// before; else a table's entry, caught up. Where it starts, where from, how many bytes are known to repeat, whether
+/// it came from a table, and the position it was found at; or a length of 0. It starts with a step of `first`, or of 2 if not `LEAPS`.
+#[inline(always)]
+fn fly<const LEAPS: bool>(
+    data: &[u8],
+    from: usize,
+    end: usize,
+    table: &mut [u32],
+    hlog: usize,
+    key: u64,
+    off1: usize,
+    anchor: usize,
+    lowest: usize,
+    first: usize,
+) -> (usize, usize, usize, bool, usize)
+    requires {
+        (2 ≤ first) × (first ≤ 131073) × (anchor ≤ from) × (from < 2 ^ 33) × (end ≤ length data.now) × (length data.now < 2 ^ 32) × (1 ≤ hlog) × (hlog ≤ 32)
+        × (length table.old ≡ 2 ^ hlog)
+    }
+    requires earlier { (1 ≤ off1) × (off1 ≤ from) × specs.Below table.old from × specs.Below table.old end }
+    ensures size { length table.new ≡ 2 ^ hlog }
+    ensures earlier { specs.Below table.new end × (0 < result.2 → specs.Below table.new (result.0 + result.2)) }
+    ensures found {
+        0 < result.2 → (result.1 < result.0) × (anchor ≤ result.0) × (4 ≤ result.2)
+            × (from ≤ result.4) × (result.4 + 4 ≤ result.0 + result.2) × (result.0 + result.2 ≤ end)
+            × specs.Repeats data.now result.0 (result.0 - result.1) result.2
+    }
+    ensures repeat { 0 < result.2 → result.3 ≡ false → (anchor < result.0) × (result.0 - result.1 ≡ off1) }
+{
+    let mut ip0 = from;
+    // so that the levels above 0 are compiled for theirs, which is worth 2 to 3% at levels 1 and 2
+    let begin = if LEAPS { first } else { 2 };
+    let mut ip2 = from + begin;
+    if ip2 + 9 >= end {
+        return (from, from, 0, false, from);
+    }
+    let least = least_of(lowest);
+    let mut step = begin;
+    let mut next = from + 128;
+    let mut h0 = hash(data, ip0, key, hlog);
+    let mut h1 = hash(data, ip0 + 1, key, hlog);
+    let mut m0 = table[h0] as usize;
+    'ahead: while ip2 + 9 < end {
+        table[h0] = ip0 as u32;
+        if same4(data, ip2 - off1, ip2) {
+            table[h1] = (ip0 + 1) as u32;
+            if data[ip2 - 1] == data[ip2 - 1 - off1] {
+                return (ip2 - 1, ip2 - 1 - off1, 5, false, ip0);
+            }
+            return (ip2, ip2 - off1, 4, false, ip0);
+        }
+        // the entry for the next position, read before that position is put in
+        let m1 = table[h1] as usize;
+        table[h1] = (ip0 + 1) as u32;
+        if same4(data, m0, ip0) && m0 > least {
+            let (p, c, m) = catch_up(data, ip0, m0, 4, anchor, lowest);
+            return (p, c, m, true, ip0);
+        }
+        let h2 = hash(data, ip2, key, hlog);
+        if same4(data, m1, ip0 + 1) && m1 > least {
+            if step <= 4 {
+                table[h2] = ip2 as u32;
+            }
+            let (p, c, m) = catch_up(data, ip0 + 1, m1, 4, anchor, lowest);
+            return (p, c, m, true, ip0 + 1);
+        }
+        m0 = table[h2] as usize;
+        h0 = h2;
+        h1 = hash(data, ip2 + 1, key, hlog);
+        ip0 = ip2;
+        ip2 = ip0 + step;
+        if ip2 >= next {
+            step += 1;
+            next = next.wrapping_add(128);
+        }
+    }
+    (ip0, ip0, 0, false, ip0)
+}
+
+/// The literals and sequences of the bytes from `start` to `end`, and the decoder's two most recent
+/// offsets after them, from `offsets` before, as `fast::fast` gives them for 1.4.8. `first` is 2 at levels 1 to 3, and N + 1
+/// at level -N; `LEAPS` is false if it is 2.
+#[inline(never)]
+pub fn fast<const LEAPS: bool>(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    table: &mut [u32],
+    hlog: usize,
+    key: u64,
+    wlog: usize,
+    offsets: (usize, usize),
+    first: usize,
+) -> (Vec<u8>, Vec<(usize, usize, usize)>, (usize, usize))
+    requires {
+        (2 ≤ first) × (first ≤ 131073) × (start ≤ end) × (end ≤ length data.now) × (end - start ≤ 131072) × (length data.now < 2 ^ 32)
+        × (1 ≤ hlog) × (hlog ≤ 32) × (length table.old ≡ 2 ^ hlog) × (wlog ≤ 32)
+    }
+    requires earlier { specs.Below table.old start }
+    requires offsets { (1 ≤ offsets.0) × ((offsets.0 ≤ start) ⊎ (offsets.0 ≡ 1)) }
+    ensures earlier { specs.Below table.new end }
+    ensures {
+        (third : ℕ) → (after : ℕ)
+            × specs.Executes data.now start end (offsets.0, offsets.1, third) (result.2.0, result.2.1, after) result.0 result.1
+    }
+{
+    let mut lits: Slots<u8> = Slots::with_capacity(131104);
+    let mut nl = 0;
+    let mut seqs: Slots<(usize, usize, usize)> = Slots::with_capacity(32769);
+    let mut ns = 0;
+    let mut anchor = start;
+    let window = 1usize << wlog;
+    let lowest = lowest_of(end, window);
+    let mut ip0 = if start == lowest || start == 0 { start + 1 } else { start };
+    let mut off1 = offsets.0;
+    let (mut off2, saved) = second_of(ip0, window, offsets.1);
+    'search: loop {
+        let (p, c, m, from_table, current0) = fly::<LEAPS>(data, ip0, end, table, hlog, key, off1, anchor, lowest, first);
+        if m == 0 {
+            nl = place(&mut lits, nl, data, anchor, end);
+            return (lits.into_vec(nl), seqs.into_vec(ns), (off1, if off2 > 0 { off2 } else { saved }));
+        }
+        if from_table {
+            off2 = off1;
+            off1 = p - c;
+        }
+        let ml = extend(data, p, c, m, end);
+        nl = place(&mut lits, nl, data, anchor, p);
+        seqs.put(ns, (p - anchor, coded(p - c, from_table), ml));
+        ns += 1;
+        ip0 = p + ml;
+        anchor = ip0;
+        if ip0 + 8 <= end {
+            table[hash(data, current0 + 2, key, hlog)] = (current0 + 2) as u32;
+            table[hash(data, ip0 - 2, key, hlog)] = (ip0 - 2) as u32;
+            // Repeated_Offset2 right after the match, as long as it goes on
+            'again: while ip0 + 8 <= end && same4(data, ip0 - off2, ip0) && off2 > 0 {
+                let r = extend(data, ip0, ip0 - off2, 4, end);
+                let swapped = off2;
+                off2 = off1;
+                off1 = swapped;
+                table[hash(data, ip0, key, hlog)] = ip0 as u32;
+                seqs.put(ns, (0, 1, r));
+                ns += 1;
+                ip0 += r;
+                anchor = ip0;
+            }
+        }
+    }
+}
+
+/// From `from` on, the next match that the double fast search finds before `end`: Repeated_Offset1 a byte
+/// ahead; else the long table's entry; else, if the small table's entry has the same 4 bytes, the longer of it and the long
+/// table's entry for the next position; each from a table caught up. As `fly`.
+#[inline(always)]
+fn double_fly(
+    data: &[u8],
+    from: usize,
+    end: usize,
+    long: &mut [u32],
+    hlog: usize,
+    small: &mut [u32],
+    slog: usize,
+    key: u64,
+    off1: usize,
+    anchor: usize,
+    lowest: usize,
+) -> (usize, usize, usize, bool, usize)
+    requires {
+        (anchor ≤ from) × (from < 2 ^ 33) × (end ≤ length data.now) × (length data.now < 2 ^ 32) × (1 ≤ hlog) × (hlog ≤ 32)
+        × (length long.old ≡ 2 ^ hlog) × (1 ≤ slog) × (slog ≤ 32) × (length small.old ≡ 2 ^ slog)
+    }
+    requires earlier {
+        (1 ≤ off1) × (off1 ≤ from) × specs.Below long.old from × specs.Below long.old end
+        × specs.Below small.old from × specs.Below small.old end
+    }
+    ensures size { (length long.new ≡ 2 ^ hlog) × (length small.new ≡ 2 ^ slog) }
+    ensures earlier {
+        specs.Below long.new end × specs.Below small.new end
+        × (0 < result.2 → specs.Below long.new (result.0 + result.2) × specs.Below small.new (result.0 + result.2))
+    }
+    ensures found {
+        0 < result.2 → (result.1 < result.0) × (anchor ≤ result.0) × (4 ≤ result.2)
+            × (from ≤ result.4) × (result.4 + 4 ≤ result.0 + result.2) × (result.0 + result.2 ≤ end)
+            × specs.Repeats data.now result.0 (result.0 - result.1) result.2
+    }
+    ensures repeat { 0 < result.2 → result.3 ≡ false → (anchor < result.0) × (result.0 - result.1 ≡ off1) }
+{
+    let mut ip = from;
+    let mut ip1 = from + 1;
+    if ip1 + 8 > end {
+        return (from, from, 0, false, from);
+    }
+    let least = least_of(lowest);
+    let mut step = 1;
+    let mut next = from + 256;
+    let mut hl0 = hash(data, ip, KEY8, hlog);
+    let mut il0 = long[hl0] as usize;
+    'ahead: while ip1 + 8 <= end {
+        let hs0 = hash(data, ip, key, slog);
+        let is0 = small[hs0] as usize;
+        long[hl0] = ip as u32;
+        small[hs0] = ip as u32;
+        if same4(data, ip + 1 - off1, ip + 1) {
+            return (ip + 1, ip + 1 - off1, 4, false, ip);
+        }
+        let hl1 = hash(data, ip1, KEY8, hlog);
+        if same8(data, il0, ip) && il0 > least {
+            if step < 4 {
+                long[hl1] = ip1 as u32;
+            }
+            let (p, c, m) = catch_up(data, ip, il0, 8, anchor, lowest);
+            return (p, c, m, true, ip);
+        }
+        let il1 = long[hl1] as usize;
+        if same4(data, is0, ip) && is0 > least {
+            if step < 4 {
+                long[hl1] = ip1 as u32;
+            }
+            let short = extend(data, ip, is0, 4, end);
+            if same8(data, il1, ip1) && il1 > lowest {
+                let longer = extend(data, ip1, il1, 8, end);
+                if longer > short {
+                    let (p, c, m) = catch_up(data, ip1, il1, longer, anchor, lowest);
+                    return (p, c, m, true, ip);
+                }
+            }
+            let (p, c, m) = catch_up(data, ip, is0, short, anchor, lowest);
+            return (p, c, m, true, ip);
+        }
+        if ip1 >= next {
+            step += 1;
+            next = next.wrapping_add(256);
+        }
+        ip = ip1;
+        ip1 += step;
+        hl0 = hl1;
+        il0 = il1;
+    }
+    (ip, ip, 0, false, ip)
+}
+
+/// The same as `fast` by ZSTD_compressBlock_doubleFast, with a long table of 2^hlog entries for
+/// hashes of 8 bytes, and a small one of 2^slog for hashes of `key`
+#[inline(never)]
+pub fn double_fast(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    long: &mut [u32],
+    hlog: usize,
+    small: &mut [u32],
+    slog: usize,
+    key: u64,
+    wlog: usize,
+    offsets: (usize, usize),
+) -> (Vec<u8>, Vec<(usize, usize, usize)>, (usize, usize))
+    requires {
+        (start ≤ end) × (end ≤ length data.now) × (end - start ≤ 131072) × (length data.now < 2 ^ 32)
+        × (1 ≤ hlog) × (hlog ≤ 32) × (length long.old ≡ 2 ^ hlog)
+        × (1 ≤ slog) × (slog ≤ 32) × (length small.old ≡ 2 ^ slog) × (wlog ≤ 32)
+    }
+    requires earlier { specs.Below long.old start × specs.Below small.old start }
+    requires offsets { (1 ≤ offsets.0) × ((offsets.0 ≤ start) ⊎ (offsets.0 ≡ 1)) }
+    ensures earlier { specs.Below long.new end × specs.Below small.new end }
+    ensures {
+        (third : ℕ) → (after : ℕ)
+            × specs.Executes data.now start end (offsets.0, offsets.1, third) (result.2.0, result.2.1, after) result.0 result.1
+    }
+{
+    let mut lits: Slots<u8> = Slots::with_capacity(131104);
+    let mut nl = 0;
+    let mut seqs: Slots<(usize, usize, usize)> = Slots::with_capacity(32769);
+    let mut ns = 0;
+    let mut anchor = start;
+    let window = 1usize << wlog;
+    let lowest = lowest_of(end, window);
+    let mut ip = if start == lowest || start == 0 { start + 1 } else { start };
+    let mut off1 = offsets.0;
+    let (mut off2, saved) = second_of(ip, window, offsets.1);
+    'search: loop {
+        let (p, c, m, from_table, curr) = double_fly(data, ip, end, long, hlog, small, slog, key, off1, anchor, lowest);
+        if m == 0 {
+            nl = place(&mut lits, nl, data, anchor, end);
+            return (lits.into_vec(nl), seqs.into_vec(ns), (off1, if off2 > 0 { off2 } else { saved }));
+        }
+        if from_table {
+            off2 = off1;
+            off1 = p - c;
+        }
+        let ml = extend(data, p, c, m, end);
+        nl = place(&mut lits, nl, data, anchor, p);
+        seqs.put(ns, (p - anchor, coded(p - c, from_table), ml));
+        ns += 1;
+        ip = p + ml;
+        anchor = ip;
+        if ip + 8 <= end {
+            long[hash(data, curr + 2, KEY8, hlog)] = (curr + 2) as u32;
+            long[hash(data, ip - 2, KEY8, hlog)] = (ip - 2) as u32;
+            small[hash(data, curr + 2, key, slog)] = (curr + 2) as u32;
+            small[hash(data, ip - 1, key, slog)] = (ip - 1) as u32;
+            'again: while ip + 8 <= end && same4(data, ip - off2, ip) && off2 > 0 {
+                let r = extend(data, ip, ip - off2, 4, end);
+                let swapped = off2;
+                off2 = off1;
+                off1 = swapped;
+                small[hash(data, ip, key, slog)] = ip as u32;
+                long[hash(data, ip, KEY8, hlog)] = ip as u32;
+                seqs.put(ns, (0, 1, r));
+                ns += 1;
+                ip += r;
+                anchor = ip;
+            }
+        }
+    }
+}
