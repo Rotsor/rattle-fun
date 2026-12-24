@@ -6,7 +6,8 @@
 It writes `final-silesia.svg` and `final-canterbury.svg`. A point is a program at a level from 1 to 22 (ours has 15):
 the sum of the files' compressed sizes over the sum of their sizes, and the sum of their times, each the least of
 its runs. A line joins a program's levels in order. Files of 1 MB or more are timed as whole processes, smaller
-ones in a warm process, as for the score. The levels below 1 are in the tables: with them, the axis of sizes would be twice as long.
+ones in a warm process, as for the score. libzstd 1.6.0 is left out: its bytes are 1.5.7's, and its points lie on
+1.5.7's. The levels below 1 are in the tables: with them, the axis of sizes would be twice as long.
 """
 
 import argparse
@@ -18,14 +19,13 @@ from html import escape
 import tune
 
 SURFACE, INK, MUTED, GRID = "#ffffff", "#191919", "#666666", "#e6e6e6"
-# in the order in which they are drawn: program, name, colour, width, dashes, marker, radius
+# in the order in which they are drawn: program, name, colour, width, marker, radius
 SERIES = [
-    ("1.5.7", "libzstd 1.5.7", "#00b894", 6, "", "circle", 6),
-    ("1.6.0", "libzstd 1.6.0", "#a3006e", 1.5, "5 4", "ring", 3),
-    ("exact", "Ours, --exact=1.5.7", "#f47230", 2, "", "diamond", 5),
-    ("ours", "Ours", "#257de0", 2, "", "square", 4),
+    ("1.5.7", "libzstd 1.5.7", "#00b894", 3, "circle", 5),
+    ("exact", "Ours, --exact=1.5.7", "#f47230", 2, "diamond", 5),
+    ("ours", "Ours", "#257de0", 2, "square", 4),
 ]
-LEGEND = ["ours", "exact", "1.5.7", "1.6.0"]
+LEGEND = ["ours", "exact", "1.5.7"]
 OURS_LABELS = {1, 3, 5, 7, 9, 10, 11, 13, 15}
 OTHER_LABELS = {1, 2, 4, 5, 7, 9, 12, 13, 15, 16, 17, 18, 19, 22}
 WIDTH, HEIGHT = 920, 600
@@ -36,8 +36,6 @@ def marker(kind, x, y, r, colour):
     ring = f'stroke="{SURFACE}" stroke-width="1.5"'
     if kind == "circle":
         return f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r}" fill="{colour}"/>'
-    if kind == "ring":
-        return f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r}" fill="{SURFACE}" stroke="{colour}" stroke-width="1.5"/>'
     if kind == "square":
         return f'<rect x="{x - r:.1f}" y="{y - r:.1f}" width="{2 * r}" height="{2 * r}" fill="{colour}" {ring}/>'
     return f'<path d="M{x:.1f} {y - r - 1:.1f}l{r + 1} {r + 1}l{-r - 1} {r + 1}l{-r - 1} {-r - 1}z" fill="{colour}" {ring}/>'
@@ -85,8 +83,8 @@ def draw(results, corpus):
                               "Lower and further left is better. Numbers are levels."))
     x = LEFT
     for program in LEGEND:
-        _, name, colour, width, dashes, kind, r = next(s for s in SERIES if s[0] == program)
-        out.append(f'<line x1="{x}" y1="78" x2="{x + 34}" y2="78" stroke="{colour}" stroke-width="{width}" stroke-dasharray="{dashes}"/>')
+        _, name, colour, width, kind, r = next(s for s in SERIES if s[0] == program)
+        out.append(f'<line x1="{x}" y1="78" x2="{x + 34}" y2="78" stroke="{colour}" stroke-width="{width}"/>')
         out.append(marker(kind, x + 17, 78, r, colour))
         out.append(text(x + 42, 82, name, 13, INK))
         x += 42 + 7.4 * len(name) + 30
@@ -105,11 +103,11 @@ def draw(results, corpus):
     out.append(text((LEFT + WIDTH - RIGHT) / 2, HEIGHT - 12, "Time to compress all files, log scale", anchor="middle"))
     out.append(text(0, 0, "Compressed size, share of the input", anchor="middle",
                     extra=f'transform="translate(18 {(TOP + HEIGHT - BOTTOM) / 2:.0f}) rotate(-90)"'))
-    for program, _, colour, width, dashes, kind, r in SERIES:
+    for program, _, colour, width, kind, r in SERIES:
         line = [at(t, s) for _, t, s in made[program]]
         path = " ".join(f"{x:.1f},{y:.1f}" for x, y in line)
         out.append(f'<polyline points="{path}" fill="none" stroke="{colour}" stroke-width="{width}" '
-                   f'stroke-linejoin="round" stroke-dasharray="{dashes}"/>')
+                   f'stroke-linejoin="round"/>')
         out.extend(marker(kind, x, y, r, colour) for x, y in line)
     halo = f'stroke="{SURFACE}" stroke-width="3" paint-order="stroke"'
     taken = [at(t, s) for line in made.values() for _, t, s in line]

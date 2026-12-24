@@ -39,6 +39,8 @@ Once the code was frozen, all four of these ran once over two corpora that no tu
 
 ![Size against time on Canterbury](final-canterbury.svg)
 
+libzstd 1.6.0 isn't drawn, since it would lie on 1.5.7: it writes the same bytes, in the same time to within 2% at every level (the mean over a corpus's files). The tables below have it.
+
 **The score** is our size over the best that libzstd 1.5.7's levels 1 to 15 give in the same time, a geometric mean over files; below 1 is better. libzstd's own is above 1 because some of its levels aren't worth their time.
 
 | Levels 1 to 15 | Silesia | Canterbury | Mean |
