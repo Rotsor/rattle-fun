@@ -61,7 +61,7 @@ pub fn is_flat(lits: &[u8]) -> bool {
 
 /// How many bytes a Huffman code has to save on `n` literals of a block with so many `sequences`, to be worth the time that it takes to
 /// decode: 32 bytes for the table; and, where there are few sequences and so the literals are most of that time, a twentieth of them, else less.
-/// It is what the joint score of `TUNING.md` pays for it at its lowest price.
+/// It is what the joint score of `NOTES.md` pays for it at its lowest price.
 pub fn least(n: usize, sequences: usize) -> usize
     requires { (0 < n) × (n ≤ 131072) }
 {

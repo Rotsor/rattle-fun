@@ -1,4 +1,4 @@
--- The goals of the sequences' backward pass (`src/sequences.rt`, stage 9): the codes found once
+-- The goals of the sequences' backward pass (`src/sequences.rt`): the codes found once
 -- (`codings`), the state that codes a symbol (`lead`, from the tables' words of `src/states.rt`), the
 -- check that every code has states (`covered`), and the pass itself (`encode`).
 from RattleGenerated.Prelude use ThisTarget

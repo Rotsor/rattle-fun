@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The final test: all settings of our `compress`, of its `--exact=1.5.7`, and of libzstd 1.5.7 and 1.6.0, over
-whole corpora. Sizes, times of compression and decompression, checks of every frame, and the score of `../TUNING.md`.
+whole corpora. Sizes, times of compression and decompression, checks of every frame, and the score of `tune.py`.
 
 Usage, from crates/, on an idle machine, after `python3 -I zstd/tests/corpus.py --final` (once, when the code is frozen):
 
@@ -27,7 +27,7 @@ least of several rounds (`rounds_for`: 7 below 0.1 s, down to 2 from 2 s), a rou
 Decompression is timed as whole processes: libzstd 1.5.7 (`zdecode.c`) and our `decompress`, each on the frames of `ours`, of
 libzstd 1.5.7 and of 1.6.0; for files under 1 MB also libzstd's warm. The frames of `exact` are libzstd 1.5.7's, so they aren't timed again.
 
-THE SCORE is `../TUNING.md`'s: a program's size over the size that a libzstd's curve (its levels 1 to 15) has at the program's
+THE SCORE is `tune.py`'s: a program's size over the size that a libzstd's curve (its levels 1 to 15) has at the program's
 time; below 1 is better than that libzstd. Files of 1 MB or more count with their whole process, smaller ones warm, as in
 `tune.py`; other than there, the curve is timed in this same run, and only once. Means are over the files of a corpus, then over corpora.
 """
@@ -380,7 +380,7 @@ def main():
             print(tables(json.load(f)))
         return
     if not os.path.isdir(args.folder):
-        sys.exit(f"no {args.folder}; the sealed set comes with `corpus.py --final`, once the code is frozen (see TUNING.md)")
+        sys.exit(f"no {args.folder}; the sealed set comes with `corpus.py --final`, once the code is frozen")
     sealed = os.path.realpath(args.folder) == os.path.realpath(os.path.join(tune.CORPUS, "test"))
     path = os.path.join(tune.CORPUS, "results", args.name + ".json")
     if os.path.exists(path):

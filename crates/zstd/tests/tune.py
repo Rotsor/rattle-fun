@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The score of `../TUNING.md`: how far our compressor is from libzstd's speed/size curve: 1.5.7's,
+"""The score that `../NOTES.md` judges changes by: how far our compressor is from libzstd's speed/size curve: 1.5.7's,
 with 1.4.8's reported after it (until 2026-12-24 it was 1.4.8's alone).
 
 Usage, from crates/, after `python3 -I zstd/tests/corpus.py`:
@@ -15,8 +15,8 @@ Usage, from crates/, after `python3 -I zstd/tests/corpus.py`:
     python3 zstd/tests/tune.py NAME OTHER --validation "WHY"    # one look at validation, logged; with --joint, the same look
     python3 zstd/tests/tune.py NAME --profile json/gsoc-2018.json --level 3
 
-    python3 zstd/tests/tune.py NAME --half 1        # only what was development until phase 9; 2: what was validation
-    python3 zstd/tests/tune.py NAME OTHER --validation "WHY" --set validation2   # the set of phases 9 and 10
+    python3 zstd/tests/tune.py NAME --half 1        # one half of development (what it was at first); 2: the other
+    python3 zstd/tests/tune.py NAME OTHER --validation "WHY" --set validation2   # an older set
 
 A build is a folder in `corpus/builds/` (or a path) with two programs: `compress`, the product, and
 `loop`, below. `--levels`, `--kinds` and `--rounds` make a run smaller or more careful.
@@ -63,7 +63,7 @@ can't be cached fairly, since the machine drifts by more than what we look for. 
 there times the ratio of the two, for both versions' curves. Only ratios between libzstd's own levels, timed together, come from
 the cache. The newest libzstd's curve is timed together with 1.4.8's.
 
-THE JOINT SCORE (`--joint`; phase 15 of TUNING.md) is score * (D / D_ref) ^ p. D is the time that libzstd 1.5.7's decoder takes for
+THE JOINT SCORE (`--joint`) is score * (D / D_ref) ^ p. D is the time that libzstd 1.5.7's decoder takes for
 our frame, D_ref the same for libzstd's own frame at our compression time: between the hull's two levels around it, in logs, as the size
 is. Off the hull, D_ref is that of its nearest end. The price p is one per level, the same for all files, read off the mean curve of development: 0.19 at
 level 1, 0.10 at 2, 0.07 at 3 to 8 and 0.05 from 9 on (`price_of`). All is printed at p and at 2p, as a change has to be better at both.
@@ -88,8 +88,7 @@ functions lie changed the overall score by 0.0001 too (in
 quick runs, with an earlier way of timing the small files). A run takes 4 minutes for one build and 6 for two (without `--joint`);
 a quick one, under a minute.
 
-VALIDATION is `validation5` since 2026-12-25. It was `validation4` in phases 11 and 12, `validation3` in the retest after phase 10 and `validation2` in phases 9 and 10 (`--set NAME`),
-and before them what is now half 2 of development (`--half 2`). It
+VALIDATION is `validation5`; `--set NAME` takes an older one. All have been looked at, so more tuning needs a new one. It
 prints scores by kind and nothing about single files, and each look adds a line to
 `validation.log` before it starts, with the reason. `--final` is the same for the sealed test set.
 """
@@ -785,7 +784,7 @@ def report_joint(programs, tables, files, levels, secret):
 # ---- what to run
 
 def corpus_files(group, kinds, half=None, validation="validation5"):
-    """The files of a group. Since phase 9 development is what were the development and the validation files (halves
+    """The files of a group. Development is what were at first the development and the validation files (halves
     1 and 2, in the manifest under their old names), and validation is `validation5` or an older one: `validation2` to `validation4`."""
     path = os.path.join(CORPUS, "manifest.test.json" if group == "test" else "manifest.json")
     if not os.path.exists(path):

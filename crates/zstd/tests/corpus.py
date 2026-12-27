@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetches the files that `tune.py` measures on, as `../TUNING.md` describes them.
+"""Fetches the files that `tune.py` measures on, as `../NOTES.md` describes them.
 
 Usage, from crates/:
 
@@ -12,10 +12,8 @@ Usage, from crates/:
 The files go to `rattle-fun/corpus/` (`--to`): `downloads/` as they came, `development/KIND/NAME`,
 `validation/KIND/NAME`, `validation2/KIND/NAME`, `validation3/KIND/NAME`, `validation4/KIND/NAME`,
 `validation5/KIND/NAME`, and `manifest.json` with each
-file's kind, set, source, size and SHA-256. Since phase 9 of TUNING.md, `validation` is the second half of
-the development files, under its old name. `validation2` was the validation set of phases 9 and 10, and
-`validation3` is the one of the retest after them. `validation4` was for the first look after the
-final test (phases 11 and 12), and `validation5` is sealed for a look after it. Since 2026-12-25
+file's kind, set, source, size and SHA-256. `validation` is the second half of
+the development files, under its old name. `validation2` to `validation5` were each looked at once or twice, and are used up. Since 2026-12-25
 development has two kinds more, `table` and `large`, all of whose files are new:
 `tune.py NAME --kinds` with the thirteen of `OLD_KINDS` leaves them out, and with `--half 1` too
 it takes just the files that `--half 1` took before.
@@ -316,7 +314,7 @@ FILES = [
     (V, "genomic", "sars-cov-2.fa", "NCBI", NCBI + "NC_045512.2", None, None),
     (V, "genomic", "reads.fastq", "Biopython", BIOPYTHON + "Quality/longreads_original_sanger.fastq", None, None),
 
-    # ---- validation2, the validation set since phase 9: all kinds of the above, from other sources
+    # ---- validation2: all kinds of the above, from other sources
     (W, "prose", "tinystories.txt", "TinyStories", HF + "datasets/roneneldan/TinyStories/resolve/main/TinyStories-valid.txt", None, (0, 4 * M)),
     (W, "prose", "tinystories.45k.txt", "TinyStories", HF + "datasets/roneneldan/TinyStories/resolve/main/TinyStories-valid.txt", None, (12 * M, 45 * K)),
     (W, "prose", "aozora-2246.ja.txt", "Aozora Bunko", AOZORA + "000168/files/2246_ruby_3821/2246_ruby_3821.txt", None, None),
@@ -399,7 +397,7 @@ FILES = [
     (W, "genomic", "fingerprints.sam", "Picard", PICARD + "fingerprint/NA12891.over.fingerprints.noRgTag.sam", None, None),
     (W, "genomic", "cnv.vcf", "igv.js", IGV + "vcf/cnv.vcf", None, None),
 
-    # ---- validation3, for the retest after phase 10: the same kinds, from other sources again. It has more files over 256 KB,
+    # ---- validation3, the same kinds, from other sources again. It has more files over 256 KB,
     # since two of the retest's three limits are on them, and more formats of pictures. Its `arm64` is
     # machine code that isn't x86's: two of its six files are for arm64
     (X, "prose", "movie-reviews.ko.tsv", "NSMC", github("e9t/nsmc", "cc0670e872d4ac27bfe36c87456783004b39ef6c") + "ratings_test.txt", None, (0, 4 * M)),
@@ -919,7 +917,7 @@ def build(corpus):
 
 
 def final(corpus):
-    """The test set. See TUNING.md, "The final run"."""
+    """The test set. See `final.py`."""
     corpus.pin = True
     manifest = []
     for name, url, count in FINAL:
@@ -992,7 +990,7 @@ def main():
     parser.add_argument("--compare", nargs="?", const=Z, choices=(D, V, W, X, Y, Z), metavar="SET",
                         help="also compare the files of a set (validation5) with the other sets'")
     parser.add_argument("--final", action="store_true",
-                        help="fetch the sealed test set. Only once the code is frozen: see TUNING.md")
+                        help="fetch the sealed test set. Only once the code is frozen")
     args = parser.parse_args()
     if args.list:
         with open(os.path.join(args.to, "manifest.json")) as f:

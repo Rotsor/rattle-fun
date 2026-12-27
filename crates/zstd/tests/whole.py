@@ -7,11 +7,10 @@
     python3 zstd/tests/whole.py 5,6,7,8,9 prefetch-end round3-end round3-covered --retest "WHY"   # once
 
 `tune.py` times files under 1 MB in a warm process, whose tables have their memory already, and shows means over kinds. This shows what a
-process pays for its memory too: page faults, whose mean difference is `faults`. It is how the 0.7 ms were found that phase 9 had added at
-level 9 (`../TUNING.md`, phase 10). A build is a name in `corpus/builds/` or a path of a `compress`. `--lib` adds libzstd 1.5.7.
+process pays for its memory too: page faults, whose mean difference is `faults`. A build is a name in `corpus/builds/` or a path of a `compress`. `--lib` adds libzstd 1.5.7.
 Nothing else may run meanwhile.
 
-`--retest` measures limits 2 and 3 of the retest (`../TUNING.md`, the end; that one was on `validation3`) on `validation4`, all its files over 256 KB, and logs the look
+`--retest` is a look at `validation4`, at all its files over 256 KB, and logs it
 in `validation.log`. Each build is three fresh copies, run alternately, with `tune.py`'s clock, which throws disturbed rounds away; a build's
 time on a file is the geometric mean of its copies' best times. Means are over files, and over levels. Of single files it prints
 only how many are over the limit of 1.6, and times these again with new copies, which decides."""

@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Draws size against time from the results of `final.py`, one SVG for each corpus.
+"""Draws the results of `final.py` as the README's SVGs.
 
     python3 zstd/tests/plot.py [--results corpus/results/final.json] [--out zstd]
 
-It writes `final-silesia.svg` and `final-canterbury.svg`. A point is a program at a level from 1 to 22 (ours has 15):
+`final-score.svg` has each program's score by level, as `final.md` does, and `final-exact-time.svg` the time of `--exact=1.5.7` over libzstd 1.5.7's
+at the same level, the geometric mean over a corpus's files.
+
+`final-silesia.svg` and `final-canterbury.svg` have size against time. A point is a program at a level from 1 to 22 (ours has 15):
 the sum of the files' compressed sizes over the sum of their sizes, and the sum of their times, each the least of
 its runs. A line joins a program's levels in order. Files of 1 MB or more are timed as whole processes, smaller
 ones in a warm process, as for the score. libzstd 1.6.0 is left out: its bytes are 1.5.7's, and its points lie on
@@ -130,6 +133,81 @@ def draw(results, corpus):
     return "\n".join(out + ["</svg>"]) + "\n"
 
 
+def best(results, program, level, f):
+    """The time that counts for the score: as a whole process, or warm if the file is small"""
+    c = results["cells"][f"{program} {level} {f['key']}"]
+    return min(c["warm" if f["size"] < tune.LARGE else "whole"]), c["size"]
+
+
+def scores(results, corpus):
+    """For each program, (level, score) as in `final.md`"""
+    files = [f for f in results["files"] if f["kind"] == corpus]
+    curves = {f["key"]: tune.Curve([best(results, "1.5.7", level, f) for level in tune.LEVELS]) for f in files}
+    made = {}
+    for program, *_ in SERIES:
+        for level in tune.LEVELS:
+            cells = [(best(results, program, level, f), curves[f["key"]]) for f in files]
+            made.setdefault(program, []).append((level, tune.geomean(s / c.size_at(t) for (t, s), c in cells)))
+    return made
+
+
+def exact_times(results, corpus):
+    """(level, time over libzstd's) of `--exact=1.5.7`"""
+    files = [f for f in results["files"] if f["kind"] == corpus]
+    return {"exact": [(level, tune.geomean(best(results, "exact", level, f)[0] / best(results, "1.5.7", level, f)[0] for f in files))
+                      for level in range(1, 23)]}
+
+
+def panels(title, subtitle, made, ticks, form, ends, one):
+    """Two charts side by side, Silesia and Canterbury, of values by level on the same axis. `made`: {corpus: {program: [(level, value)]}};
+    `ends`: the levels whose values are written; `one`: what the line at 1 is"""
+    height, bottom, gap = 420, 48, 56
+    width = (WIDTH - LEFT - RIGHT - gap) / 2
+    shown = [p for p in LEGEND if p in made["silesia"]]
+    top = 136 if len(shown) > 1 else 104
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {height}" width="{WIDTH}" height="{height}" '
+           f'font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" role="img">',
+           f"<title>{escape(title)}</title>", f'<rect width="{WIDTH}" height="{height}" fill="{SURFACE}"/>',
+           text(LEFT, 30, title, 18, INK, weight="600"), text(LEFT, 51, subtitle)]
+    x = LEFT
+    for program in shown if len(shown) > 1 else []:
+        _, name, colour, thick, kind, r = next(s for s in SERIES if s[0] == program)
+        out.append(f'<line x1="{x}" y1="78" x2="{x + 34}" y2="78" stroke="{colour}" stroke-width="{thick}"/>')
+        out.append(marker(kind, x + 17, 78, r, colour))
+        out.append(text(x + 42, 82, name, 13, INK))
+        x += 42 + 7.4 * len(name) + 30
+    halo = f'stroke="{SURFACE}" stroke-width="3" paint-order="stroke"'
+    for k, corpus in enumerate(("silesia", "canterbury")):
+        left = LEFT + k * (width + gap)
+        levels = [level for level, _ in next(iter(made[corpus].values()))]
+
+        def at(level, value):
+            return (left + 14 + (width - 28) * (level - levels[0]) / (levels[-1] - levels[0]),
+                    height - bottom - (height - top - bottom) * (value - ticks[0]) / (ticks[-1] - ticks[0]))
+
+        out.append(text(left, top - 18, corpus.capitalize(), 14, INK, weight="600"))
+        for tick in ticks:
+            y = at(levels[0], tick)[1]
+            is_one = abs(tick - 1) < 1e-9
+            out.append(f'<line x1="{left}" y1="{y:.1f}" x2="{left + width:.1f}" y2="{y:.1f}" stroke="{MUTED if is_one else GRID}"/>')
+            out.append(text(left - 8, y + 4, form(tick), anchor="end"))
+        for level in levels:
+            if level % 2 == levels[-1] % 2 or len(levels) < 16:
+                out.append(text(at(level, 1)[0], height - bottom + 20, str(level), anchor="middle"))
+        out.append(text(left + width / 2, height - 10, "Level", anchor="middle"))
+        for program, _, colour, thick, kind, r in SERIES:
+            line = [(level, value, *at(level, value)) for level, value in made[corpus].get(program, [])]
+            path = " ".join(f"{x:.1f},{y:.1f}" for *_, x, y in line)
+            out.append(f'<polyline points="{path}" fill="none" stroke="{colour}" stroke-width="{thick}" stroke-linejoin="round"/>')
+            for level, value, x, y in line:
+                mark = marker(kind, x, y, r - 1, colour)
+                out.append(f"<g>{mark}<title>Level {level}: {value:.3f}</title></g>")
+                if level in ends:
+                    out.append(text(x, y + (20 if value < 1 else -12), form(value), 12, INK, "middle", "600", halo))
+        out.append(text(left + width, at(levels[0], 1)[1] - 6, one, 11, MUTED, "end", extra=halo) if one else "")
+    return "\n".join(out + ["</svg>"]) + "\n"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--results", default=os.path.join(tune.CORPUS, "results", "final.json"))
@@ -141,6 +219,21 @@ def main():
         path = os.path.join(args.out, f"final-{corpus}.svg")
         with open(path, "w") as f:
             f.write(draw(results, corpus))
+        print(path)
+    corpora = ("silesia", "canterbury")
+    charts = {
+        "final-score.svg": panels(
+            "Size at equal time, by level", "Size over the best that libzstd 1.5.7's levels 1 to 15 give in the same time. Below 1 is better.",
+            {c: scores(results, c) for c in corpora}, [0.98, 0.99, 1.0, 1.01, 1.02], lambda v: f"{v:.2f}", (), None),
+        "final-exact-time.svg": panels(
+            "--exact=1.5.7: time for libzstd's own bytes, by level", "Our time over libzstd 1.5.7's at the same level, for the same output. Below 1 is faster.",
+            {c: exact_times(results, c) for c in corpora}, [0.6, 0.8, 1.0, 1.2], lambda v: f"{v:.2f}",
+            (1, 16, 19, 22), "libzstd 1.5.7"),
+    }
+    for name, chart in charts.items():
+        path = os.path.join(args.out, name)
+        with open(path, "w") as f:
+            f.write(chart)
         print(path)
 
 

@@ -1,6 +1,6 @@
 # The final test: all tables
 
-Made by `tests/final.py` on 2026-12-24; the README has the summary and the plots.
+Made by `tests/final.py` on 2026-12-24; the README has the summary and the plots. The build is that of commit `825fc6f`: later changes, among them a much faster `decompress`, aren't in it.
 
 All 2277 frames decode to their inputs with libzstd 1.5.7, those of ours with our `decompress` too, and every frame of `--exact=1.5.7` is libzstd 1.5.7's byte for byte.
 
