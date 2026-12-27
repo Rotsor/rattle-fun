@@ -1,6 +1,6 @@
 from RattleGenerated.Prelude use ThisTarget
 mod Huffman {𝓁} ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 use Rattle.format.crate.given {𝓁} as given
 from Rattle.format.specs.Huffman use codes, nibbles, of_weight, total, small, weights_turn
 from Rattle.format.specs.Fse use table
@@ -60,4 +60,12 @@ huffman-widths = record {
   loop-symbol = λ now.
       now.widths ++ map (λ s. now.args.max_bits + 1 - get_or now.args.weights.now s 0) now.symbol-iterator
       ≡ map (λ s. now.args.max_bits + 1 - get_or now.args.weights.now s 0) now.args.table.now;
+}
+
+abbrev pub huffman-rows : given.huffman-rows-given
+huffman-rows = record {
+  rows = λ now.
+      (length now.rows ≡ now.i)
+      × ((j : ℕ) → j < now.i
+          → get_or now.rows j 0 ≡ get_or now.args.table.now j 0 * 256 + get_or now.args.widths.now j 0);
 }

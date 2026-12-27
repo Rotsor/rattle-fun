@@ -10,6 +10,10 @@ pub mod Huffman
 pub from Huffman use *
 pub mod Literals
 pub from Literals use *
+pub mod Out
+pub from Out use *
+pub mod Packed
+pub from Packed use *
 pub mod Sequences
 pub from Sequences use *
 pub mod Xxhash

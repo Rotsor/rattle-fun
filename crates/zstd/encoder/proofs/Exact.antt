@@ -117,7 +117,7 @@ mod _ where
   exact-header-returns-then-size-lt256 known head same =
       let n = known.args.size in
       let all : known.borrow-put-then-size-lt256.new ≡ little_endian 4 4247762216 ++ (32 ∷ ([] ++ little_endian 1 n)) =
-          rw (known.put-then-size-lt256.ensures.value, known.push.ensures.value, known.put.ensures.value, known.with_capacity-out.ensures.value) refl in
+          rw (known.put-then-size-lt256.ensures.value, known.push.ensures.value, known.put.ensures.value, known.frame_of-out.ensures.value) refl in
       let is : head ≡ little_endian 4 4247762216 ++ (32 ∷ ([] ++ little_endian 1 n)) = sym (some-injective _ _ same) ∙ all in
       rw is (omega, single-1 n known.if-size-lt256.is)
 
@@ -125,7 +125,7 @@ mod _ where
   exact-header-returns-then-size known head same =
       let n = known.args.size in
       let all : known.borrow-put-then-size.new ≡ little_endian 4 4247762216 ++ (96 ∷ ([] ++ little_endian 2 (n - 256))) =
-          rw (known.put-then-size.ensures.value, known.push-then-size.ensures.value, known.put.ensures.value, known.with_capacity-out.ensures.value) refl in
+          rw (known.put-then-size.ensures.value, known.push-then-size.ensures.value, known.put.ensures.value, known.frame_of-out.ensures.value) refl in
       let is : head ≡ little_endian 4 4247762216 ++ (96 ∷ ([] ++ little_endian 2 (n - 256))) = sym (some-injective _ _ same) ∙ all in
       rw is (omega, single-2 n (omega known.if-size-lt256.is) (omega known.if-size.is))
 
@@ -140,7 +140,7 @@ mod _ where
           rw known.wide_words.address_space (omega wide) in
       let below : n < 2 ^ 64 = rw known.wide_words.address_space at known.ranges.size in
       let first : known.borrow-put.new ≡ little_endian 4 4247762216 =
-          rw (known.put.ensures.value, known.with_capacity-out.ensures.value) refl in
+          rw (known.put.ensures.value, known.frame_of-out.ensures.value) refl in
       let done : (l : List ℕ) → known.borrow-put-2.new ≡ l → (length l ≤ 14) × Opens n l → (length head ≤ 14) × Opens n head =
           λ l is_l given. rw (← same', is_l) given in
       elim known.if-long.branch [

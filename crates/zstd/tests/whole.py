@@ -11,7 +11,7 @@ process pays for its memory too: page faults, whose mean difference is `faults`.
 level 9 (`../TUNING.md`, phase 10). A build is a name in `corpus/builds/` or a path of a `compress`. `--lib` adds libzstd 1.5.7.
 Nothing else may run meanwhile.
 
-`--retest` measures limits 2 and 3 of the retest (`../TUNING.md`, the end) on `validation3`, all its files over 256 KB, and logs the look
+`--retest` measures limits 2 and 3 of the retest (`../TUNING.md`, the end; that one was on `validation3`) on `validation4`, all its files over 256 KB, and logs the look
 in `validation.log`. Each build is three fresh copies, run alternately, with `tune.py`'s clock, which throws disturbed rounds away; a build's
 time on a file is the geometric mean of its copies' best times. Means are over files, and over levels. Of single files it prints
 only how many are over the limit of 1.6, and times these again with new copies, which decides."""
@@ -54,7 +54,7 @@ def retest(args):
     import tune
     oldest, now, candidate = args.builds
     levels = [int(l) for l in args.levels.split(",")]
-    files = [f for f in tune.corpus_files("validation", None, validation="validation3") if f["size"] > 256 << 10]
+    files = [f for f in tune.corpus_files("validation", None, validation="validation4") if f["size"] > 256 << 10]
     programs = {b: os.path.join(CORPUS, "builds", b, "compress") for b in args.builds}
 
     def log(text):
@@ -76,7 +76,7 @@ def retest(args):
             print(f"timing: {clock.runs} runs, {clock.thrown} rounds thrown away")
         return out
 
-    log(f"START validation3, whole processes over 256 KB, builds={','.join(f'{b}:{tune.file_sha(p)[:16]}' for b, p in programs.items())} "
+    log(f"START validation4, whole processes over 256 KB, builds={','.join(f'{b}:{tune.file_sha(p)[:16]}' for b, p in programs.items())} "
         f"levels={args.levels} why={args.retest!r}")
     def size(job):
         with open(job[1]["path"], "rb") as i:
@@ -85,7 +85,7 @@ def retest(args):
     with ThreadPoolExecutor(6) as pool:
         sizes = {(b, f["sha256"], l): n for (b, f, l), n in zip(jobs, pool.map(size, jobs))}
     times = measured([(f, l) for l in levels for f in files], args.rounds)
-    print(f"{len(files)} files over 256 KB of validation3; time / size")
+    print(f"{len(files)} files over 256 KB of validation4; time / size")
     for new, old in ((candidate, now), (candidate, oldest), (now, oldest)):
         print(f"{new} over {old}")
         def ratio(table, some_files, some_levels):

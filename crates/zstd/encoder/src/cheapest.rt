@@ -179,7 +179,9 @@ fn price_of(all: u32, count: u32, bits: usize) -> u32 {
 fn reprice(c: &mut Costs) {
     let all = total(&c.lit_n);
     for i in 0..256 {
-        c.lit[i] = price_of(all, c.lit_n[i], 0);
+        // a tenth more than the entropy: a Huffman code has whole bits and a tree to pay for, and a literal makes the literals length longer; and
+        // a tenth of a bit for the decoder's time
+        c.lit[i] = price_of(all, c.lit_n[i], 0).wrapping_mul(11) / 10 + 26;
     }
     let all = total(&c.ll_n[..36]);
     let mut by_code = [0u32; 64];

@@ -1,42 +1,36 @@
 //! RFC 8878, 3.1.1.3.2: the Sequences_Section of a compressed block, and 3.1.1.4 and 3.1.1.5:
 //! Sequence Execution.
 
-use crate::back::back_bits;
-use crate::bytes::{next, number, take};
+use crate::back::{BackBits, back_bits};
+use crate::bytes::{next, number};
 use crate::fse::{Table, description};
+use crate::packed::{nexts, rows, values as sequence_values};
+use crate::out::{Out, copy, repeat, reserve};
 use crate::parser::require;
 use core::marker::Model;
 use crate::tables::{
     LITERALS_LENGTH_BASELINES, LITERALS_LENGTH_BITS, LITERALS_LENGTH_DEFAULT,
     LITERALS_LENGTH_DEFAULT_LOG, MATCH_LENGTH_BASELINES, MATCH_LENGTH_BITS, MATCH_LENGTH_DEFAULT,
-    MATCH_LENGTH_DEFAULT_LOG, OFFSET_DEFAULT, OFFSET_DEFAULT_LOG,
+    MATCH_LENGTH_DEFAULT_LOG, OFFSET_BASES, OFFSET_BITS, OFFSET_DEFAULT, OFFSET_DEFAULT_LOG,
 };
 
 ghost { use Rattle.format.specs.Sequences as twin };
 ghost { use Rattle.format.specs.Fse as fse };
 ghost { use Rattle.format.specs.Tables as statics };
-ghost { from Rattle.format.specs.Parser use pair, ◌leaving◌, ◌sets◌ };
+ghost { use Rattle.format.specs.Fused as fused };
+ghost { from Rattle.format.specs.Parser use pair, with, ◌leaving◌, ◌sets◌ };
 
 /// A literal copy and then a match copy.
 #[derive(Clone, Copy)]
 pub struct Sequence {
-    literals_length: usize,
-    offset_value: usize,
-    match_length: usize,
+    pub literals_length: usize,
+    pub offset_value: usize,
+    pub match_length: usize,
 }
 
 impl Model for Sequence {
     ghost Value = { twin.Sequence };
     ghost Sequence = { λ literals_length offset_value match_length. (literals_length, offset_value, match_length) };
-}
-
-impl Sequence {
-    /// Literals_Length_Value, Offset_Value and Match_Length_Value
-    pub fn values(&self) -> (usize, usize, usize)
-        ensures { result ≡ self.now }
-    {
-        (self.literals_length, self.offset_value, self.match_length)
-    }
 }
 
 /// The tables of the last block with sequences, for Repeat_Mode.
@@ -69,15 +63,24 @@ const MAX_MATCH_LENGTH_CODE: usize = 52;
 
 // ---- The section (3.1.1.3.2)
 
-/// The sequences, from the rest of the block
-pub fn sequences(mut input: &[u8], tables: &mut Tables) -> Option<Vec<Sequence>>
-    requires { length input.now < 2 ^ 32 }
-    ensures { pair result tables.new ≡ twin.sequences tables.old input.now }
+/// Decodes the sequences, from the rest of the block, and executes them, which adds the block's bytes to `out`.
+pub fn sequences(
+    mut input: &[u8], tables: &mut Tables, literals: &[u8], recent: &mut [usize; 3], room: usize, out: &mut Out,
+) -> Option<()>
+    requires { (length input.now < 2 ^ 32) × (room ≤ 2 ^ 17) }
+    ensures {
+        fused.gave result tables.new recent.new out.new
+        ≡ with (twin.sequences tables.old input.now)
+            (λ found. with (twin.execute literals.now found.0 recent.old room out.old)
+              (λ done. Some ((found.1, done.1), done.0)))
+    }
 {
     let count = count(&mut input)?;
     if count == 0 {
         require(input.is_empty())?;
-        return Some(Vec::new());
+        require(literals.len() <= room)?;
+        out.extend(literals);
+        return Some(());
     }
     let modes = next(&mut input)? as usize;
     require(modes & 3 == 0)?;
@@ -93,7 +96,11 @@ pub fn sequences(mut input: &[u8], tables: &mut Tables) -> Option<Vec<Sequence>>
         modes >> 2 & 3, &mut input, &mut tables.match_lengths, 9, MAX_MATCH_LENGTH_CODE,
         &MATCH_LENGTH_DEFAULT, MATCH_LENGTH_DEFAULT_LOG,
     )?;
-    decode(count, tables, input)
+    let start = out.len;
+    reserve(&mut out.bytes, start, room);
+    let end = decode(count, tables, input, literals, recent, room, &mut out.bytes, start)?;
+    out.len = end;
+    Some(())
 }
 
 /// Number_of_Sequences
@@ -175,81 +182,196 @@ fn values(probabilities: &[i16]) -> Vec<usize>
     values
 }
 
-// ---- Decoding sequences (3.1.1.3.2.1.2)
+// ---- Decoding sequences (3.1.1.3.2.1.2), and executing each at once (3.1.1.4)
 
-fn decode(count: usize, tables: &Tables, bytes: &[u8]) -> Option<Vec<Sequence>>
-    requires { length bytes.now < 2 ^ 32 }
-    ensures { result ≡ twin.decode count tables.now bytes.now }
+/// The states of the literals lengths, the offsets and the match lengths
+#[derive(Clone, Copy)]
+pub struct States {
+    pub literals_length: usize,
+    pub offset: usize,
+    pub match_length: usize,
+}
+
+impl Model for States {
+    ghost Value = { ℕ × ℕ × ℕ };
+    ghost States = { λ literals_length offset match_length. (literals_length, offset, match_length) };
+}
+
+/// How far a block's execution is: the place in its literals, and the one in the output
+#[derive(Clone, Copy)]
+struct Place {
+    literal: usize,
+    at: usize,
+}
+
+impl Model for Place {
+    ghost Value = { ℕ × ℕ };
+    ghost Place = { λ literal at. (literal, at) };
+}
+
+/// The first states, in the order literals length, offset, match length
+fn first(ll: &Table, of: &Table, ml: &Table, bits: &mut BackBits) -> Option<States>
+    ensures twin { result leaving bits.new ≡ fused.firsts ll.now of.now ml.now bits.old }
+    ensures fits { (s : ℕ × ℕ × ℕ) → result ≡ Some s → fused.Fit ll.now of.now ml.now s }
 {
-    let literals_lengths = tables.literals_lengths.as_ref()?;
-    let offsets = tables.offsets.as_ref()?;
-    let match_lengths = tables.match_lengths.as_ref()?;
+    let literals_length = ll.first(bits)?;
+    let offset = of.first(bits)?;
+    let match_length = ml.first(bits)?;
+    Some(States { literals_length, offset, match_length })
+}
+
+/// The sequence of these states
+fn sequence(ll: &Table, of: &Table, ml: &Table, states: States, bits: &mut BackBits) -> Option<Sequence>
+    requires {
+        fused.Fit ll.now of.now ml.now states × twin.Symbols 35 (ll.now).1 × twin.Symbols 31 (of.now).1
+        × twin.Symbols 52 (ml.now).1
+    }
+    ensures { result leaving bits.new ≡ twin.sequence ll.now of.now ml.now states bits.old }
+{
+    let offset_code = of.symbol(states.offset);
+    let match_length_code = ml.symbol(states.match_length);
+    let literals_length_code = ll.symbol(states.literals_length);
+    let offset_value = (1 << offset_code) + bits.number(offset_code)?;
+    let match_length = MATCH_LENGTH_BASELINES[match_length_code] + bits.number(MATCH_LENGTH_BITS[match_length_code])?;
+    let literals_length =
+        LITERALS_LENGTH_BASELINES[literals_length_code] + bits.number(LITERALS_LENGTH_BITS[literals_length_code])?;
+    Some(Sequence { literals_length, offset_value, match_length })
+}
+
+/// The next states, in the order literals length, match length, offset
+fn update(ll: &Table, of: &Table, ml: &Table, states: States, bits: &mut BackBits) -> Option<States>
+    requires { fused.Fit ll.now of.now ml.now states }
+    ensures twin { result leaving bits.new ≡ fused.updates ll.now of.now ml.now states bits.old }
+    ensures fits { (s : ℕ × ℕ × ℕ) → result ≡ Some s → fused.Fit ll.now of.now ml.now s }
+{
+    let literals_length = ll.update(states.literals_length, bits)?;
+    let match_length = ml.update(states.match_length, bits)?;
+    let offset = of.update(states.offset, bits)?;
+    Some(States { literals_length, offset, match_length })
+}
+
+/// One sequence: its literals, then its match. `out` counts up to `place.at`, and the block may go on up to `end`.
+#[inline(always)]
+fn run(sequence: Sequence, literals: &[u8], recent: &mut [usize; 3], end: usize, out: &mut [u8], place: Place) -> Option<Place>
+    requires { (place.0 ≤ length literals.now) × (place.1 ≤ end) × (end + 32 ≤ length out.old) }
+    ensures done {
+        (p : ℕ × ℕ) → result ≡ Some p
+        → (p.0 ≤ length literals.now) × (place.1 ≤ p.1) × (p.1 ≤ end)
+          × ((room start : ℕ) → start ≤ place.1 → end ≡ start + room
+             → twin.run room start sequence (drop place.0 literals.now, recent.old, take place.1 out.old)
+               ≡ Some (drop p.0 literals.now, recent.new, take p.1 out.new))
+    }
+    ensures fails {
+        result ≡ None → (room start : ℕ) → start ≤ place.1 → end ≡ start + room
+        → twin.run room start sequence (drop place.0 literals.now, recent.old, take place.1 out.old) ≡ None
+    }
+{
+    let Place { literal, at } = place;
+    let Sequence { literals_length, offset_value, match_length } = sequence;
+    require(literals_length <= literals.len() - literal)?;
+    require(literals_length <= end - at)?;
+    let offset = offset(offset_value, literals_length, recent)?;
+    let match_at = at + literals_length;
+    require(offset <= match_at)?;
+    require(match_length <= end - match_at)?;
+    copy(literals, literal, out, at, literals_length);
+    repeat(out, match_at, offset, match_length);
+    Some(Place { literal: literal + literals_length, at: match_at + match_length })
+}
+
+/// Decodes and executes sequences for as long as the stream has plenty of bits, all but the last one at most. It gives how many are
+/// left, their first states, and the place. Few sequences aren't worth the tables' rows.
+#[inline(always)]
+fn quick(
+    count: usize, ll: &Table, of: &Table, ml: &Table, bits: &mut BackBits, states: States, literals: &[u8], recent: &mut [usize; 3],
+    end: usize, out: &mut [u8], place: Place,
+) -> Option<(usize, States, Place)>
+    requires {
+        fused.Fit ll.now of.now ml.now states × twin.Symbols 35 (ll.now).1 × twin.Symbols 31 (of.now).1
+        × twin.Symbols 52 (ml.now).1 × (place.0 ≤ length literals.now) × (place.1 ≤ end) × (end + 32 ≤ length out.old)
+    }
+    ensures done {
+        (p : ℕ × (ℕ × ℕ × ℕ) × (ℕ × ℕ)) → result ≡ Some p
+        → fused.Fit ll.now of.now ml.now p.1 × (p.2.0 ≤ length literals.now) × (place.1 ≤ p.2.1) × (p.2.1 ≤ end)
+          × ((room start : ℕ) → start ≤ place.1 → end ≡ start + room
+              → fused.fused ll.now of.now ml.now room start p.0 p.1 (drop p.2.0 literals.now, recent.new, take p.2.1 out.new) bits.new
+                ≡ fused.fused ll.now of.now ml.now room start count states
+                    (drop place.0 literals.now, recent.old, take place.1 out.old) bits.old)
+    }
+    ensures fails {
+        result ≡ None
+        → (room start : ℕ) → start ≤ place.1 → end ≡ start + room
+        → fused.fused ll.now of.now ml.now room start count states
+            (drop place.0 literals.now, recent.old, take place.1 out.old) bits.old
+          ≡ None
+    }
+{
+    if count <= 16 || ll.log() > 9 || of.log() > 8 || ml.log() > 9 {
+        return Some((count, states, place));
+    }
+    let lls = rows(ll, &LITERALS_LENGTH_BASELINES, &LITERALS_LENGTH_BITS);
+    let ofs = rows(of, &OFFSET_BASES, &OFFSET_BITS);
+    let mls = rows(ml, &MATCH_LENGTH_BASELINES, &MATCH_LENGTH_BITS);
+    let lls: &[u64] = &lls;
+    let ofs: &[u64] = &ofs;
+    let mls: &[u64] = &mls;
+    let mut left = count;
+    let mut states = states;
+    let mut place = place;
+    'fast: while left > 1 && bits.left() >= 128 {
+        let l = lls[states.literals_length];
+        let o = ofs[states.offset];
+        let m = mls[states.match_length];
+        let (sequence, word) = sequence_values(bits, l, o, m);
+        states = nexts(bits, word, l, o, m);
+        place = run(sequence, literals, recent, end, out, place)?;
+        left -= 1;
+    }
+    Some((left, states, place))
+}
+
+/// Decodes and executes `count` sequences, then copies the literals that are left. The bytes of `out` before `start` are the
+/// frame's before the block, which may add at most `room`. It gives where the block's bytes end.
+fn decode(
+    count: usize, tables: &Tables, bytes: &[u8], literals: &[u8], recent: &mut [usize; 3], room: usize, out: &mut [u8], start: usize,
+) -> Option<usize>
+    requires { (length bytes.now < 2 ^ 32) × (start + room + 32 ≤ length out.old) }
+    ensures done {
+        (at : ℕ) → result ≡ Some at
+        → (at ≤ length out.new)
+          × (with (twin.decode count tables.now bytes.now)
+               (λ found. twin.execute literals.now found recent.old room (take start out.old))
+             ≡ Some (take at out.new, recent.new))
+    }
+    ensures fails {
+        result ≡ None
+        → with (twin.decode count tables.now bytes.now)
+            (λ found. twin.execute literals.now found recent.old room (take start out.old))
+          ≡ None
+    }
+{
+    let ll = tables.literals_lengths.as_ref()?;
+    let of = tables.offsets.as_ref()?;
+    let ml = tables.match_lengths.as_ref()?;
     let mut bits = back_bits(bytes)?;
-    let mut literals_length_state = literals_lengths.first(&mut bits)?;
-    let mut offset_state = offsets.first(&mut bits)?;
-    let mut match_length_state = match_lengths.first(&mut bits)?;
-    let mut sequences = Vec::with_capacity(count);
-    'sequences: for i in 0..count {
-        let offset_code = offsets.symbol(offset_state);
-        let match_length_code = match_lengths.symbol(match_length_state);
-        let literals_length_code = literals_lengths.symbol(literals_length_state);
-        let offset_value = (1 << offset_code) + bits.number(offset_code)?;
-        let match_length = MATCH_LENGTH_BASELINES[match_length_code]
-            + bits.number(MATCH_LENGTH_BITS[match_length_code])?;
-        let literals_length = LITERALS_LENGTH_BASELINES[literals_length_code]
-            + bits.number(LITERALS_LENGTH_BITS[literals_length_code])?;
-        sequences.push(Sequence { literals_length, offset_value, match_length });
-        if i + 1 < count {
-            literals_length_state = literals_lengths.update(literals_length_state, &mut bits)?;
-            match_length_state = match_lengths.update(match_length_state, &mut bits)?;
-            offset_state = offsets.update(offset_state, &mut bits)?;
+    let states = first(ll, of, ml, &mut bits)?;
+    let end = start + room;
+    let place = Place { literal: 0, at: start };
+    let (mut left, mut states, mut place) = quick(count, ll, of, ml, &mut bits, states, literals, recent, end, out, place)?;
+    'sequences: while left > 0 {
+        let sequence = sequence(ll, of, ml, states, &mut bits)?;
+        place = run(sequence, literals, recent, end, out, place)?;
+        left -= 1;
+        if left > 0 {
+            states = update(ll, of, ml, states, &mut bits)?;
         }
     }
     // "At the end, the bitstream shall be entirely consumed."
     require(bits.left() == 0)?;
-    Some(sequences)
-}
-
-// ---- Sequence Execution (3.1.1.4)
-
-/// Adds the block's bytes to `out`, which holds the frame's bytes before them. The block may add
-/// at most `room` bytes.
-pub fn execute(
-    mut literals: &[u8],
-    sequences: &[Sequence],
-    recent: &mut [usize; 3],
-    room: usize,
-    out: &mut Vec<u8>,
-) -> Option<()>
-    ensures { result sets (out.new, recent.new) ≡ twin.execute literals.now sequences.now recent.old room out.old }
-{
-    let start = out.len();
-    for &sequence in sequences {
-        out.extend_from_slice(take(&mut literals, sequence.literals_length)?);
-        let offset = offset(sequence.offset_value, sequence.literals_length, recent)?;
-        require(offset <= out.len())?;
-        require(sequence.match_length <= room)?;
-        require(out.len() - start <= room - sequence.match_length)?;
-        copy_back(sequence.match_length, offset, out);
-    }
-    out.extend_from_slice(literals);
-    require(out.len() - start <= room)
-}
-
-/// `count` bytes, one at a time, each from `offset` back, so that a match may reach into itself.
-/// A match that doesn't copies bytes that are already there, all at once.
-fn copy_back(count: usize, offset: usize, out: &mut Vec<u8>)
-    requires { (1 ≤ offset) × (offset ≤ length out.old) }
-    ensures { out.new ≡ twin.copy_back count offset out.old }
-{
-    if count <= offset {
-        let from = out.len() - offset;
-        out.extend_from_within(from..from + count);
-        return;
-    }
-    'copies: for _ in 0..count {
-        out.push(out[out.len() - offset]);
-    }
+    let more = literals.len() - place.literal;
+    require(more <= end - place.at)?;
+    copy(literals, place.literal, out, place.at, more);
+    Some(place.at + more)
 }
 
 // ---- Repeat Offsets (3.1.1.5)

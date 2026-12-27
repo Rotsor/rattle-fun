@@ -5,6 +5,7 @@ use Rattle.format.crate.needs {𝓁} as needs
 from Rattle.format.crate.proofs.Words use
     byte-bit, drop-below, from_msb-append, from_msb-zeros, length-below, msb-window, number-below,
     number-short, padded-long, padded-take
+from Rattle.format.crate.proofs.Shows use shows-window
 from Rattle.format.specs.Parsing use err, failed, gave, held, no, ok, read, refused, yes
 from Rattle.format.specs.Back use below, bit, from_msb, number, padded, peek, skip, stream
 from Rattle.format.specs.Parser use
@@ -66,7 +67,7 @@ mod _ where
   back-back_bits-invariant_of-result known =
       let few = log2-byte known.last-2.result (omega known.ranges-value-field-0.value) in
       let at = rw known.in_ok-last.is at known.last.ensures.value in
-      record { within = omega (known.len.ensures.value, known.highbit.ensures.value, at.0) }
+      record { within = omega (known.len.ensures.value, known.highbit.ensures.value, at.0); short = known.requires }
 
   pub back-back_bits-returns : needs.back-back_bits-returns-goal
   back-back_bits-returns known =
@@ -279,6 +280,54 @@ mod _ where
       rw (known.end-self, yes (rw (← len) at c), known.fields_of-self.is,
           drop-below _ _ _ fits)
         refl
+
+-- ---- window and drop
+
+window-end : (left n : ℕ) → left ≤ 8 * n → (left + 7) / 8 ≤ n
+window-end left n le = omega
+
+mod _ where
+  long : (bytes self : List ℕ) (left : ℕ) → self ≡ below bytes left → 64 ≤ length self → 64 ≤ left
+  long bytes self left is it = omega (it, ap length is, length-below bytes left)
+
+  pub back-impl-BackBits-a-window-overflow_add-end : needs.back-impl-BackBits-a-window-overflow_add-end-goal
+  back-impl-BackBits-a-window-overflow_add-end known =
+      rw known.wide_words.address_space
+        (omega (known.invariant_of-self.within, known.invariant_of-self.short))
+
+  pub back-impl-BackBits-a-window-overflow_sub-result : needs.back-impl-BackBits-a-window-overflow_sub-result-goal
+  back-impl-BackBits-a-window-overflow_sub-result known =
+      omega (known.end.is, long _ _ _ known.fields_of-self.is known.requires)
+
+  pub back-impl-BackBits-a-window-copy_chunk_at-requires : needs.back-impl-BackBits-a-window-copy_chunk_at-requires-goal
+  back-impl-BackBits-a-window-copy_chunk_at-requires known =
+      omega (known.end.is, long _ _ _ known.fields_of-self.is known.requires, known.invariant_of-self.within)
+
+  pub back-impl-BackBits-a-window-overflow_mul-result : needs.back-impl-BackBits-a-window-overflow_mul-result-goal
+  back-impl-BackBits-a-window-overflow_mul-result known =
+      rw known.wide_words.address_space
+        (omega (known.end.is, known.invariant_of-self.within, known.invariant_of-self.short))
+
+  pub back-impl-BackBits-a-window-returns : needs.back-impl-BackBits-a-window-returns-goal
+  back-impl-BackBits-a-window-returns known =
+      let bytes = known.fields_of-self.bytes.now in
+      let left = known.fields_of-self.left in
+      let shown = shows-window bytes left known.from_le_bytes.result
+        (long _ _ _ known.fields_of-self.is known.requires)
+        (λ j lt.
+          rw (known.from_le_bytes.ensures.value.1, known.copy_chunk_at.ensures.value, known.end.is,
+              get_or-take {A = ℕ} 8 _ j 0 lt, get_or-drop) refl) in
+      rw (known.fields_of-self.is, known.end.is) shown
+
+  pub back-impl-BackBits-a-drop-overflow_sub-left : needs.back-impl-BackBits-a-drop-overflow_sub-left-goal
+  back-impl-BackBits-a-drop-overflow_sub-left known =
+      omega (known.requires, ap length known.fields_of-self.is, length-below known.fields_of-self.bytes.now known.fields_of-self.left)
+
+  pub back-impl-BackBits-a-drop-returns : needs.back-impl-BackBits-a-drop-returns-goal
+  back-impl-BackBits-a-drop-returns known =
+      let fits : known.args.k ≤ known.fields_of-self.left =
+        omega (known.requires, ap length known.fields_of-self.is, length-below known.fields_of-self.bytes.now known.fields_of-self.left) in
+      rw (known.end-self, known.fields_of-self.is, drop-below _ _ _ fits) refl
 
 pub back-word-bytes-init : needs.back-word-bytes-init-goal
 back-word-bytes-init known = (λ i lt. absurd omega, λ i le. zeros-at 8 i)

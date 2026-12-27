@@ -1,0 +1,307 @@
+-- Decoding each sequence and executing it at once is decoding all of them and then executing them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.format.specs.Bytes use bytes
+from Rattle.format.specs.Back use stream as bits_of
+from Rattle.format.specs.Fse use Table, first, update
+from Rattle.format.specs.Fused use Now, States, firsts, fused, updates
+from Rattle.format.specs.Parser use Parser, and_then, pure, with, if◌then◌else◌, ◌==◌, ◌>>=◌, ◌≤?◌
+from Rattle.format.specs.Sequences use Sequence, Tables, copy_back, decode, decoding, execute, offset, run, runs, sequence
+from native.List use drop, length, length-append, length-take_of_le, take
+from std.Bool use Bool, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+with-none : {A B : Type 0} (x : Option A) {F : A → Option B} → ((a : A) → F a ≡ none) → with x F ≡ none
+unfolding with
+with-none none is = refl
+with-none (some a) is = is a
+
+with-same : {A B : Type 0} (x : Option A) {F G : A → Option B} → ((a : A) → F a ≡ G a) → with x F ≡ with x G
+unfolding with
+with-same none is = refl
+with-same (some a) is = is a
+
+and_then-same : {A B : Type 0} (x : Option (A × List ℕ)) {F G : A → List ℕ → Option B}
+    → ((a : A) (rest : List ℕ) → F a rest ≡ G a rest) → and_then x F ≡ and_then x G
+unfolding and_then
+and_then-same none is = refl
+and_then-same (some a) is = is a.0 a.1
+
+with-with : {A B C : Type 0} (x : Option A) (F : A → Option B) (G : B → Option C)
+    → with (with x F) G ≡ with x (λ a. with (F a) G)
+unfolding with
+with-with none F G = refl
+with-with (some a) F G = refl
+
+with-and_then : {A B C : Type 0} (x : Option (A × List ℕ)) (F : A → List ℕ → Option B) (G : B → Option C)
+    → with (and_then x F) G ≡ and_then x (λ a rest. with (F a rest) G)
+unfolding with and_then
+with-and_then none F G = refl
+with-and_then (some a) F G = refl
+
+and_then-and_then : {A B C : Type 0} (x : Option (A × List ℕ)) (F : A → List ℕ → Option (B × List ℕ))
+      (G : B → List ℕ → Option C)
+    → and_then (and_then x F) G ≡ and_then x (λ a rest. and_then (F a rest) G)
+unfolding and_then
+and_then-and_then none F G = refl
+and_then-and_then (some a) F G = refl
+
+-- a step of the stream may come before one that doesn't touch it
+swap : {A B C : Type 0} (x : Option (A × List ℕ)) (y : Option B) (F : A → List ℕ → B → Option C)
+    → and_then x (λ a rest. with y (F a rest)) ≡ with y (λ b. and_then x (λ a rest. F a rest b))
+unfolding with and_then
+swap none y F = sym (with-none y λ b. refl)
+swap (some a) none F = refl
+swap (some a) (some b) F = refl
+
+runs-snoc : (room start : ℕ) (acc : List Sequence) (s : Sequence) (now : Now)
+    → runs room start (acc ++ [ s ]) now ≡ with (runs room start acc now) (run room start s)
+unfolding runs with
+runs-snoc room start [] s now = unfold with in last (run room start s now)
+  where
+    last : (r : Option Now) → with r (λ next. some next) ≡ r
+    last none = unfold with in refl
+    last (some x) = unfold with in refl
+runs-snoc room start (x ∷ acc) s now =
+    with-same (run room start x now) (λ next. runs-snoc room start acc s next)
+    ∙ sym (with-with (run room start x now) (runs room start acc) (run room start s))
+
+abbrev ended : {A : Type 0} → A → List ℕ → Option A
+ended found rest = if length rest == 0 then some found else none
+
+with-ended : {A B : Type 0} (a : A) (rest : List ℕ) (F : A → Option B) (x : Option B) → F a ≡ x
+    → with (ended a rest) F ≡ with x (λ b. ended b rest)
+unfolding with if◌then◌else◌
+with-ended a rest F x is = go (length rest == 0)
+  where
+    go : (c : Bool) → with (if c then some a else none) F ≡ with x (λ b. if c then some b else none)
+    go true = is ∙ sym (all x)
+      where
+        all : {B : Type 0} (x : Option B) → with x (λ b. some b) ≡ x
+        all none = refl
+        all (some b) = refl
+    go false = sym (with-none x λ b. refl)
+
+-- the three updates in one
+updates-then : {B : Type 0} (ll of ml : Table) (s : States) (F : States → Parser B) (rest : List ℕ)
+    → (update ll s.0 >>= λ l. update ml s.2 >>= λ m. update of s.1 >>= λ o. F (l, o, m)) rest
+      ≡ and_then (updates ll of ml s rest) F
+updates-then ll of ml s F rest =
+    sym (and_then-and_then (update ll s.0 rest) _ F
+      ∙ and_then-same (update ll s.0 rest) λ l r1.
+          and_then-and_then (update ml s.2 r1) _ F
+          ∙ and_then-same (update ml s.2 r1) λ m r2.
+              and_then-and_then (update of s.1 r2) _ F
+              ∙ and_then-same (update of s.1 r2) λ o r3. unfold and_then in refl)
+
+mod _ (ll of ml : Table) (room start : ℕ) (first_now : Now) where
+
+  abbrev after : List Sequence → Option Now
+  after ss = runs room start ss first_now
+
+  -- what comes after a sequence, without its test of whether it is the last
+  abbrev onward : ℕ → States → Bool → List ℕ → Now → Option Now
+  onward n states b rest next =
+      if b then ended next rest
+      else and_then (updates ll of ml states rest) λ states' bits'. fused ll of ml room start n states' next bits'
+
+  step : (n : ℕ) (states : States) (acc : List Sequence) (s : Sequence) (rest : List ℕ)
+      → ((states' : States) (bits : List ℕ)
+          → with (and_then (decoding ll of ml n states' (acc ++ [ s ]) bits) ended) after
+            ≡ with (after (acc ++ [ s ])) (λ now. fused ll of ml room start n states' now bits))
+      → (b : Bool)
+      → with (and_then
+            ((if b then pure (acc ++ [ s ])
+              else (update ll states.0 >>= λ l. update ml states.2 >>= λ m. update of states.1 >>= λ o.
+                    decoding ll of ml n (l, o, m) (acc ++ [ s ]))) rest) ended) after
+        ≡ with (after acc) (λ now. with (run room start s now) (onward n states b rest))
+  step n states acc s rest ih b = go b ∙ ap (λ x. with x (onward n states b rest)) (runs-snoc room start acc s first_now)
+      ∙ with-with (after acc) (run room start s) (onward n states b rest)
+    where
+      go : (b : Bool)
+          → with (and_then
+                ((if b then pure (acc ++ [ s ])
+                  else (update ll states.0 >>= λ l. update ml states.2 >>= λ m. update of states.1 >>= λ o.
+                        decoding ll of ml n (l, o, m) (acc ++ [ s ]))) rest) ended) after
+            ≡ with (after (acc ++ [ s ])) (onward n states b rest)
+      go true = unfold and_then if◌then◌else◌ in with-ended (acc ++ [ s ]) rest after (after (acc ++ [ s ])) refl
+      go false = unfold if◌then◌else◌ in
+        (ap (λ x. with (and_then x ended) after)
+            (updates-then ll of ml states (λ st. decoding ll of ml n st (acc ++ [ s ])) rest)
+          ∙ ap (λ x. with x after) (and_then-and_then (updates ll of ml states rest) _ ended)
+          ∙ with-and_then (updates ll of ml states rest) _ after
+          ∙ and_then-same (updates ll of ml states rest) ih
+          ∙ swap (updates ll of ml states rest) (after (acc ++ [ s ]))
+              (λ st r now. fused ll of ml room start n st now r))
+
+  fused-decoding : (n : ℕ) (states : States) (acc : List Sequence) (bits : List ℕ)
+      → with (and_then (decoding ll of ml n states acc bits) ended) after
+        ≡ with (after acc) (λ now. fused ll of ml room start n states now bits)
+  unfolding decoding fused
+  fused-decoding zero states acc bits =
+      unfold and_then in with-ended acc bits after (after acc) refl
+  fused-decoding (suc n) states acc bits =
+      ap (λ x. with x after) (and_then-and_then (sequence ll of ml states bits) _ ended)
+      ∙ with-and_then (sequence ll of ml states bits) _ after
+      ∙ and_then-same (sequence ll of ml states bits)
+          (λ s rest. step n states acc s rest (λ st r. fused-decoding n st (acc ++ [ s ]) r) (n == 0))
+      ∙ swap (sequence ll of ml states bits) (after acc)
+          (λ s rest now. with (run room start s now) (onward n states (n == 0) rest))
+
+firsts-then : {B : Type 0} (ll of ml : Table) (F : States → Parser B) (bits : List ℕ)
+    → (first ll >>= λ l. first of >>= λ o. first ml >>= λ m. F (l, o, m)) bits ≡ and_then (firsts ll of ml bits) F
+firsts-then ll of ml F bits =
+    sym (and_then-and_then (first ll bits) _ F
+      ∙ and_then-same (first ll bits) λ l r1.
+          and_then-and_then (first of r1) _ F
+          ∙ and_then-same (first of r1) λ o r2.
+              and_then-and_then (first ml r2) _ F
+              ∙ and_then-same (first ml r2) λ m r3. unfold and_then in refl)
+
+-- the literals after the last sequence
+abbrev pub finished : (room start : ℕ) → Now → Option (List ℕ × List ℕ)
+finished room start now =
+    if length (now.2 ++ now.0) - start ≤? room then some (now.2 ++ now.0, now.1) else none
+
+-- `decode` and then `execute`, for tables that are there
+pub fused-decode : (count : ℕ) (ll of ml : Table) (bytes literals recent : List ℕ) (room : ℕ) (out : List ℕ)
+    → with (decode count (some ll, some of, some ml) bytes) (λ found. execute literals found recent room out)
+      ≡ with (bits_of bytes) (λ bits. and_then (firsts ll of ml bits) λ states rest.
+          with (fused ll of ml room (length out) count states (literals, recent, out) rest) (finished room (length out)))
+fused-decode count ll of ml bytes literals recent room out = unfold with in go (bits_of bytes)
+  where
+    each : (st : States) (r : List ℕ)
+        → with (and_then (decoding ll of ml count st [] r) ended)
+            (λ ss. with (runs room (length out) ss (literals, recent, out)) (finished room (length out)))
+          ≡ with (fused ll of ml room (length out) count st (literals, recent, out) r) (finished room (length out))
+    each st r =
+        sym (with-with (and_then (decoding ll of ml count st [] r) ended)
+              (λ ss. runs room (length out) ss (literals, recent, out)) (finished room (length out)))
+        ∙ ap (λ x. with x (finished room (length out)))
+            (fused-decoding ll of ml room (length out) (literals, recent, out) count st [] r ∙ unfold runs with in refl)
+    go : (b : Option (List ℕ))
+        → with (with b λ bits. and_then
+              ((first ll >>= λ l. first of >>= λ o. first ml >>= λ m. decoding ll of ml count (l, o, m) []) bits) ended)
+            (λ ss. with (runs room (length out) ss (literals, recent, out)) (finished room (length out)))
+          ≡ with b (λ bits. and_then (firsts ll of ml bits) λ states rest.
+              with (fused ll of ml room (length out) count states (literals, recent, out) rest) (finished room (length out)))
+    go none = unfold with in refl
+    go (some bits) = unfold with in
+      (ap (λ x. with (and_then x ended) (λ ss. with (runs room (length out) ss (literals, recent, out)) (finished room (length out))))
+          (firsts-then ll of ml (λ st. decoding ll of ml count st []) bits)
+        ∙ ap (λ x. with x (λ ss. with (runs room (length out) ss (literals, recent, out)) (finished room (length out))))
+            (and_then-and_then (firsts ll of ml bits) _ ended)
+        ∙ with-and_then (firsts ll of ml bits) _ _
+        ∙ and_then-same (firsts ll of ml bits) each)
+
+-- ---- one sequence at places of the literals and of the output
+
+pub run-gives : (room start l v m o : ℕ) (left recent after front : List ℕ)
+    → l ≤ length left → offset v l recent ≡ some (o, after) → o ≤ length front + l → length front + l - start + m ≤ room
+    → run room start (l, v, m) (left, recent, front)
+      ≡ some (drop l left, after, copy_back m o (front ++ take l left))
+unfolding bytes and_then with if◌then◌else◌
+run-gives room start l v m o left recent after front there is back fits =
+    let len : length (front ++ take l left) ≡ length front + l = length-append front (take l left) ∙ omega (length-take_of_le l left there) in
+    let c1 : (l ≤? length left) ≡ true = grind there in
+    let c2 : (o ≤? length (front ++ take l left)) ≡ true = grind (len, back) in
+    let c3 : (length (front ++ take l left) - start + m ≤? room) ≡ true = grind (len, fits) in
+    rw (c1, is, c2, c3) refl
+
+pub run-short : (room start l v m : ℕ) (left recent front : List ℕ) → length left < l
+    → run room start (l, v, m) (left, recent, front) ≡ none
+unfolding bytes and_then if◌then◌else◌
+run-short room start l v m left recent front short = let c1 : (l ≤? length left) ≡ false = grind short in rw c1 refl
+
+pub run-lost : (room start l v m : ℕ) (left recent front : List ℕ) → offset v l recent ≡ none
+    → run room start (l, v, m) (left, recent, front) ≡ none
+unfolding bytes and_then with if◌then◌else◌
+run-lost room start l v m left recent front is = go (l ≤? length left)
+  where
+    go : (c : Bool)
+        → and_then {X = List ℕ × List ℕ × List ℕ} (if c then some (take l left, drop l left) else none) (λ literals rest.
+            with (offset v l recent) λ found.
+            if found.0 ≤? length (front ++ literals)
+            then (if length (front ++ literals) - start + m ≤? room
+                  then some (rest, found.1, copy_back m found.0 (front ++ literals)) else none)
+            else none) ≡ none
+    go true = rw is refl
+    go false = refl
+
+pub run-far : (room start l v m o : ℕ) (left recent after front : List ℕ)
+    → l ≤ length left → offset v l recent ≡ some (o, after) → length front + l < o
+    → run room start (l, v, m) (left, recent, front) ≡ none
+unfolding bytes and_then with if◌then◌else◌
+run-far room start l v m o left recent after front there is far =
+    let len : length (front ++ take l left) ≡ length front + l = length-append front (take l left) ∙ omega (length-take_of_le l left there) in
+    let c1 : (l ≤? length left) ≡ true = grind there in
+    let c2 : (o ≤? length (front ++ take l left)) ≡ false = grind (len, far) in
+    rw (c1, is, c2) refl
+
+pub run-full : (room start l v m : ℕ) (left recent front : List ℕ)
+    → l ≤ length left → room < length front + l - start + m
+    → run room start (l, v, m) (left, recent, front) ≡ none
+unfolding bytes and_then with if◌then◌else◌
+run-full room start l v m left recent front there full =
+    let len : length (front ++ take l left) ≡ length front + l = length-append front (take l left) ∙ omega (length-take_of_le l left there) in
+    let c1 : (l ≤? length left) ≡ true = grind there in
+    let c3 : (length (front ++ take l left) - start + m ≤? room) ≡ false = grind (len, full) in
+    rw c1 (with-none (offset v l recent) λ found. rw c3 (go (found.0 ≤? length (front ++ take l left))))
+  where
+    go : (c : Bool) → (let nothing : Option Now = none in if c then nothing else nothing) ≡ none
+    go true = refl
+    go false = refl
+
+-- ---- the loop's step
+
+mod _ (ll of ml : Table) (room start n : ℕ) (states : States) (now : Now) (bits : List ℕ) where
+  unfolding fused with and_then if◌then◌else◌
+
+  pub fused-undecoded : sequence ll of ml states bits ≡ none → fused ll of ml room start (suc n) states now bits ≡ none
+  fused-undecoded is = rw is refl
+
+  pub fused-not_run : {s : Sequence} {rest : List ℕ} → sequence ll of ml states bits ≡ some (s, rest) → run room start s now ≡ none
+      → fused ll of ml room start (suc n) states now bits ≡ none
+  fused-not_run is ran = rw (is, ran) refl
+
+  pub fused-stuck : {s : Sequence} {rest : List ℕ} {next : Now} → sequence ll of ml states bits ≡ some (s, rest)
+      → run room start s now ≡ some next → 0 < n → updates ll of ml states rest ≡ none
+      → fused ll of ml room start (suc n) states now bits ≡ none
+  fused-stuck is ran more up = let c : (n == 0) ≡ false = grind more in rw (is, ran, c, up) refl
+
+  pub fused-more : {s : Sequence} {rest rest' : List ℕ} {next : Now} {states' : States} → sequence ll of ml states bits ≡ some (s, rest)
+      → run room start s now ≡ some next → 0 < n → updates ll of ml states rest ≡ some (states', rest')
+      → fused ll of ml room start (suc n) states now bits ≡ fused ll of ml room start n states' next rest'
+  fused-more is ran more up = let c : (n == 0) ≡ false = grind more in rw (is, ran, c, up) refl
+
+  pub fused-last : {s : Sequence} {rest : List ℕ} {next : Now} (states' : States) → sequence ll of ml states bits ≡ some (s, rest)
+      → run room start s now ≡ some next → n ≡ 0
+      → fused ll of ml room start (suc n) states now bits ≡ fused ll of ml room start n states' next rest
+  fused-last states' is ran last = rw (is, ran, last) refl
+
+-- ---- the whole
+
+pub whole-is : (count : ℕ) (tables : Tables) (ll of ml : Table) (bytes literals recent : List ℕ) (room start : ℕ) (out : List ℕ)
+      {bits rest : List ℕ} {states : States}
+    → tables ≡ (some ll, some of, some ml) → bits_of bytes ≡ some bits → firsts ll of ml bits ≡ some (states, rest) → length out ≡ start
+    → with (decode count tables bytes) (λ found. execute literals found recent room out)
+      ≡ with (fused ll of ml room start count states (literals, recent, out) rest) (finished room start)
+whole-is count tables ll of ml bytes literals recent room start out {rest = rest} {states = states} there is firsts-are len =
+    ap (λ t. with (decode count t bytes) (λ found. execute literals found recent room out)) there
+    ∙ fused-decode count ll of ml bytes literals recent room out
+    ∙ rw (is, len) (unfold with and_then in rw firsts-are refl)
+
+pub whole-unread : (count : ℕ) (tables : Tables) (ll of ml : Table) (bytes literals recent : List ℕ) (room : ℕ) (out : List ℕ)
+    → tables ≡ (some ll, some of, some ml) → (bits_of bytes ≡ none) → with (decode count tables bytes) (λ found. execute literals found recent room out) ≡ none
+unfolding with
+whole-unread count tables ll of ml bytes literals recent room out there is = rw (there, is) refl
+
+pub whole-unstarted : (count : ℕ) (tables : Tables) (ll of ml : Table) (bytes literals recent : List ℕ) (room : ℕ) (out : List ℕ) {bits : List ℕ}
+    → tables ≡ (some ll, some of, some ml) → bits_of bytes ≡ some bits → firsts ll of ml bits ≡ none
+    → with (decode count tables bytes) (λ found. execute literals found recent room out) ≡ none
+whole-unstarted count tables ll of ml bytes literals recent room out {bits} there is none-first =
+    ap (λ t. with (decode count t bytes) (λ found. execute literals found recent room out)) there
+    ∙ fused-decode count ll of ml bytes literals recent room out
+    ∙ rw is (unfold with and_then in rw none-first refl)

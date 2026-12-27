@@ -1,0 +1,848 @@
+//! Our own search for the cheapest way, for levels 17 and 20 to 22: like libzstd's optimal parsers (`opt157.rt`), it goes forward a byte at a
+//! time and keeps the cheapest ways to each of the next bytes; but it keeps two for each byte, one whose last step is a match and one whose
+//! last step is a literal, since what comes next costs more or less after each: the literals' length, and which offsets a repeat
+//! may have. The matches at each position are looked up once, and then the block can be searched several times (`passes`), each
+//! time with prices from the sequences of the time before.
+//!
+//! The matches come from binary trees sorted by the bytes, as libzstd's (`Trees` of `opt157.rt`), or, for levels that take less
+//! time, from `rows.rt`'s rows with a table for matches of 4 bytes; and one of 3 bytes comes from a table with either.
+//!
+//! What the prices come from forgets the blocks before soon (`KEPT`), since most of it comes from the block itself: from the search before,
+//! or in the first one from what is behind (`TURN`). A literal is taken as a
+//! little dearer than it is, which makes for fewer literals, whose Huffman code then costs less than the prices say.
+//!
+//! Nothing is proved here but that it ends, and stays in bounds: `replay.rt` counts each match again.
+
+use crate::codes::{high_bit, ll_guess, ml_guess, LL_CODES};
+use crate::fast::{count, hash, read32, KEY4};
+use crate::fresh::zeros;
+use crate::lazy::{hint, low32};
+use crate::matches::offset_value;
+use crate::rows::{load, look, store, Rows};
+use format::{LITERALS_LENGTH_BITS, MATCH_LENGTH_BITS};
+use std::simd::prelude::{Select, SimdPartialOrd};
+use std::simd::Simd;
+
+/// How many bytes `plan` looks ahead
+const REACH: usize = 4096;
+/// A price that nothing has
+const NEVER: u32 = 1 << 30;
+/// A way so much dearer than the other one to a byte isn't gone on with: 16 bits
+const WORSE: u32 = 4096;
+/// What a sequence costs beyond its bits: a bit, for the time that it takes to decode
+const EACH: u32 = 256;
+/// Each literal and each code counts so much, so that a count can be shrunk to a part of one
+const ONE: u32 = 16;
+/// What is kept of the counts of the blocks before: at most so many sequences' worth, and twice as many literals'
+const KEPT: u32 = 256 * ONE;
+/// After so many bytes of a block's first search the prices are made anew
+const TURN: usize = 8192;
+/// The log of the size of the tables of 3 and, beside rows, of 4 bytes
+const SHORT_LOG: usize = 17;
+/// The farthest that a match from the table of 3 bytes is, as libzstd's
+const NEAR: usize = 1 << 18;
+/// After more bytes than this in which nothing was looked for, only the last `TAIL` of them are put in the rows
+const GAP: usize = 384;
+const TAIL: usize = 192;
+
+/// Where matches are looked for, and those found in the block
+#[derive(Drop)]
+struct Finder {
+    /// How many positions a row has, 16 or 32; or 0 for trees
+    width: usize,
+    rows: Rows,
+    /// The trees: `table` has the last position plus 1 with each hash of 4 bytes, and `tree` for each position the links to one whose bytes
+    /// are smaller and to one whose bytes are larger. Beside rows, `table` is all there is.
+    table: Vec<u32>,
+    tree: Vec<u32>,
+    hlog: usize,
+    half: usize,
+    /// How many candidates of a tree are tried
+    tries: usize,
+    /// The last position plus 1 with each hash of 3 bytes
+    short: Vec<u32>,
+    window: usize,
+    /// The positions before it are in the trees, or passed over; and the same for `short`, and beside rows for `table`
+    next: usize,
+    next_short: usize,
+    /// For each position of the block, where its matches are in `list`, from and to, or 0 and 0 if it wasn't looked at. They get longer, and
+    /// each is a length and how far back it is.
+    from: Vec<u32>,
+    to: Vec<u32>,
+    list: Vec<(u32, u32)>,
+    ghost fits: {
+        (1 ≤ hlog) × (hlog ≤ 32) × (length table ≡ 2 ^ hlog) × (2 * half + 1 < length tree) × (half < 2 ^ 32)
+        × (length short ≡ 131072) × (window ≤ 2 ^ 30) × (length from ≡ 131072) × (length to ≡ 131072)
+    },
+}
+
+/// How often each literal and each code occurred, times `ONE`
+#[derive(Drop, Clone, Copy)]
+struct Counts {
+    lit: [u32; 256],
+    ll: [u32; 64],
+    ml: [u32; 64],
+    of: [u32; 64],
+}
+
+/// Prices in 256ths of a bit: of each literal; of the literals lengths below 64, and by how much more the next one costs; of the match
+/// lengths; and of the offsets' codes, all with their extra bits
+#[derive(Drop)]
+struct Prices {
+    lit: [u32; 256],
+    ll: [u32; 64],
+    step: [u32; 64],
+    ml: [u32; 1032],
+    of: [u32; 64],
+}
+
+/// The ways to each of the next bytes, with room for 8 more at each. Of the way whose last step is a match: its price, the
+/// match's length and how far back it is, whether the way before the match ends with a literal (1) or not (0), and the recent offsets after it.
+/// Of the way whose last step is a literal: how many literals are last, and the recent offsets.
+#[derive(Drop)]
+struct Nodes {
+    price: Vec<u32>,
+    len: Vec<u32>,
+    dist: Vec<u32>,
+    from: Vec<u32>,
+    reps: Vec<(u32, u32, u32)>,
+    lits: Vec<u32>,
+    lit_reps: Vec<(u32, u32, u32)>,
+    ghost fits: {
+        (length price ≡ 4112) × (length len ≡ 4112) × (length dist ≡ 4112) × (length from ≡ 4112) × (length reps ≡ 4112)
+        × (length lits ≡ 4112) × (length lit_reps ≡ 4112)
+    },
+}
+
+/// What the search keeps from block to block
+#[derive(Drop)]
+pub struct Deep {
+    finder: Finder,
+    counts: Counts,
+    prices: Prices,
+    nodes: Nodes,
+    /// A match so long is taken as it is
+    enough: usize,
+    passes: usize,
+    /// Whether a block has been searched
+    began: bool,
+}
+
+impl Deep {
+    /// With empty tables. `width` is that of the rows, with 2^hlog positions; or 0 for trees with 2^hlog hashes and 2^clog links.
+    /// 2^search_log candidates are tried.
+    pub fn new(width: usize, hlog: usize, clog: usize, search_log: usize, wlog: usize, passes: usize) -> Deep
+        requires {
+            (1 ≤ hlog) × (hlog ≤ 30) × (1 ≤ clog) × (clog ≤ 30) × (wlog ≤ 30) × (search_log ≤ 30)
+        }
+    {
+        // `rows.rt` has no larger ones
+        let by_rows = width > 0 && hlog <= 24 && wlog < 24;
+        let wide = if width >= 32 { 5 } else { 4 };
+        let tries = 1 << search_log;
+        let table_log = if by_rows { SHORT_LOG } else { hlog };
+        let clog = if by_rows { 1 } else { clog };
+        Deep {
+            finder: Finder {
+                width: if by_rows { 1 << wide } else { 0 },
+                rows: if by_rows { Rows::new(hlog, wide, wlog, tries) } else { Rows::new(1, 4, 1, 1) },
+                table: zeros(1 << table_log),
+                tree: zeros(1 << clog),
+                hlog: table_log,
+                half: (1 << (clog - 1)) - 1,
+                tries,
+                short: vec![0; 1 << SHORT_LOG],
+                window: 1 << wlog,
+                next: 0,
+                next_short: 0,
+                from: vec![0; 1 << 17],
+                to: vec![0; 1 << 17],
+                list: Vec::with_capacity(1 << 18),
+            },
+            counts: Counts { lit: [0; 256], ll: [0; 64], ml: [0; 64], of: [0; 64] },
+            prices: Prices { lit: [0; 256], ll: [0; 64], step: [0; 64], ml: [0; 1032], of: [0; 64] },
+            nodes: Nodes {
+                price: vec![0; REACH + 16],
+                len: vec![0; REACH + 16],
+                dist: vec![0; REACH + 16],
+                from: vec![0; REACH + 16],
+                reps: vec![(1, 4, 8); REACH + 16],
+                lits: vec![0; REACH + 16],
+                lit_reps: vec![(1, 4, 8); REACH + 16],
+            },
+            enough: 999,
+            passes,
+            began: false,
+        }
+    }
+}
+
+// ---- the matches
+
+/// The hash of 3 bytes, in `SHORT_LOG` bits
+#[inline(always)]
+fn hash3(word: u32) -> usize
+    ensures { result < 131072 }
+{
+    ((word << 8).wrapping_mul(506832829) >> 15) as usize
+}
+
+/// Puts `p` in the trees and, with `FIND`, the matches longer than `least` in the list. Gives how many positions to go on by, which is more than 1
+/// where the bytes repeat (ZSTD_insertBt1).
+#[inline(always)]
+fn insert<const FIND: bool>(data: &[u8], p: usize, end: usize, least: usize, f: &mut Finder) -> usize
+    requires { (p + 8 ≤ end) × (end ≤ length data.now) }
+    ensures { (1 ≤ result) × (result ≤ end - p + 192) × (f.new.next ≡ f.old.next) }
+{
+    let (hlog, half, window) = (f.hlog, f.half, f.window);
+    let table = f.table.as_mut_slice();
+    let tree = f.tree.as_mut_slice();
+    hint(data, table, tree, p, end, 1, half, hlog, KEY4);
+    let curr = p + 1;
+    let low = if p > window { curr - window } else { 1 };
+    let h = hash(data, p, KEY4, hlog);
+    let mut m = table[h] as usize;
+    table[h] = low32(curr);
+    let mut smaller = 2 * (curr & half);
+    let mut larger = smaller + 1;
+    let mut same_smaller = 0;
+    let mut same_larger = 0;
+    let mut best = least;
+    // the farthest end of a match, as an index
+    let mut reach = curr + 9;
+    let mut left = f.tries;
+    'down: while left > 0 && m >= low && m < curr {
+        left -= 1;
+        let next = 2 * (m & half);
+        let c = m - 1;
+        let same = if same_smaller < same_larger { same_smaller } else { same_larger };
+        let n = same + count(data, c + same, p + same, end);
+        if n > best {
+            best = n;
+            if m + n > reach {
+                reach = m + n;
+            }
+            if FIND {
+                f.list.push((low32(n), low32(curr - m)));
+            }
+        }
+        if p + n == end {
+            break 'down;
+        }
+        if data[c + n] < data[p + n] {
+            tree[smaller] = m as u32;
+            same_smaller = n;
+            if m + half <= curr {
+                smaller = larger;
+                break 'down;
+            }
+            smaller = next + 1;
+            m = tree[next + 1] as usize;
+        } else {
+            tree[larger] = m as u32;
+            same_larger = n;
+            if m + half <= curr {
+                larger = smaller;
+                break 'down;
+            }
+            larger = next;
+            m = tree[next] as usize;
+        }
+    }
+    tree[smaller] = 0;
+    tree[larger] = 0;
+    let far = if best > 384 { if best - 384 < 192 { best - 384 } else { 192 } } else { 0 };
+    let on = reach - (curr + 8);
+    if far > on { far } else { on }
+}
+
+/// The matches at `p` longer than `least` among the positions in its row, for the list
+#[inline(always)]
+fn in_rows<const N: usize>(data: &[u8], p: usize, end: usize, least: usize, f: &mut Finder)
+    requires { (p + 8 ≤ end) × (end ≤ length data.now) }
+{
+    if N < 8 || f.rows.width != N {
+        return;
+    }
+    // `look` passes over more than 64 positions
+    'waiting: for _ in 0..GAP / 64 {
+        let before = f.rows.waiting();
+        if p.saturating_sub(before) <= 64 {
+            break 'waiting;
+        }
+        look::<N>(data, before + 64, end, &mut f.rows);
+    }
+    let (row, x, places) = look::<N>(data, p, end, &mut f.rows);
+    let table = f.rows.table.as_slice();
+    let span = if p > f.window { f.window } else { p };
+    let mut best = if least < 3 { 3 } else { least };
+    if best >= end - p {
+        return;
+    }
+    let mut want = read32(data, p + best - 3);
+    let mut hits = places;
+    let mut left = f.rows.tries;
+    'hits: while left > 0 && hits != 0 {
+        left -= 1;
+        let d = (x.wrapping_sub(table[row + hits.trailing_zeros() as usize % N]) >> 8) as usize;
+        hits &= hits - 1;
+        if d == 0 || d > span {
+            return;
+        }
+        if read32(data, p - d + best - 3) == want {
+            let n = count(data, p - d, p, end);
+            if n > best {
+                f.list.push((low32(n), low32(d)));
+                if p + n == end {
+                    return;
+                }
+                best = n;
+                want = read32(data, p + n - 3);
+            }
+        }
+    }
+}
+
+/// Looks up the matches at `p`, in rows of N positions, or if N is 0, in trees.
+#[inline(always)]
+fn visit<const N: usize>(data: &[u8], start: usize, p: usize, end: usize, f: &mut Finder)
+    requires { (start ≤ p) × (p + 8 ≤ end) × (end ≤ length data.now) × (end - start ≤ 131072) }
+{
+    let first = f.list.len();
+    if N > 0 && p.saturating_sub(f.next_short) > GAP {
+        f.next_short = p - TAIL;
+        f.rows.pass(p - TAIL);
+    }
+    let mut q = f.next_short;
+    'short: while q < p {
+        f.short[hash3(read32(data, q))] = low32(q + 1);
+        if N > 0 {
+            f.table[hash(data, q, KEY4, f.hlog)] = low32(q + 1);
+        }
+        q += 1;
+    }
+    f.next_short = q;
+    let word = read32(data, p);
+    let span = if p > f.window { f.window } else { p };
+    let mut best = 2;
+    // `p` less the position before it, if that is right; else a large number
+    let d = p.wrapping_add(1).wrapping_sub(f.short[hash3(word)] as usize);
+    if d.wrapping_sub(1) < span && d < NEAR && (read32(data, p - d) ^ word) % 16777216 == 0 {
+        let n = count(data, p - d, p, end);
+        if n > best {
+            f.list.push((low32(n), low32(d)));
+            best = n;
+        }
+    }
+    if N > 0 {
+        let d = p.wrapping_add(1).wrapping_sub(f.table[hash(data, p, KEY4, f.hlog)] as usize);
+        if d.wrapping_sub(1) < span && read32(data, p - d) == word {
+            let n = count(data, p - d, p, end);
+            if n > best {
+                f.list.push((low32(n), low32(d)));
+                best = n;
+            }
+        }
+        in_rows::<N>(data, p, end, best, f);
+    } else {
+        'positions: while f.next < p {
+            f.next += insert::<false>(data, f.next, end, 8, f);
+        }
+        if f.next == p {
+            insert::<true>(data, p, end, best, f);
+            f.next = p + 1;
+        }
+    }
+    f.from[p - start] = low32(first);
+    f.to[p - start] = low32(f.list.len());
+}
+
+/// Looks up the matches at all positions of the block, but at those in a match of `enough` bytes only what is left of it.
+#[inline(never)]
+fn gather<const N: usize>(data: &[u8], start: usize, end: usize, enough: usize, f: &mut Finder)
+    requires { (start ≤ end) × (end ≤ length data.now) × (end - start ≤ 131072) }
+{
+    let mut p = start;
+    'positions: while p < end && end - p > 8 {
+        visit::<N>(data, start, p, end, f);
+        let many = f.list.len();
+        let (n, d) = if many > f.from[p - start] as usize { f.list[many - 1] } else { (0, 0) };
+        p += 1;
+        let mut n = n as usize;
+        'rest: while n > enough && p < end {
+            n -= 1;
+            f.from[p - start] = low32(f.list.len());
+            f.list.push((low32(n), d));
+            f.to[p - start] = low32(f.list.len());
+            p += 1;
+        }
+    }
+}
+
+// ---- the prices
+
+/// About 256 times the binary logarithm
+#[inline(always)]
+fn log(x: u32) -> u32 {
+    let high = high_bit(x as usize) as u32 % 32;
+    let part = ((x as u64) << 16 >> high) % 65536;
+    // log2 (1 + f) is about f + 0.343 f (1 - f)
+    let bend = (part * (65536 - part) >> 16) * 22486 >> 16;
+    high * 256 + ((part + bend >> 8) % 1024) as u32
+}
+
+/// The price of what occurred `n` times, `all` being the logarithm of how often anything did, with its extra bits
+#[inline(always)]
+fn price_of(n: u32, all: u32, bits: u32) -> u32 {
+    let more = (bits % 64) * 256;
+    if n == 0 { all.wrapping_add(256 + more) } else { all.saturating_sub(log(n)).wrapping_add(more) }
+}
+
+fn sum(counts: &[u32]) -> u32 {
+    let mut sum: u32 = 0;
+    for &x in counts {
+        sum = sum.wrapping_add(x);
+    }
+    sum
+}
+
+/// Makes the prices from the counts.
+fn reprice(c: &Counts, s: &mut Prices) {
+    let all = log(sum(&c.lit).wrapping_add(1));
+    let mut cost: u64 = 0;
+    let mut many: u64 = 0;
+    for i in 0..256 {
+        let x = price_of(c.lit[i], all, 0);
+        let x = if x < 256 { 256 } else if x > 11 * 256 { 11 * 256 } else { x };
+        cost = cost.wrapping_add((c.lit[i] as u64).wrapping_mul(x as u64));
+        many = many.wrapping_add(c.lit[i] as u64);
+        s.lit[i] = x + x / 16;
+    }
+    if cost >= many.wrapping_mul(2048) {
+        // they won't be compressed
+        s.lit = [2048; 256];
+    }
+    let all = log(sum(&c.ll).wrapping_add(1));
+    let mut by_code = [0u32; 64];
+    for i in 0..36 {
+        by_code[i] = price_of(c.ll[i], all, LITERALS_LENGTH_BITS[i] as u32);
+    }
+    for i in 0..64 {
+        s.ll[i] = by_code[LL_CODES[i] as usize % 64];
+    }
+    for i in 0..63 {
+        s.step[i] = s.ll[i + 1].wrapping_sub(s.ll[i]);
+    }
+    let all = log(sum(&c.ml).wrapping_add(1));
+    let mut by_code = [0u32; 64];
+    for i in 0..53 {
+        by_code[i] = price_of(c.ml[i], all, MATCH_LENGTH_BITS[i] as u32);
+    }
+    for i in 0..1032 {
+        s.ml[i] = by_code[ml_guess(i) % 64];
+    }
+    let all = log(sum(&c.of).wrapping_add(1));
+    for i in 0..64 {
+        s.of[i] = price_of(c.of[i], all, i as u32);
+    }
+}
+
+/// The price of a literals length
+#[inline(always)]
+fn ll_price(s: &Prices, v: usize) -> u32 {
+    if v < 64 { s.ll[v] } else { s.ll[63].wrapping_add((high_bit(v) as u32).wrapping_sub(5).wrapping_mul(256)) }
+}
+
+/// By how much more one literal more than `v` costs, but for the literal
+#[inline(always)]
+fn ll_step(s: &Prices, v: usize) -> u32 {
+    if v < 63 { s.step[v] } else if v.wrapping_add(1) & v == 0 { 256 } else { 0 }
+}
+
+/// Counts a sequence.
+#[inline(always)]
+fn seen(lits: &[u8], ov: usize, n: usize, c: &mut Counts) {
+    for &x in lits {
+        c.lit[x as usize] = c.lit[x as usize].wrapping_add(ONE);
+    }
+    let i = ll_guess(lits.len()) % 64;
+    c.ll[i] = c.ll[i].wrapping_add(ONE);
+    let i = ml_guess(n) % 64;
+    c.ml[i] = c.ml[i].wrapping_add(ONE);
+    let i = high_bit(ov);
+    c.of[i] = c.of[i].wrapping_add(ONE);
+}
+
+/// Shrinks the counts to a sum of about `most`, if it is more. What occurred stays above 0.
+fn shrink(counts: &mut [u32], most: u32) {
+    let sum = sum(counts);
+    if sum <= most {
+        return;
+    }
+    for x in counts {
+        if *x > 0 {
+            *x = ((*x as u64).wrapping_mul(most as u64) / sum as u64 % 2147483648) as u32 + 1;
+        }
+    }
+}
+
+/// The counts to start with: the block's literals, and libzstd's guesses for the rest
+fn guess(block: &[u8]) -> Counts {
+    let mut c = Counts { lit: [0; 256], ll: [0; 64], ml: [0; 64], of: [0; 64] };
+    for &x in block {
+        c.lit[x as usize] = c.lit[x as usize].wrapping_add(ONE);
+    }
+    for i in 0..36 {
+        c.ll[i] = if i == 0 { 4 * ONE } else if i == 1 { 2 * ONE } else { ONE };
+    }
+    for i in 0..53 {
+        c.ml[i] = ONE;
+    }
+    let of: [u32; 32] = [6, 2, 1, 1, 2, 3, 4, 4, 4, 3, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
+    for i in 0..32 {
+        c.of[i] = of[i].wrapping_mul(ONE);
+    }
+    c
+}
+
+// ---- the parser
+
+/// The bytes after `last` up to `to` can be reached, at no price yet. Gives the last byte that can.
+#[inline(always)]
+fn open(price: &mut [u32], last: usize, to: usize) -> usize
+    requires { (to ≤ 4096) × (last ≤ 4096) × (length price.old ≡ 4112) }
+    ensures { (length price.new ≡ 4112) × (last ≤ result) × (to ≤ result) × ((result ≡ last) ⊎ (result ≡ to)) }
+{
+    let mut at = last;
+    'eights: while at < to {
+        store(price, at + 1, Simd::splat(NEVER));
+        at += 8;
+    }
+    if to > last { to } else { last }
+}
+
+/// A match of up to `n` bytes at `cur`, from `d` back, after the way that `src` names: where its lengths from `least` on are cheaper, they are
+/// taken. `base` is the price without the match's length.
+#[inline(always)]
+fn relax(
+    price: &mut [u32],
+    len: &mut [u32],
+    dist: &mut [u32],
+    from: &mut [u32],
+    prices: &[u32; 1032],
+    cur: usize,
+    least: usize,
+    n: usize,
+    d: u32,
+    src: u32,
+    base: u32,
+)
+    requires {
+        (cur + n ≤ 4096) × (n < 1000) × (length price.old ≡ 4112) × (length len.old ≡ 4112) × (length dist.old ≡ 4112)
+        × (length from.old ≡ 4112)
+    }
+    ensures {
+        (length price.new ≡ 4112) × (length len.new ≡ 4112) × (length dist.new ≡ 4112) × (length from.new ≡ 4112)
+    }
+{
+    let count: Simd<u32, 8> = Simd::from_array([0, 1, 2, 3, 4, 5, 6, 7]);
+    let mut l = least;
+    'eights: while l <= n {
+        let at = cur + l;
+        let ls = Simd::splat(low32(l)) + count;
+        let by = Simd::splat(base) + load(prices, l);
+        let before = load(price, at);
+        let better = by.simd_lt(before) & ls.simd_le(Simd::splat(low32(n)));
+        if better.any() {
+            store(price, at, better.select(by, before));
+            store(len, at, better.select(ls, load(len, at)));
+            store(dist, at, better.select(Simd::splat(d), load(dist, at)));
+            store(from, at, better.select(Simd::splat(src), load(from, at)));
+        }
+        l += 8;
+    }
+}
+
+/// The recent offsets after a match from `d` back: `offset_value`'s
+#[inline(always)]
+fn after(d: u32, no_lits: bool, r: (u32, u32, u32)) -> (u32, u32, u32) {
+    if !no_lits && d == r.0 {
+        r
+    } else if d == r.1 {
+        (r.1, r.0, r.2)
+    } else {
+        (d, r.0, r.1)
+    }
+}
+
+/// From `p`, `lits` literals after the last match, goes forward until there is one way on: to a byte `cur`, by a way whose last step is a
+/// match (0) or a literal (1). Then comes a match, if the length after that isn't 0, from as far back as the last number says.
+#[inline(never)]
+fn plan<const N: usize>(
+    data: &[u8],
+    start: usize,
+    p: usize,
+    end: usize,
+    lits: usize,
+    rep: (u32, u32, u32),
+    enough: usize,
+    f: &mut Finder,
+    s: &Prices,
+    nodes: &mut Nodes,
+) -> (usize, u32, usize, u32)
+    requires { (start ≤ p) × (p < end) × (end ≤ length data.now) × (end - start ≤ 131072) × (enough ≤ 999) }
+    ensures { (result.0 ≤ 4096) × (p + result.0 + result.2 ≤ end) }
+{
+    let price = nodes.price.as_mut_slice();
+    let len = nodes.len.as_mut_slice();
+    let dist = nodes.dist.as_mut_slice();
+    let from = nodes.from.as_mut_slice();
+    let reps = nodes.reps.as_mut_slice();
+    let all_lits = nodes.lits.as_mut_slice();
+    let lit_reps = nodes.lit_reps.as_mut_slice();
+    let no_lits = s.ll[0].wrapping_add(EACH);
+    let window = f.window;
+    let mut last = 0;
+    let mut cur = 0;
+    // of the two ways to `cur`: the prices, and the recent offsets; and how many literals are last
+    let mut by_match = if lits == 0 { ll_price(s, 0) } else { NEVER };
+    let mut by_lit = if lits == 0 { NEVER } else { ll_price(s, lits) };
+    let mut match_rep = rep;
+    let mut lit_rep = rep;
+    let mut run = lits;
+    'forward: loop {
+        let at = p + cur;
+        all_lits[cur] = low32(run);
+        lit_reps[cur] = lit_rep;
+        reps[cur] = match_rep;
+        let (which, here) = if by_match < by_lit { (0, by_match) } else { (1, by_lit) };
+        // rows are for less time: they aren't looked at where the next byte costs nothing more
+        if end - at > 8 && !(N > 0 && cur < last && price[cur + 1] <= here) {
+            let word = read32(data, at);
+            let span = if at > window { window } else { at };
+            let base = here.wrapping_add(no_lits);
+            let mut best = 2;
+            let mut way = 0;
+            'ways: while way < 2 {
+                let (cost, r) = if way == 0 { (by_match, match_rep) } else { (by_lit, lit_rep) };
+                way += 1;
+                if cost >= NEVER || cost > here.wrapping_add(WORSE) {
+                    continue 'ways;
+                }
+                let mut longest = 2;
+                let mut k: usize = 0;
+                'repeats: while k < 3 {
+                    let d = if way == 2 {
+                        if k == 0 { r.0 } else if k == 1 { r.1 } else { r.2 }
+                    } else {
+                        if k == 0 { r.1 } else if k == 1 { r.2 } else { r.0.wrapping_sub(1) }
+                    };
+                    k += 1;
+                    let back = d as usize;
+                    if back.wrapping_sub(1) < span && (read32(data, at - back) ^ word) % 16777216 == 0 {
+                        let n = count(data, at - back, at, end);
+                        if n > longest {
+                            if n >= enough || n >= REACH - cur {
+                                return (cur, way - 1, n, d);
+                            }
+                            longest = n;
+                            last = open(price, last, cur + n);
+                            let base = cost.wrapping_add(no_lits).wrapping_add(s.of[high_bit(k)]);
+                            relax(price, len, dist, from, &s.ml, cur, 3, n, d, way - 1, base);
+                        }
+                    }
+                }
+                if longest > best {
+                    best = longest;
+                }
+            }
+            if f.to[at - start] == 0 {
+                visit::<N>(data, start, at, end, f);
+            }
+            let mut i = f.from[at - start] as usize;
+            let to = f.to[at - start] as usize;
+            if i < to && to <= f.list.len() {
+                let (n, d) = f.list[to - 1];
+                let longest = n as usize;
+                if longest > best && longest <= end - at && (longest >= enough || longest >= REACH - cur) {
+                    return (cur, which, longest, d);
+                }
+                let mut least = 3;
+                'matches: while i < to {
+                    let (n, d) = f.list[i];
+                    let n = n as usize;
+                    if n < enough && n < REACH - cur && n < end - at {
+                        last = open(price, last, cur + n);
+                        let base = base.wrapping_add(s.of[high_bit(d as usize + 3)]);
+                        relax(price, len, dist, from, &s.ml, cur, least, n, d, which, base);
+                        least = n + 1;
+                    }
+                    i += 1;
+                }
+            }
+        }
+        if cur >= last {
+            return (cur, which, 0, 0);
+        }
+        // one more literal, after the cheaper way
+        let literal = s.lit[data[at] as usize];
+        let one = by_match.wrapping_add(literal).wrapping_add(s.step[0]);
+        let more = by_lit.wrapping_add(literal).wrapping_add(ll_step(s, run));
+        if by_match < NEVER && (by_lit >= NEVER || one < more) {
+            by_lit = one;
+            lit_rep = match_rep;
+            run = 1;
+        } else {
+            by_lit = more;
+            run = run.wrapping_add(1);
+        }
+        cur += 1;
+        by_match = price[cur];
+        if by_match < NEVER {
+            let before = cur.saturating_sub(len[cur] as usize);
+            match_rep = if from[cur] == 0 {
+                after(dist[cur], true, reps[before])
+            } else {
+                after(dist[cur], all_lits[before] == 0, lit_reps[before])
+            };
+        }
+    }
+}
+
+/// Appends the matches of the way to `cur` whose last step is a match (0) or a literal (1), from the last to the first: where
+/// each starts, its length, and how far back it is.
+fn way_back(nodes: &Nodes, cur: usize, which: u32, path: &mut Vec<(u32, u32, u32)>)
+    requires { cur ≤ 4096 }
+{
+    let mut at = cur;
+    let mut which = which;
+    'back: for _ in 0..REACH + 1 {
+        if which == 1 {
+            at = at.saturating_sub(nodes.lits[at] as usize);
+        }
+        if at == 0 {
+            return;
+        }
+        let n = nodes.len[at];
+        which = nodes.from[at];
+        let d = nodes.dist[at];
+        at = at.saturating_sub(n as usize);
+        path.push((low32(at), n, d));
+    }
+}
+
+/// The sequences of the bytes from `start` to `end` that cost the least by the prices, more or less; it counts them in `counts`. The `first`
+/// time for a block, it makes the prices anew on the way, from what it has counted.
+fn pass<const N: usize>(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    z: &mut Deep,
+    rep: (usize, usize, usize),
+    seqs: &mut Vec<(u32, u32, u32)>,
+    path: &mut Vec<(u32, u32, u32)>,
+    first: bool,
+)
+    requires { (start ≤ end) × (end ≤ length data.now) × (end - start ≤ 131072) }
+{
+    seqs.clear();
+    let mut priced = start;
+    let mut reps = rep;
+    let mut anchor = start;
+    let mut p = start;
+    let enough = if z.enough > 999 { 999 } else { z.enough };
+    'turns: while p < end && end - p > 8 {
+        if first && p - priced >= TURN {
+            reprice(&z.counts, &mut z.prices);
+            priced = p;
+        }
+        let recent = (low32(reps.0), low32(reps.1), low32(reps.2));
+        let (cur, which, n, d) =
+            plan::<N>(data, start, p, end, p - anchor, recent, enough, &mut z.finder, &z.prices, &mut z.nodes);
+        if cur + n == 0 {
+            // rows are for less time: they are looked at less often where no match was for long
+            p += if N > 0 { 1 + ((p - anchor) >> 8) } else { 1 };
+            continue 'turns;
+        }
+        path.clear();
+        if n > 0 {
+            path.push((low32(cur), low32(n), d));
+        }
+        way_back(&z.nodes, cur, which, path);
+        let mut i = path.len();
+        'steps: while i > 0 {
+            i -= 1;
+            let (at, n, d) = path[i];
+            let s = p + at as usize;
+            if s < anchor || s > end || n as usize > end - s || d == 0 {
+                return;
+            }
+            let lits = s - anchor;
+            let (ov, then) = offset_value(d as usize, lits, reps);
+            seen(&data[anchor..s], ov, n as usize, &mut z.counts);
+            seqs.push((low32(lits), low32(ov), n));
+            reps = then;
+            anchor = s + n as usize;
+        }
+        p += cur + n;
+        if anchor > p {
+            return;
+        }
+    }
+    for &x in &data[anchor..end] {
+        z.counts.lit[x as usize] = z.counts.lit[x as usize].wrapping_add(ONE);
+    }
+}
+
+/// `deep` for rows of N positions, or trees
+fn passes<const N: usize>(data: &[u8], start: usize, end: usize, z: &mut Deep, rep: (usize, usize, usize)) -> Vec<(u32, u32, u32)>
+    requires { (start ≤ end) × (end ≤ length data.now) × (end - start ≤ 131072) }
+{
+    let mut seqs = Vec::with_capacity(16384);
+    let mut path = Vec::with_capacity(REACH);
+    let f = &mut z.finder;
+    f.list.clear();
+    // so that where it was looked at, `to` isn't 0
+    f.list.push((0, 0));
+    f.to[..end - start].fill(0);
+    if N == 0 && start.saturating_sub(f.next) > GAP {
+        // after a very long match, only its last positions go in the trees
+        f.next = start - TAIL;
+    }
+    let mut left = z.passes;
+    if !z.began {
+        // the first block, for which there are no prices yet
+        z.began = true;
+        z.counts = guess(&data[start..end]);
+        left = left.saturating_add(1);
+    }
+    if left > 1 {
+        gather::<N>(data, start, end, z.enough, &mut z.finder);
+    }
+    shrink(&mut z.counts.lit, 2 * KEPT);
+    shrink(&mut z.counts.ll, KEPT);
+    shrink(&mut z.counts.ml, KEPT);
+    shrink(&mut z.counts.of, KEPT);
+    let kept = z.counts;
+    let mut first = true;
+    'passes: while left > 0 {
+        left -= 1;
+        reprice(&z.counts, &mut z.prices);
+        z.counts = kept;
+        pass::<N>(data, start, end, z, rep, &mut seqs, &mut path, first);
+        first = false;
+    }
+    seqs
+}
+
+/// The sequences for the bytes from `start` to `end`, after the recent offsets `rep`: each a literals length, an Offset_Value, and a match
+/// length. The last literals aren't in them.
+pub fn deep(data: &[u8], start: usize, end: usize, z: &mut Deep, rep: (usize, usize, usize)) -> Vec<(u32, u32, u32)>
+    requires { (start ≤ end) × (end ≤ length data.now) × (end - start ≤ 131072) }
+{
+    match z.finder.width {
+        0 => passes::<0>(data, start, end, z, rep),
+        16 => passes::<16>(data, start, end, z, rep),
+        _ => passes::<32>(data, start, end, z, rep),
+    }
+}

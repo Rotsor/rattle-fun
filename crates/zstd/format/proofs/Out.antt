@@ -1,0 +1,212 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Out {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.format.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends, equal_copies
+from Rattle.format.crate.proofs.Copies use after-front, copy_back-cut, copy_back-more, copy_back-one, copy_back-split, cut, fewer, inside
+from Rattle.format.crate.proofs.Lists use at-get_or
+from Rattle.format.crate.proofs.Shows use put-length, put-one, put-take
+from Rattle.format.specs.Sequences use copy_back
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from RattleLanguage.Target use address_space
+from native.List use
+    drop, drop-drop, get_or, get_or-take, length, length-drop, length-replicate, length-take_of_le, replicate, take, take-add,
+    length-append, length-set, set, take-append_of_le, take-take, take_of_length-le
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- the frame's bytes
+
+pub out-impl-Out-extend-returns : needs.out-impl-Out-extend-returns-goal
+out-impl-Out-extend-returns known =
+    let more = known.args.more.now in
+    let L = known.fields_of-self.len in
+    let wrote = known.copy_whole.ensures.value in
+    let all : take (length more) more ≡ more = take_of_length-le more omega in
+    rw (known.end-self, known.fields_of-self.is, ← known.reserve.ensures.value.0, ← known.deref_mut.ensures.after,
+        ← known.deref_mut.ensures.before, known.len-3.ensures.value)
+      (rw (known.len-2.ensures.value, all) at wrote)
+
+pub out-impl-Out-fill-returns : needs.out-impl-Out-fill-returns-goal
+out-impl-Out-fill-returns known =
+    let L = known.fields_of-self.len in
+    let n = known.args.count in
+    let room = known.reserve.ensures.value in
+    let s1 = known.split_at_mut.ensures in
+    let s2 = known.split_at_mut-2.ensures in
+    let old = known.deref_mut.result.old in
+    let before = known.deref_mut.ensures.before in
+    let long : L + n ≤ length old = rw before (omega room.1) in
+    let front : length (take L old) ≡ L = length-take_of_le L old omega in
+    let rest : length known.split_at_mut.result.1.old ≡ length old - L = ap length s1.rest ∙ length-drop L old in
+    let size : length known.split_at_mut-2.result.0.old ≡ n =
+      ap length s2.front ∙ length-take_of_le n _ (omega (rest, long)) in
+    let filled : known.borrow-fill.new ≡ replicate n known.args.byte =
+      rw size at (equal_copies _ _ known.fill.ensures.value) in
+    let new : known.borrow-deref_mut.new
+        ≡ take L old ++ (replicate n known.args.byte ++ known.split_at_mut-2.result.1.old) =
+      sym known.deref_mut.ensures.after ∙ s1.writes_back
+      ∙ rw (known.end-value-2.0, known.end-value-2.1.0, s2.writes_back, known.end-value.0, known.end-value.1.0, filled, s1.front) refl in
+    let ends : take n (replicate n known.args.byte ++ known.split_at_mut-2.result.1.old) ≡ replicate n known.args.byte =
+      take-append_of_le n (replicate n known.args.byte) _ (omega (length-replicate n known.args.byte))
+      ∙ take_of_length-le _ (omega (length-replicate n known.args.byte)) in
+    rw (known.end-self, known.fields_of-self.is, ← room.0, ← before)
+      (ap (take (L + n)) new
+        ∙ ap (λ k. take (k + n) (take L old ++ (replicate n known.args.byte ++ known.split_at_mut-2.result.1.old))) (sym front)
+        ∙ after-front n (take L old) _ ∙ ap (λ r. take L old ++ r) ends)
+
+pub out-reserve-returns : needs.out-reserve-returns-goal
+out-reserve-returns known =
+    let old = known.args.bytes.old in
+    let L = known.args.len in
+    elim known.if-len-need.branch [
+      | inl way ↦
+          let more : length {A = ℕ} (replicate (known.need.result - length old) 0) ≡ known.need.result - length old = length-replicate _ 0 in
+          let all : take (known.need.result) old ≡ old =
+            take_of_length-le old (omega (way.if-len-need.is, known.len.ensures.value)) in
+          let new : known.args.bytes.new ≡ old ++ replicate (known.need.result - length old) 0 =
+            way.resize_with_copies.ensures.value ∙ rw all refl in
+          (rw new (take-append_of_le L old _ known.requires.0),
+            rw new (omega (length-append old (replicate (known.need.result - length old) 0), more,
+              known.need.is, way.if-len-need.is, known.len.ensures.value)))
+      | inr way ↦ rw way.end-bytes (refl, omega (way.if-len-need.is, known.need.is, known.len.ensures.value))
+    ]
+
+-- ---- copies
+
+pub out-put-returns : needs.out-put-returns-goal
+out-put-returns known =
+    let bytes = known.args.bytes in
+    let out = known.args.out.old in
+    let size : length bytes ≡ 16 = known.ranges.bytes-length in
+    let put = known.chunk_at_mut.ensures.after (rw known.end-value size) in
+    let is : known.args.out.new ≡ take known.args.at out ++ bytes ++ drop (known.args.at + length bytes) out =
+      known.end-out ∙ rw (known.end-value, ← size) at put in
+    ap (λ k. take (known.args.at + k) known.args.out.new) (sym size)
+    ∙ put-take {at = known.args.at} {items = bytes} (omega (size, known.requires)) is
+
+pub out-copy_whole-returns : needs.out-copy_whole-returns-goal
+out-copy_whole-returns known =
+    let at = known.args.at in
+    let n = known.args.count in
+    let out = known.args.out.old in
+    let s1 = known.split_at_mut.ensures in
+    let s2 = known.split_at_mut-2.ensures in
+    let items : known.split_at-2.result.0.now ≡ take n (drop known.args.from known.args.source.now) =
+      known.split_at-2.ensures.front ∙ ap (take n) known.split_at.ensures.rest in
+    let size : length known.borrow-copy_from_slice.new ≡ n =
+      known.borrow-copy_from_slice.length ∙ ap length s2.front
+      ∙ length-take_of_le n _ (omega (ap length s1.rest, length-drop at out, known.requires.1)) in
+    let front : length (take at out) ≡ at = length-take_of_le at out (omega known.requires.1) in
+    let new : known.args.out.new ≡ take at out ++ (known.borrow-copy_from_slice.new ++ known.split_at_mut-2.result.1.old) =
+      known.end-out ∙ s1.writes_back
+      ∙ rw (known.end-value-2.0, known.end-value-2.1.0, s2.writes_back, known.end-value.0, known.end-value.1.0, s1.front) refl in
+    let ends : take n (known.borrow-copy_from_slice.new ++ known.split_at_mut-2.result.1.old) ≡ known.borrow-copy_from_slice.new =
+      take-append_of_le n known.borrow-copy_from_slice.new _ (omega size)
+      ∙ take_of_length-le _ (omega size) in
+    ap (take (at + n)) new
+    ∙ ap (λ k. take (k + n) (take at out ++ (known.borrow-copy_from_slice.new ++ known.split_at_mut-2.result.1.old))) (sym front)
+    ∙ after-front n (take at out) _
+    ∙ ap (λ r. take at out ++ r) (ends ∙ known.copy_from_slice.ensures.value ∙ items)
+
+pub out-copy-sixteens-preserved : needs.out-copy-sixteens-preserved-goal
+out-copy-sixteens-preserved known =
+    let at = known.args.at in
+    let i = known.sixteens.i in
+    let S = drop known.args.from known.args.source.now in
+    let F = take at known.args.out.old in
+    let inv = known.sixteens.invariant in
+    let put = known.put-then-count-len.ensures.value in
+    let e : at + (i + 16) ≡ at + i + 16 = omega in
+    rw known.i.is
+      (omega (inv.0, known.sixteens-test.is), known.borrow-put-then-count-len.length ∙ inv.1,
+        ap (λ k. take k known.borrow-put-then-count-len.new) e ∙ put
+        ∙ rw (inv.2, known.copy_chunk_at-then-count-len.ensures.value) (append_assoc F (take i S) _)
+        ∙ ap (λ r. F ++ r) (ap (λ d. take i S ++ take 16 d) (sym (drop-drop i known.args.from known.args.source.now))
+          ∙ sym (take-add i 16 S)))
+
+pub out-copy-returns : needs.out-copy-returns-goal
+out-copy-returns known =
+    let at = known.args.at in
+    let front : length (take at known.args.out.old) ≡ at = length-take_of_le at _ (omega known.requires.1) in
+    elim known.if-count-len.branch [
+      | inl way ↦
+          let inv = way.sixteens.invariant in
+          rw (known.end-out, way.out-is)
+            (cut at known.args.count way.sixteens.i front way.sixteens-test.is inv.2
+              ∙ ap (λ r. take at known.args.out.old ++ r) (fewer _ _ _ way.sixteens-test.is))
+      | inr way ↦ rw (known.end-out, way.out-is) way.copy_whole.ensures.value
+    ]
+
+pub out-repeat-sixteens-init : needs.out-repeat-sixteens-init-goal
+unfolding copy_back
+out-repeat-sixteens-init known =
+    let at = known.args.at in
+    let out = known.args.out.old in
+    let r = known.requires in
+    let front : length (take at out) ≡ at = length-take_of_le at out (omega r.2) in
+    let put = known.put.ensures.value ∙ rw (known.copy_chunk_at.ensures.value, known.from.is) refl in
+    (omega, known.borrow-put.length,
+      let same : at + 0 ≡ at = omega in
+      copy_back-more at 0 16 known.args.offset {out = out} {front = take at out} front r.1 known.if-offset-ge16.is (omega r.2)
+        (ap (λ k. take k out) same) (rw same put))
+
+pub out-repeat-sixteens-preserved : needs.out-repeat-sixteens-preserved-goal
+out-repeat-sixteens-preserved known =
+    let at = known.args.at in
+    let i = known.sixteens.i in
+    let d = known.args.offset in
+    let out = known.args.out.old in
+    let r = known.requires in
+    let inv = known.sixteens.invariant in
+    let front : length (take at out) ≡ at = length-take_of_le at out (omega r.2) in
+    let from : known.from.result + i ≡ at + i - d = omega (known.from.is, r.1) in
+    let put = known.put-then-offset-ge16.ensures.value
+      ∙ rw (known.copy_chunk_at-then-offset-ge16.ensures.value, from) refl in
+    rw known.i.is
+      (omega (inv.0, known.sixteens-test.is), known.borrow-put-then-offset-ge16.length ∙ inv.1,
+        copy_back-more at i 16 d {out = known.sixteens.out} {front = take at out} front r.1 known.if-offset-ge16.is
+          (omega (r.2, inv.1, known.sixteens-test.is)) inv.2 put)
+
+pub out-repeat-returns : needs.out-repeat-returns-goal
+out-repeat-returns known =
+    let at = known.args.at in
+    let front : length (take at known.args.out.old) ≡ at = length-take_of_le at _ (omega known.requires.2) in
+    elim known.if-offset-ge16.branch [
+      | inl way ↦
+          rw (known.end-out, way.out-is)
+            (copy_back-cut at known.args.count way.sixteens.i known.args.offset front way.sixteens-test.is way.sixteens.invariant.2)
+      | inr way ↦ rw (known.end-out, way.out-is) way.near.ensures.value
+    ]
+
+pub out-near-bytes-init : needs.out-near-bytes-init-goal
+unfolding copy_back
+out-near-bytes-init known = (refl, ap (λ k. take k known.args.out.old) (let same : known.args.at + 0 ≡ known.args.at = omega in same))
+
+pub out-near-bytes-preserved : needs.out-near-bytes-preserved-goal
+out-near-bytes-preserved known =
+    let at = known.args.at in
+    let i = known.bytes.i in
+    let d = known.args.offset in
+    let out = known.bytes.out in
+    let front = take at known.args.out.old in
+    let r = known.requires in
+    let inv = known.bytes.invariant in
+    let v = known.element-out.value in
+    let room : at + i < length out = omega (r.2, inv.0, known.bytes-test.is) in
+    let long : length (take (at + i) out) ≡ at + i = length-take_of_le (at + i) out omega in
+    let same : v ≡ get_or (take (at + i) out) (length (take (at + i) out) - d) 0 =
+      sym (at-get_or out (known.from.result + i) 0 known.element-out.is)
+      ∙ sym (get_or-take (at + i) out (known.from.result + i) 0 (omega (known.from.is, r)))
+      ∙ ap (λ k. get_or (take (at + i) out) k 0) (let e : known.from.result + i ≡ length (take (at + i) out) - d = omega (long, known.from.is, r) in e) in
+    let e : at + (i + 1) ≡ at + i + 1 = omega in
+    let next : (i + 1) % address_space known.target ≡ i + 1 =
+      rw known.wide_words.address_space (omega (known.bytes-test.is, r, rw known.wide_words.address_space at known.ranges.out-length)) in
+    rw next
+      (length-set _ _ _ ∙ inv.0,
+        ap (λ k. take k (set out (at + i) v)) e
+        ∙ put-take {at = at + i} {items = [ v ]} (omega room) (put-one (at + i) v out room)
+        ∙ ap (λ x. take (at + i) out ++ [ x ]) same
+        ∙ sym (copy_back-one d (take (at + i) out))
+        ∙ ap (copy_back 1 d) inv.1 ∙ sym (copy_back-split i 1 d front))

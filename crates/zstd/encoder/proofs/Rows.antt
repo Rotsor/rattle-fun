@@ -23,11 +23,14 @@ from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 pub rows-impl-Rows-new-overflow_mul-result : needs.rows-impl-Rows-new-overflow_mul-result-goal
 rows-impl-Rows-new-overflow_mul-result known = grind with_powers
 
-pub rows-impl-Rows-new-vec!overflow_mul-result : needs.rows-impl-Rows-new-vec!overflow_mul-result-goal
-rows-impl-Rows-new-vec!overflow_mul-result known = grind with_powers
+pub rows-impl-Rows-new-overflow_mul-result-else-wide-eq5 : needs.rows-impl-Rows-new-overflow_mul-result-else-wide-eq5-goal
+rows-impl-Rows-new-overflow_mul-result-else-wide-eq5 known = grind with_powers
 
 pub rows-impl-Rows-new-zeros-requires : needs.rows-impl-Rows-new-zeros-requires-goal
 rows-impl-Rows-new-zeros-requires known = grind with_powers
+
+pub rows-impl-Rows-new-untouched-requires : needs.rows-impl-Rows-new-untouched-requires-goal
+rows-impl-Rows-new-untouched-requires known = grind with_powers
 
 pub rows-impl-Rows-new-overflow_sub-result : needs.rows-impl-Rows-new-overflow_sub-result-goal
 rows-impl-Rows-new-overflow_sub-result known =

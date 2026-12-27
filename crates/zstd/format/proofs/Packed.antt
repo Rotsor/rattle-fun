@@ -1,0 +1,228 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Packed {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.format.crate.needs {𝓁} as needs
+from Rattle.format.crate.proofs.Lists use at-get_or
+from Rattle.format.crate.proofs.Shows use shows-less
+from Rattle.format.crate.proofs.Steps use row-facts, row-of, shows-after, top-below, top-is, top-small
+from Rattle.format.specs.Back use from_msb
+from Rattle.format.specs.Fse use Entry, entry
+from Rattle.format.specs.Words use Row, Shows
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from RattleLanguage.Target use address_space
+from native.Bits use two-pow-le-two-pow
+from native.List use drop, drop-drop, get_or, get_or-append, get_or-append_right, length, length-append, length-drop, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub packed-top-returns : needs.packed-top-returns-goal
+packed-top-returns known = top-is known.args.word known.args.k known.requires
+
+-- ---- filling the rows
+
+pub packed-rows-states-init : needs.packed-rows-states-init-goal
+packed-rows-states-init known = (ap length known.with_capacity-rows.ensures.value, λ j below. absurd omega)
+
+inside : {size log state : ℕ} → size ≡ 1 * 2 ^ log % 2 ^ 64 → state < size → state < 2 ^ log
+inside is lt = omega
+
+pub packed-rows-overflow_add-bases : needs.packed-rows-overflow_add-bases-goal
+packed-rows-overflow_add-bases known =
+    let t = known.args.table.now in
+    let below : known.states.state < 2 ^ t.0 =
+      rw known.log.ensures.value at (inside (rw known.wide_words.address_space at known.size.is) known.states-test.is) in
+    let f = row-facts t known.args.bases.now known.args.extras.now known.states.state known.entry-symbol.result
+      known.requires.1 known.requires.0 below known.entry-symbol.ensures.is known.entry-symbol.ensures.fits.1
+      known.element-bases.is known.element-extras.is in
+    let n = known.entry-symbol.ensures.fits.0 in
+    let nine = known.requires.0 in
+    omega (f.2, f.3, f.4, n, nine)
+
+pub packed-rows-overflow_add-bases-2 : needs.packed-rows-overflow_add-bases-2-goal
+packed-rows-overflow_add-bases-2 known =
+    let t = known.args.table.now in
+    let below : known.states.state < 2 ^ t.0 =
+      rw known.log.ensures.value at (inside (rw known.wide_words.address_space at known.size.is) known.states-test.is) in
+    let f = row-facts t known.args.bases.now known.args.extras.now known.states.state known.entry-symbol.result
+      known.requires.1 known.requires.0 below known.entry-symbol.ensures.is known.entry-symbol.ensures.fits.1
+      known.element-bases.is known.element-extras.is in
+    let n = known.entry-symbol.ensures.fits.0 in
+    let nine = known.requires.0 in
+    omega (f.2, f.3, f.4, n, nine)
+
+pub packed-rows-overflow_add-bases-3 : needs.packed-rows-overflow_add-bases-3-goal
+packed-rows-overflow_add-bases-3 known =
+    let t = known.args.table.now in
+    let below : known.states.state < 2 ^ t.0 =
+      rw known.log.ensures.value at (inside (rw known.wide_words.address_space at known.size.is) known.states-test.is) in
+    let f = row-facts t known.args.bases.now known.args.extras.now known.states.state known.entry-symbol.result
+      known.requires.1 known.requires.0 below known.entry-symbol.ensures.is known.entry-symbol.ensures.fits.1
+      known.element-bases.is known.element-extras.is in
+    let n = known.entry-symbol.ensures.fits.0 in
+    let nine = known.requires.0 in
+    omega (f.2, f.3, f.4, n, nine)
+
+pub packed-rows-states-preserved : needs.packed-rows-states-preserved-goal
+packed-rows-states-preserved known =
+    let t = known.args.table.now in
+    let below : known.states.state < 2 ^ t.0 =
+      rw known.log.ensures.value at (inside (rw known.wide_words.address_space at known.size.is) known.states-test.is) in
+    let f = row-facts t known.args.bases.now known.args.extras.now known.states.state known.entry-symbol.result
+      known.requires.1 known.requires.0 below known.entry-symbol.ensures.is known.entry-symbol.ensures.fits.1
+      known.element-bases.is known.element-extras.is in
+    let n = known.entry-symbol.ensures.fits.0 in
+    let nine = known.requires.0 in
+    let inv = known.states.invariant in
+    let i = known.states.state in
+    let r = known.entry-symbol.result in
+    let next : (i + 1) % address_space known.target ≡ i + 1 =
+      rw known.wide_words.address_space (omega (below, two-pow-le-two-pow t.0 9 nine)) in
+    let b = known.element-bases.value in
+    let x = known.element-extras.value in
+    let word = b + x * 2 ^ 32 % 2 ^ 64 + r.1 * 2 ^ 37 % 2 ^ 64 + r.2 * 2 ^ 42 % 2 ^ 64 in
+    let plain : word ≡ b + x * 2 ^ 32 + r.1 * 2 ^ 37 + r.2 * 2 ^ 42 = omega (f.2, f.3, f.4, n, nine) in
+    let made : Row word b x r.1 r.2 = rw plain (row-of b x r.1 r.2 f.2 f.3 (omega (n, nine))) in
+    rw (next, known.push.ensures.value)
+      (length-append known.states.rows _ ∙ ap (λ n. n + 1) inv.0,
+        λ j lt.
+          let cases : (j < i) ⊎ (j ≡ i) = omega lt in
+          elim cases [
+            | inl before ↦ rw (get_or-append known.states.rows [ word ] 0 j (omega (before, inv.0))) (inv.1 j before)
+            | inr same ↦
+                let last : get_or (known.states.rows ++ [ word ]) i 0 ≡ word =
+                  get_or-append_right known.states.rows [ word ] 0 i (omega inv.0)
+                  ∙ ap (λ n. get_or [ word ] n 0) (let z : i - length known.states.rows ≡ 0 = omega inv.0 in z) in
+                let is = known.entry-symbol.ensures.is in
+                let bits-is = ap (λ (e : Entry). e.1) is in
+                let base-is = ap (λ (e : Entry). e.2) is in
+                rw (same, last)
+                  ((made.0 ∙ f.0, made.1 ∙ f.1, made.2 ∙ bits-is, made.3 ∙ base-is),
+                    rw is at known.entry-symbol.ensures.fits.0, rw is at known.entry-symbol.ensures.fits.1)
+          ])
+
+-- ---- the sequence
+
+pub packed-values-overflow_add-match_length : needs.packed-values-overflow_add-match_length-goal
+packed-values-overflow_add-match_length known =
+    let old = known.args.bits.old in
+    let o = known.o.result in
+    let m = known.m.result in
+    let l = known.l.result in
+    let many = known.requires.0 in
+    let o_le : o ≤ 31 = rw known.o.is omega in
+    let m_le : m ≤ 16 = rw known.m.is known.requires.2 in
+    let l_le : l ≤ 16 = rw known.l.is known.requires.1 in
+    let small : known.top-2.result < 2 ^ 31 =
+      rw known.top-2.ensures.value (top-small known.second.result m 31 known.second.range omega omega) in
+    omega small
+
+pub packed-values-overflow_add-literals_length-2 : needs.packed-values-overflow_add-literals_length-2-goal
+packed-values-overflow_add-literals_length-2 known =
+    let old = known.args.bits.old in
+    let o = known.o.result in
+    let m = known.m.result in
+    let l = known.l.result in
+    let many = known.requires.0 in
+    let o_le : o ≤ 31 = rw known.o.is omega in
+    let m_le : m ≤ 16 = rw known.m.is known.requires.2 in
+    let l_le : l ≤ 16 = rw known.l.is known.requires.1 in
+    let small : known.top-3.result < 2 ^ 31 =
+      rw known.top-3.ensures.value (top-small known.third.result l 31 known.third.range omega omega) in
+    omega (small, known.base.is)
+
+pub packed-values-returns-then-o-gt31 : needs.packed-values-returns-then-o-gt31-goal
+packed-values-returns-then-o-gt31 known =
+    let old = known.args.bits.old in
+    let o = known.o.result in
+    let m = known.m.result in
+    let l = known.l.result in
+    let many = known.requires.0 in
+    let o_le : o ≤ 31 = rw known.o.is omega in
+    let m_le : m ≤ 16 = rw known.m.is known.requires.2 in
+    let l_le : l ≤ 16 = rw known.l.is known.requires.1 in
+    let shown1 = known.window-first.ensures.value in
+    let len1 = length-drop o old in
+    let shown2 : Shows (57 - o) known.second.result (drop o old) =
+      rw known.second.is (shows-after o 57 (57 - o) known.window-first.result old omega omega omega shown1) in
+    let first = known.top.ensures.value ∙ shown1.1 o omega in
+    let next = known.top-2.ensures.value ∙ shown2.1 m omega in
+    let gone : known.borrow-drop.new ≡ drop m (drop o old) = known.drop.ensures.value ∙ sym (drop-drop m o old) in
+    let shown3 = rw gone at known.window.ensures.value in
+    let last = known.top-then-o-gt31.ensures.value ∙ shown3.1 l omega in
+    rw (← known.o.is, ← known.m.is, ← known.l.is, known.end-bits)
+      ((known.drop-then-o-gt31.ensures.value ∙ ap (drop l) gone,
+          known.literals_length.is ∙ rw (known.base.is, last) refl,
+          known.offset_value.is ∙ rw first refl,
+          known.match_length.is ∙ rw next refl),
+        shows-less 57 26 _ _ omega known.window-then-o-gt31.ensures.value)
+
+pub packed-values-returns : needs.packed-values-returns-goal
+packed-values-returns known =
+    let old = known.args.bits.old in
+    let o = known.o.result in
+    let m = known.m.result in
+    let l = known.l.result in
+    let many = known.requires.0 in
+    let o_le : o ≤ 31 = rw known.o.is omega in
+    let m_le : m ≤ 16 = rw known.m.is known.requires.2 in
+    let l_le : l ≤ 16 = rw known.l.is known.requires.1 in
+    let shown1 = known.window-first.ensures.value in
+    let len1 = length-drop o old in
+    let shown2 : Shows (57 - o) known.second.result (drop o old) =
+      rw known.second.is (shows-after o 57 (57 - o) known.window-first.result old omega omega omega shown1) in
+    let first = known.top.ensures.value ∙ shown1.1 o omega in
+    let next = known.top-2.ensures.value ∙ shown2.1 m omega in
+    let few : o + m + l ≤ 31 = known.if-o-gt31.is in
+    let len2 = length-drop m (drop o old) in
+    let shown3 : Shows (57 - o - m) known.third.result (drop m (drop o old)) =
+      rw known.third.is (shows-after m (57 - o) (57 - o - m) known.second.result (drop o old) omega omega omega shown2) in
+    let last = known.top-3.ensures.value ∙ shown3.1 l omega in
+    let gone : known.args.bits.new ≡ drop l (drop m (drop o old)) =
+      known.drop-2.ensures.value ∙ sym (drop-drop l (o + m) old) ∙ ap (drop l) (sym (drop-drop m o old)) in
+    rw (← known.o.is, ← known.m.is, ← known.l.is)
+      ((gone,
+          known.literals_length.is ∙ rw (known.base.is, last) refl,
+          known.offset_value.is ∙ rw first refl,
+          known.match_length.is ∙ rw next refl),
+        rw gone (shows-after l (57 - o - m) 26 known.third.result (drop m (drop o old)) omega omega omega shown3))
+
+-- ---- the next states
+
+pub packed-nexts-overflow_add-offset : needs.packed-nexts-overflow_add-offset-goal
+packed-nexts-overflow_add-offset known =
+    let small : known.top-3.result < 2 ^ 31 =
+      rw known.top-3.ensures.value (top-small _ known.c.result 31 omega (rw known.c.is omega) omega) in
+    omega small
+
+pub packed-nexts-returns : needs.packed-nexts-returns-goal
+packed-nexts-returns known =
+    let old = known.args.bits.old in
+    let word = known.args.word in
+    let a = known.a.result in
+    let b = known.b.result in
+    let c = known.c.result in
+    let r = known.requires in
+    let many = r.0 in
+    let shown1 = r.1 in
+    let a_le : a ≤ 9 = rw known.a.is r.2 in
+    let b_le : b ≤ 9 = rw known.b.is r.4 in
+    let c_le : c ≤ 8 = rw known.c.is r.3 in
+    let len1 = length-drop a old in
+    let len2 = length-drop b (drop a old) in
+    let shown2 : Shows (26 - a) known.second.result (drop a old) =
+      rw known.second.is (shows-after a 26 (26 - a) word old omega omega omega shown1) in
+    let third = known.second.result * 2 ^ b % 2 ^ 64 in
+    let shown3 : Shows (26 - a - b) third (drop b (drop a old)) =
+      shows-after b (26 - a) (26 - a - b) known.second.result (drop a old) omega omega omega shown2 in
+    let n1 = known.top.ensures.value ∙ shown1.1 a omega in
+    let n2 = known.top-2.ensures.value ∙ shown2.1 b omega in
+    let n3 = known.top-3.ensures.value ∙ shown3.1 c omega in
+    rw (← known.a.is, ← known.b.is, ← known.c.is)
+      (known.drop.ensures.value ∙ sym (drop-drop c (a + b) old) ∙ ap (drop c) (sym (drop-drop b a old)),
+        known.literals_length.is ∙ rw n1 refl,
+        known.offset.is ∙ rw n3 refl,
+        known.match_length.is ∙ rw n2 refl,
+        rw (← shown1.1 a omega) (top-below word a shown1.0 omega),
+        rw (← shown3.1 c omega) (top-below third c shown3.0 omega),
+        rw (← shown2.1 b omega) (top-below known.second.result b shown2.0 omega))

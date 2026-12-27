@@ -1,0 +1,33 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Out {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌
+use Rattle.format.crate.given {𝓁} as given
+from Rattle.format.specs.Sequences use copy_back
+from native.List use drop, length, take
+from std.List use ◌++◌
+from std.Path use ◌≡◌
+
+-- The first `i` bytes are there, up to 16 of them past the last one that is asked for.
+abbrev pub out-copy : given.out-copy-given
+out-copy = record {
+  sixteens = λ now.
+      (now.i ≤ now.args.count + 16) × (length now.out.old ≡ length now.args.out.old)
+      × (take (now.args.at + now.i) now.out.old
+          ≡ take now.args.at now.args.out.old ++ take now.i (drop now.args.from now.args.source.now));
+  sixteens-measure = λ now. now.args.count - now.i;
+}
+
+abbrev pub out-repeat : given.out-repeat-given
+out-repeat = record {
+  sixteens = λ now.
+      (now.i ≤ now.args.count + 16) × (length now.out.old ≡ length now.args.out.old)
+      × (take (now.args.at + now.i) now.out.old ≡ copy_back now.i now.args.offset (take now.args.at now.args.out.old));
+  sixteens-measure = λ now. now.args.count - now.i;
+}
+
+abbrev pub out-near : given.out-near-given
+out-near = record {
+  bytes = λ now.
+      (length now.out.old ≡ length now.args.out.old)
+      × (take (now.args.at + now.i) now.out.old ≡ copy_back now.i now.args.offset (take now.args.at now.args.out.old));
+}

@@ -1,0 +1,101 @@
+-- What the faster loops of `src/` promise each other. No twin uses any of it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.format.specs.Back use from_msb
+from Rattle.format.specs.Fse use Table, entry
+from Rattle.format.specs.Fused use States
+from Rattle.format.specs.Sequences use Sequence
+from Rattle.format.specs.Huffman use Code, symbol
+from Rattle.format.specs.Literals use stream
+from Rattle.format.specs.Parser use and_then, times, with, if◌then◌else◌, ◌==◌
+from Rattle.format.types use tables-OFFSET_BASES, tables-OFFSET_BITS
+from native.List use drop, get_or, length, take
+from std.List use List, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- The highest k bits of a 64-bit word are the next of the stream, for any k up to `valid`.
+abbrev pub Shows : (valid word : ℕ) → List ℕ → Type 0
+Shows valid word bits =
+    (word < 2 ^ 64) × ((k : ℕ) → k ≤ valid → word / 2 ^ (64 - k) ≡ from_msb 0 (take k bits))
+
+-- The bits of the code that begins a number of Max_Number_of_Bits bits
+abbrev pub code_width : Code → ℕ → ℕ
+code_width c at = c.0 + 1 - get_or c.1 (get_or c.2 at 0) 0
+
+-- For each such number, the symbol and the bits of its code in one
+abbrev pub Rows : Code → List ℕ → Type 0
+Rows c rows =
+    (1 ≤ c.0) × (c.0 ≤ 11) × (length rows ≡ 2 ^ c.0)
+    × ((at : ℕ) → at < 2 ^ c.0 → (get_or rows at 0 ≡ get_or c.2 at 0 * 256 + code_width c at) × (code_width c at ≤ 11))
+
+-- `out` with other items from place `at` on
+abbrev pub Put : (at : ℕ) → (items out new : List ℕ) → Type 0
+Put at items out new = new ≡ take at out ++ items ++ drop (at + length items) out
+
+-- `n` symbols of a stream, as the first of `new`
+abbrev pub Decoded : Code → (n : ℕ) → (bits left out new : List ℕ) → Type 0
+Decoded c n bits left out new =
+    (length new ≡ length out) × (times n (symbol c) bits ≡ some (take n new, left))
+
+-- the `n` symbols that are left, after which the stream must have been read to its start
+abbrev pub rest : Code → (n : ℕ) → (bits before : List ℕ) → Option (List ℕ)
+rest c n bits before =
+    and_then (times n (symbol c) bits) λ symbols left. if length left == 0 then some (before ++ symbols) else none
+
+-- the symbols of four streams one after the other, if each has been read to its start
+abbrev pub fours : Code → (b1 b2 b3 b4 : List ℕ) (segment last : ℕ) → Option (List ℕ)
+fours c b1 b2 b3 b4 segment last =
+    with (stream c b1 segment) λ s1. with (stream c b2 segment) λ s2. with (stream c b3 segment) λ s3.
+    with (stream c b4 last) λ s4. some (s1 ++ s2 ++ s3 ++ s4)
+
+-- ---- rows of FSE states (`src/packed.rt`)
+
+-- an offset code's value and number of bits, from `src/tables.rt`
+abbrev pub offset_bases : List ℕ
+offset_bases = tables-OFFSET_BASES
+
+abbrev pub offset_bits : List ℕ
+offset_bits = tables-OFFSET_BITS
+
+-- the codes of a table's states, with values below 2^32 of at most 31 more bits
+abbrev pub Coded : Table → (bases extras : List ℕ) → Type 0
+Coded t bases extras =
+    (s : ℕ) → s < 2 ^ t.0
+    → ((entry t s).0 < length bases) × ((entry t s).0 < length extras)
+      × (get_or bases (entry t s).0 0 < 2 ^ 32) × (get_or extras (entry t s).0 0 ≤ 31)
+
+-- a word with a code's base and number of bits, and an entry's number of bits and baseline
+abbrev pub Row : (word base extra bits baseline : ℕ) → Type 0
+Row word base extra bits baseline =
+    (word % 2 ^ 32 ≡ base) × (word / 2 ^ 32 % 32 ≡ extra) × (word / 2 ^ 37 % 32 ≡ bits) × (word / 2 ^ 42 ≡ baseline)
+
+abbrev pub Packed : Table → (bases extras rows : List ℕ) → Type 0
+Packed t bases extras rows =
+    (length rows ≡ 2 ^ t.0)
+    × ((s : ℕ) → s < 2 ^ t.0
+        → Row (get_or rows s 0) (get_or bases (entry t s).0 0) (get_or extras (entry t s).0 0) (entry t s).1 (entry t s).2
+          × ((entry t s).1 ≤ t.0) × ((entry t s).2 + 2 ^ (entry t s).1 ≤ 2 ^ t.0))
+
+-- the values that three rows give, and the bits after them
+abbrev pub Values : (ll of ml : ℕ) (old new : List ℕ) → Sequence → Type 0
+Values ll of ml old new s =
+    let bits1 = drop (of / 2 ^ 32 % 32) old in
+    let bits2 = drop (ml / 2 ^ 32 % 32) bits1 in
+    (new ≡ drop (ll / 2 ^ 32 % 32) bits2)
+    × (s.0 ≡ ll % 2 ^ 32 + from_msb 0 (take (ll / 2 ^ 32 % 32) bits2))
+    × (s.1 ≡ of % 2 ^ 32 + from_msb 0 (take (of / 2 ^ 32 % 32) old))
+    × (s.2 ≡ ml % 2 ^ 32 + from_msb 0 (take (ml / 2 ^ 32 % 32) bits1))
+
+-- the next states, the bits after them, and that no number has more bits than it should
+abbrev pub Nexts : (ll of ml : ℕ) (old new : List ℕ) → States → Type 0
+Nexts ll of ml old new s =
+    let bits1 = drop (ll / 2 ^ 37 % 32) old in
+    let bits2 = drop (ml / 2 ^ 37 % 32) bits1 in
+    (new ≡ drop (of / 2 ^ 37 % 32) bits2)
+    × (s.0 ≡ ll / 2 ^ 42 + from_msb 0 (take (ll / 2 ^ 37 % 32) old))
+    × (s.1 ≡ of / 2 ^ 42 + from_msb 0 (take (of / 2 ^ 37 % 32) bits2))
+    × (s.2 ≡ ml / 2 ^ 42 + from_msb 0 (take (ml / 2 ^ 37 % 32) bits1))
+    × (from_msb 0 (take (ll / 2 ^ 37 % 32) old) < 2 ^ (ll / 2 ^ 37 % 32))
+    × (from_msb 0 (take (of / 2 ^ 37 % 32) bits2) < 2 ^ (of / 2 ^ 37 % 32))
+    × (from_msb 0 (take (ml / 2 ^ 37 % 32) bits1) < 2 ^ (ml / 2 ^ 37 % 32))

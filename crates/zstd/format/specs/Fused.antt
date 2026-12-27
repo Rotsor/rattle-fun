@@ -1,0 +1,40 @@
+-- Decoding a sequence and executing it at once, for the loop of `src/sequences.rt`. No twin uses any of it: `fused-decode` in
+-- `proofs/Fused.antt` has it equal to `decode` and then `execute`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌^◌
+from Rattle.format.specs.Fse use Table, first, update
+from Rattle.format.specs.Parser use Parser, and_then, pure, with, if◌then◌else◌, ◌==◌, ◌>>=◌
+from Rattle.format.specs.Sequences use Tables, run, sequence
+from native.List use length
+from std.List use List
+from std.Option use Option, none, some
+
+-- the states of the literals lengths, the offsets and the match lengths
+abbrev pub States : Type 0
+States = ℕ × ℕ × ℕ
+
+abbrev pub Fit : (ll of ml : Table) → States → Type 0
+Fit ll of ml s = (s.0 < 2 ^ ll.0) × (s.1 < 2 ^ of.0) × (s.2 < 2 ^ ml.0)
+
+abbrev pub firsts : (ll of ml : Table) → Parser States
+firsts ll of ml = first ll >>= λ l. first of >>= λ o. first ml >>= λ m. pure (l, o, m)
+
+abbrev pub updates : (ll of ml : Table) → States → Parser States
+updates ll of ml s = update ll s.0 >>= λ l. update ml s.2 >>= λ m. update of s.1 >>= λ o. pure (l, o, m)
+
+-- the literals left, the recent offsets and the bytes so far
+abbrev pub Now : Type 0
+Now = List ℕ × List ℕ × List ℕ
+
+-- `left` more sequences, the first from these states, each executed before the next is decoded; after the last, no bit is left
+unfoldable pub fused : (ll of ml : Table) (room start left : ℕ) → States → Now → List ℕ → Option Now
+fused ll of ml room start zero states now bits = if length bits == 0 then some now else none
+fused ll of ml room start (suc n) states now bits =
+    and_then (sequence ll of ml states bits) λ s rest.
+    with (run room start s now) λ next.
+    if n == 0 then (if length rest == 0 then some next else none)
+    else and_then (updates ll of ml states rest) λ states' bits'. fused ll of ml room start n states' next bits'
+
+-- what a function gave, beside what it left in its arguments: the tables, the recent offsets and the frame's bytes
+abbrev pub gave : Option (Unit {0}) → Tables → (recent out : List ℕ) → Option ((Tables × List ℕ) × List ℕ)
+gave result tables recent out = with result λ _. some ((tables, recent), out)

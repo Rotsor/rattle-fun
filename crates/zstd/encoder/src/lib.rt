@@ -2,12 +2,15 @@
 //! gives back the data from what it writes.
 //!
 //! It writes one frame, with the data's size and no checksum. The window is 2^23 bytes, so each
-//! block holds up to 128 KiB. A block is compressed, with literals coded with a Huffman tree of
+//! block holds up to 128 KiB; from level 9 on, 128 KiB are searched at once, and then cut into
+//! several blocks where that seems shorter (`cuts.rt`), and at levels 5 to 8 a block may end early (`presplit.rt`). A block is compressed, with literals coded with a Huffman tree of
 //! its own or raw, sequences from LZ77, and FSE tables of its own or the predefined ones, if that
-//! is shorter; otherwise it is raw. The level chooses the search of LZ77 (`levels.rt`): libzstd's
+//! saves enough for the time that decoding takes; otherwise it is raw. The level chooses the search of LZ77 (`levels.rt`): libzstd's
 //! fast and double fast at levels 1 to 4 (`fast.rt`), its greedy, lazy and lazy2 on hash chains at levels
 //! 5 to 10 (`lazy.rt`, and on our own rows over 256 KB, `rows.rt`), and our own search for the cheapest way at levels 11 to
-//! 15, and 10 over 256 KB (`cheapest.rt`).
+//! 16, and 10 over 256 KB (`cheapest.rt`). Levels 17 and 20 to 22 are an optimal parser of our own
+//! (`deep.rt`), and 18 and 19 are libzstd's (`opt157.rt`). From level 16 on
+//! the blocks are written as in the exact mode, and the window has up to 2^27 bytes.
 
 #![targets("x86_64-linux")]
 #![total]
@@ -15,6 +18,8 @@
 mod cheapest;
 mod codes;
 mod custom;
+mod cuts;
+mod deep;
 mod exact;
 mod exact_fse;
 mod exact_huf;
@@ -38,9 +43,13 @@ mod rows;
 mod sequences;
 mod states;
 
+use exact::deep_frame;
+use exact_huf::min_gain;
 use levels::{matcher, search, Matcher};
 pub use exact::{covers, covers_fast, exact, exact_fast, exact_limited, Inexact, Version};
-pub use levels::{DEFAULT_LEVEL, MAX_LEVEL};
+use fresh::frame_of;
+pub use fresh::roomy;
+pub use levels::{DEFAULT_LEVEL, MAX_LEVEL, MAX_SEARCHED};
 pub use renumber::{Limits, LIMITS};
 use sequences::{section, Fixed};
 
@@ -68,13 +77,19 @@ pub fn compress(data: &[u8]) -> Vec<u8>
     compress_level(data, DEFAULT_LEVEL)
 }
 
-/// A frame of the data, at a level from 1 (the fastest) to 15 (the smallest); 0 is the default
+/// A frame of the data, at a level from 1 (the fastest) to 22 (the smallest); 0 is the default. A decoder needs memory for
+/// the window, which is up to 2^23 bytes, but 2^25, 2^26 and 2^27 at levels 20 to 22.
 pub fn compress_level(data: &[u8], level: usize) -> Vec<u8>
     ensures decodes { twin.decode result ≡ Some data.now }
     ensures short { length result ≤ specs.stored_size (length data.now) }
 {
+    if level > MAX_SEARCHED {
+        if let Some(frame) = deep_frame(data, level) {
+            return frame;
+        }
+    }
     // room for what most data comes to, or for a block
-    let mut out = Vec::with_capacity(if data.len() < BLOCK { data.len() + 512 } else { BLOCK + 512 });
+    let mut out = frame_of(data.len(), if data.len() < BLOCK { data.len() + 512 } else { BLOCK + 512 });
     put(&mut out, MAGIC_NUMBER, 4);
     // Frame_Header_Descriptor: a Frame_Content_Size of 2, 4 or 8 bytes and a Window_Descriptor; no
     // Content_Checksum, as libzstd's ZSTD_compress writes none
@@ -97,7 +112,7 @@ pub fn compress_level(data: &[u8], level: usize) -> Vec<u8>
 }
 
 /// The frame that this version of libzstd's `ZSTD_compress` writes at the level, byte for byte, if `exact` has
-/// one, else `compress_level`'s. That it is libzstd's isn't proved. `exact` says whether there is one,
+/// one, else `compress_level`'s, at level 15 for a higher one. That it is libzstd's isn't proved. `exact` says whether there is one,
 /// and why not; and so does the frame itself (`is_fallback`).
 pub fn compress_exact(data: &[u8], level: usize, version: Version) -> Vec<u8>
     ensures decodes { twin.decode result ≡ Some data.now }
@@ -105,7 +120,7 @@ pub fn compress_exact(data: &[u8], level: usize, version: Version) -> Vec<u8>
 {
     match exact(data, level, version) {
         Ok(frame) => frame,
-        Err(_) => compress_level(data, level),
+        Err(_) => compress_level(data, if level > MAX_SEARCHED { MAX_SEARCHED } else { level }),
     }
 }
 
@@ -138,6 +153,7 @@ fn blocks(data: &[u8], mut out: Vec<u8>, level: usize) -> Vec<u8>
     let mut room = Vec::new();
     // the search's tables
     let mut found = matcher(level, data.len());
+    found.planned = level >= cuts::FIRST;
     found.sample(data);
     let mut start = 0;
     // the recent offsets, as the decoder keeps them: at first 1, 4 and 8 (3.1.1.5)
@@ -161,8 +177,8 @@ fn blocks(data: &[u8], mut out: Vec<u8>, level: usize) -> Vec<u8>
     }
 }
 
-/// Appends a block of the bytes from `start` to `end`, compressed if that is shorter, and gives the
-/// recent offsets after it, from `rep` before: as much of them as the matcher's search follows
+/// Appends the bytes from `start` to `end`, as compressed blocks if that saves enough, else as a raw one, and gives the
+/// recent offsets after them, from `rep` before: as much of them as the matcher's search follows
 /// (`specs.Known`)
 fn block(
     data: &[u8],
@@ -180,7 +196,7 @@ fn block(
         (bytes : List ℕ) × (out.new ≡ out.old ++ bytes) × (length bytes ≤ 3 + (end - start))
             × ((real : specs.Rep) → specs.Known (specs.is_fast matcher.old.strategy) rep real
                 → (after : specs.Rep) × specs.Known (specs.is_fast matcher.old.strategy) result after
-                    × specs.Step data.now start end last real after bytes)
+                    × specs.Steps data.now start end last real after bytes)
     }
     ensures same { matcher.new.strategy ≡ matcher.old.strategy }
 {
@@ -194,8 +210,8 @@ fn block(
     rep
 }
 
-/// 3.1.1.3: appends a Compressed_Block of the bytes from `start` to `end`, unless a check fails or a
-/// Raw_Block is as short, and gives the recent offsets after it, from `rep` before
+/// Appends Compressed_Blocks of the bytes from `start` to `end`, unless a check fails or they save less over a
+/// Raw_Block than a 64th of the bytes, as in libzstd, which their decoding is worth; and gives the recent offsets after them, from `rep` before
 fn compressed(
     data: &[u8],
     start: usize,
@@ -213,7 +229,7 @@ fn compressed(
             → (bytes : List ℕ) × (out.new ≡ out.old ++ bytes) × (length bytes ≤ 3 + (end - start))
                 × ((real : specs.Rep) → specs.Known (specs.is_fast matcher.old.strategy) rep real
                     → (after : specs.Rep) × specs.Known (specs.is_fast matcher.old.strategy) known after
-                        × specs.Step data.now start end last real after bytes)
+                        × specs.Steps data.now start end last real after bytes)
     }
     ensures same { matcher.new.strategy ≡ matcher.old.strategy }
     ensures nothing { result ≡ None → out.new ≡ out.old }
@@ -223,20 +239,95 @@ fn compressed(
         return None;
     }
     let mark = out.len();
-    // Block_Header, filled in once Block_Size is known
-    put(out, 0, 3);
     // levels 1 to 4
     let quick = matcher.strategy == levels::FAST || matcher.strategy == levels::DOUBLE_FAST;
-    literals::section(&lits, seqs.len(), quick, room, out);
+    let cuts = if matcher.planned { cuts::cuts(&lits, &seqs) } else { Vec::new() };
+    let written = parts(&lits, &seqs, &cuts, last, quick, fixed, room, out);
+    if let Some(literals) = written {
+        matcher.priced(data, lits.len(), literals);
+        if out.len() - mark + min_gain(end - start, 0) < end - start + 3 {
+            return Some(after);
+        }
+    }
+    out.truncate(mark);
+    None
+}
+
+/// Appends the literals and sequences as a block for each part: `cuts` has how many sequences are before the end of each but the last.
+/// Gives how many bytes the sections of the literals have, or nothing if a check fails; then what was appended means nothing.
+fn parts(
+    lits: &[u8],
+    seqs: &[(usize, usize, usize)],
+    cuts: &[usize],
+    last: bool,
+    quick: bool,
+    fixed: &mut Option<Fixed>,
+    room: &mut Vec<u8>,
+    out: &mut Vec<u8>,
+) -> Option<usize>
+    requires { length lits.now ≤ 131072 }
+    ensures {
+        (bytes : List ℕ) × (out.new ≡ out.old ++ bytes)
+            × ((paid : ℕ) → result ≡ Some paid → (source : List ℕ) (start end : ℕ) (before after : specs.Rep)
+                → specs.Executes source start end before after lits.now seqs.now
+                → specs.Steps source start end last before after bytes)
+    }
+{
+    let mut from = 0;
+    let mut lit = 0;
+    let mut paid: usize = 0;
+    'cuts: for &to in cuts {
+        if to < from || to > seqs.len() {
+            return None;
+        }
+        // the part's literals
+        let mut upto = lit;
+        let mut s = from;
+        'lengths: while s < to {
+            let ll = seqs[s].0;
+            if ll > lits.len() - upto {
+                return None;
+            }
+            upto += ll;
+            s += 1;
+        }
+        paid = paid.wrapping_add(part(&lits[lit..upto], &seqs[from..to], false, quick, fixed, room, out)?);
+        from = to;
+        lit = upto;
+    }
+    let rest = part(&lits[lit..], &seqs[from..], last, quick, fixed, room, out)?;
+    Some(paid.wrapping_add(rest))
+}
+
+/// 3.1.1.3: appends a Compressed_Block of the literals and sequences, unless a check fails, and gives how many bytes its
+/// Literals_Section has
+fn part(
+    lits: &[u8],
+    seqs: &[(usize, usize, usize)],
+    last: bool,
+    quick: bool,
+    fixed: &mut Option<Fixed>,
+    room: &mut Vec<u8>,
+    out: &mut Vec<u8>,
+) -> Option<usize>
+    requires { length lits.now ≤ 131072 }
+    ensures {
+        (bytes : List ℕ) × (out.new ≡ out.old ++ bytes)
+            × ((paid : ℕ) → result ≡ Some paid → (source : List ℕ) (start end : ℕ) (before after : specs.Rep)
+                → specs.Executes source start end before after lits.now seqs.now
+                → specs.Step source start end last before after bytes)
+    }
+{
+    let mark = out.len();
+    // Block_Header, filled in once Block_Size is known
+    put(out, 0, 3);
+    literals::section(lits, seqs.len(), quick, room, out);
     let literals = out.len() - mark - 3;
-    if section(&seqs, fixed, room, out).is_none() {
-        out.truncate(mark);
+    if section(seqs, fixed, room, out).is_none() {
         return None;
     }
-    matcher.priced(data, lits.len(), literals);
     let size = out.len() - mark - 3;
-    if size >= end - start {
-        out.truncate(mark);
+    if size > BLOCK {
         return None;
     }
     // Last_Block, Compressed_Block and Block_Size
@@ -244,7 +335,7 @@ fn compressed(
     out[mark] = (header % 256) as u8;
     out[mark + 1] = (header / 256 % 256) as u8;
     out[mark + 2] = (header / 256 / 256 % 256) as u8;
-    Some(after)
+    Some(literals)
 }
 
 /// 3.1.1.2: appends a Raw_Block of the bytes from `start` to `end`

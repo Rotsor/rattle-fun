@@ -11,7 +11,7 @@
 4. The program `//zstd/compress`, on each input: it must exit with 0, write no more than its bound,
    and both libzstd and the reference must decode what it writes to the input. It must exit with 1
    when a write fails.
-5. The same at each level, `compress -0` to `compress -15`; the sizes are printed beside libzstd's
+5. The same at each level, `compress -0` to `compress -22`; the sizes are printed beside libzstd's
    at the same level.
 6. `compress --exact=VERSION`, for 1.4.8 and 1.5.7: byte for byte what that `ZSTD_compress` writes at the same level, wherever
    `encoder::covers` says so, and a warning on standard error elsewhere, which may fail to be written.
@@ -380,7 +380,7 @@ def main():
     # ---- the compressor at each level
     started = time.time()
     wrong, rows = 0, []
-    for level in range(16):
+    for level in range(23):
         streams = []
         with concurrent.futures.ThreadPoolExecutor(max(1, (os.cpu_count() or 2) - 2)) as pool:
             runs = list(pool.map(lambda w: subprocess.run([COMPRESS, f"-{level}"], input=w[1], capture_output=True), written))

@@ -22,5 +22,4 @@ frame-frame = record {
       Looping (block now.room) (now.state, now.out) now.input.old.now
         (loop (block now.room) (first_state, []) now.input-initial.old.now);
   blocks-measure = λ now. length now.input;
-  copies = λ now. now.out ≡ now.out-initial ++ replicate now.copies-counter now.byte;
 }

@@ -4,7 +4,8 @@ use core::marker::Model;
 
 use crate::huffman::Huffman;
 use crate::literals::literals;
-use crate::sequences::{Tables, execute, no_tables, sequences};
+use crate::out::Out;
+use crate::sequences::{Tables, no_tables, sequences};
 
 ghost { use Rattle.format.specs.Block as twin };
 ghost { from Rattle.format.specs.Parser use ◌sets◌ };
@@ -34,11 +35,10 @@ pub fn first_state() -> State
 
 /// Adds the block's bytes to `out`, which holds the frame's bytes before them. "This maximum is
 /// applicable to both the decompressed size and the compressed size of any block in the frame."
-pub fn compressed(mut content: &[u8], room: usize, state: &mut State, out: &mut Vec<u8>) -> Option<()>
-    requires { length content.now < 2 ^ 32 }
+pub fn compressed(mut content: &[u8], room: usize, state: &mut State, out: &mut Out) -> Option<()>
+    requires { (length content.now < 2 ^ 32) × (room ≤ 2 ^ 17) }
     ensures { result sets (state.new, out.new) ≡ twin.compressed content.now room state.old out.old }
 {
     let literals = literals(&mut content, &mut state.tree)?;
-    let sequences = sequences(content, &mut state.tables)?;
-    execute(&literals, &sequences, &mut state.recent, room, out)
+    sequences(content, &mut state.tables, &literals, &mut state.recent, room, out)
 }

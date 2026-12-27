@@ -72,6 +72,11 @@ needs new test files.
 | 2026-12-24 | Phase 10, other output: 4 bytes as the key only where matches cover some of the data, longer steps and half the tries with short keys | 0.997 → 0.997 at levels 1 to 9, time 0.958 | 0.9964 → 0.9978, `image` 1.011, one look | no |
 | 2026-12-24 | The same change again, by other limits, on a new set (`validation3`; "The retest" below) | as above | 0.9893 → 0.9918, `database` 1.022, one look | no |
 | 2026-12-24 | The final run on the frozen build, `round3-end` ("The final run: 0.999" below) | – | sealed test set: 0.999 | – |
+| 2026-12-25 | Phase 11: levels 16 to 22 of the normal mode, `deep.rt` and btultra2 with fewer candidates | 0.985 to 0.997 by level | 0.995 at 16 to 22, one look at a new set (`validation4`) | yes |
+| 2026-12-25 | Phase 12: at levels 9 to 15, blocks cut after their search, dearer literals, more rows | 0.983 to 0.996 → 0.974 to 0.993 by level | 0.985 of the old score, but decompression 1.051 (limit 1.03), one look at `validation4` | no |
+| 2026-12-25 | Phase 13, the same output: huge pages for the compressor's input, output and large tables | time 0.49 to 1.00 by level and size; beside libzstd with huge pages much less (its section) | not looked at | yes |
+| 2026-12-25 | Phase 14: the decoder in less time, same contracts | whole processes 1.67 → 0.70 of libzstd 1.5.7's time | not looked at | yes |
+| 2026-12-25 | Phase 15: a joint score with decompression time; four streams from 256 literals, raw literals and blocks where coding them doesn't pay, phase 12's cuts | joint score 0.990 → 0.980 at levels 1 to 15, 0.997 → 0.994 at 16 to 22 | 0.995 → 0.984 and 0.995 → 0.992, one look at `validation5` | yes |
 
 ## Phase 1: same output, less time (2026-12-23)
 
@@ -1419,6 +1424,431 @@ The tables and plots are in the README and in `final.md`.
 - **libzstd built for x86-64-v3**, as ours is, was checked quickly on four files of Silesia, one run each at 16 and above: 0.98 to 1.04 of the usual build's time at levels 1 to 13, 0.97 at 16, 0.93 at 19, 0.89 at 22.
 - These corpora are no longer sealed. More tuning of the output needs new test files; the same bytes in less time doesn't.
 
+## Phase 11: levels 16 to 22 of the normal mode (from 2026-12-25)
+
+`compress_level` ends at 15. On the 20 development files of 0.5 to 6 MB that were used for quick timings, libzstd 1.5.7 goes from 1.019 (level 15) to 0.949 (levels 19 to 22) of its level 16's size in 0.48 to 2.0 (19) and 2.9 (22)
+of its time. Our level 15 is at 0.988 in 0.38, and `--exact=1.5.7` 19 and 22 at 0.950 and 0.949 in 1.45 and 1.55. So there is nothing of ours between 0.38 and 1.45, where the size falls by 4%, and nothing under 0.949.
+Levels 1 to 15 and `--exact` keep their bytes. The final test's files are used up; nothing here is chosen on them.
+
+### Hypotheses
+
+Written after the baselines above and after the first sizes (not times) of an unproved prototype of S1 to S4 on 12 files, so for those four this isn't a prediction.
+
+| | Idea | Reason that isn't about particular files | What would refute it |
+|---|---|---|---|
+| S1 | The blocks are written by the exact mode's writers (tables and trees of the blocks before used again, blocks split after the search by estimates), and the search is our own | Proved already, for any sequences: `replay.rt` counts each match again, so of a search only its bounds have to be proved | no gain over `lib.rt`'s writers at level 15's search |
+| S2 | All matches of a block are looked up once and kept; then the cheapest way is looked for once or more, each time with prices from what the last way counted | The search for matches is most of the time, and a block's tables are of itself, not of the past. (R11 tried a second plan for `cheapest.rt`, whose candidates are few, and gained 0.1%) | a second look gains less than 0.3% |
+| S3 | Two ways are kept to each byte: the cheapest that ends in a match, and the cheapest that ends in a literal, each with its recent offsets | They have different recent offsets, and a literals length of 0 changes what these mean. libzstd keeps one, and looks a byte ahead in one case | under 0.2% |
+| S4 | Once a block is split by the estimates, each part has its own prices in the next look | Each part gets its own tables | under 0.05% |
+| S5 | Candidates from rows with a tag (`rows.rt`) at 16 to 18, from binary trees above | A tree's step is a cache miss for the node and one for the bytes; a row's tag saves most of the latter. But rows only have matches of 6 bytes or more, and forget | rows not under the trees' curve at any time |
+| S6 | Fewer steps down the trees than libzstd's 2^7 to 2^9 | A sorted tree of n positions is some 1.4 log2 n deep on random data, so more steps matter only where the bytes repeat | over 0.2% of the size |
+
+A level is taken if it is on the lower hull of what was tried, in even steps of time, each smaller than the one below, on both halves of development.
+
+### What was tried
+
+All on development files, sizes over `--exact=1.5.7` level 22's on 12 files of 0.5 to 1.7 MB (geometric mean over files), times over its time on 6 of them. Sweeps ran unproved builds.
+
+| | Result | |
+|---|---|---|
+| S1, exact writers | level 15's search: 1.047 → 1.038 for some 15% more time; mostly from csv and JSON (`region-survey.csv` −4 to 6%), but `classic-rock.csv` is 3.4% larger | level 16 |
+| S2, another look with new prices | trees, 2^5 candidates: 1.0013 → 0.9985 at twice, 0.998 at three times. More than three times gains nothing | 20 to 22 |
+| S3, two ways to each byte | −0.45% | kept |
+| S4, prices by part | −0.04%, below its limit | dropped |
+| S5, rows with tables for 3 and 4 bytes | rows of 32: 1.0185 at 0.36 to 0.40; of 16: 1.028 at 0.34 to 0.36, above the line between level 16 and rows of 32. Looked at only where the next byte would cost more | rows of 32 at 17 |
+| S6, fewer steps in the trees | 2^3: 1.02; 2^4: 1.005; 2^5: 1.001; more than 2^7: nothing | 2^5 to 2^7 |
+| S7, literals dearer by 1/16 (an idea from the look at small files) | −0.1%; 1/8 the same, 1/4 worse | 1/16 |
+| S8, tables with the last position for each of 8 to 16 match lengths instead of trees | 1.017 at 0.90, 1.0047 at 1.7: no better than trees at any time | dropped |
+| S9, the prices made anew every 8 KB in a block's first search | −0.15% for searches of one look | kept |
+| S10, libzstd's btultra2 with fewer candidates | 2^4: 1.0038 at 0.74; 2^5: 1.0003 at 0.81. Our own parser with one look on trees: 1.005 at 0.80 and 1.001 at 0.87, so it lost | 18 and 19 |
+| S11, of a block's looks the one kept that seems the smallest | −0.02 to −0.03% | dropped |
+
+- **Choices made by size or score**: about 25 (rows' width and tries, the trees' steps and looks at five levels, `KEPT`, `TURN`, the literals' price, the look at 16's search, and S8's sets of lengths). All constants are round; not every one had its neighbours tried.
+- **Result** (`corpus/builds/levels22-a`): the README has the table. The score over libzstd 1.5.7's hull at levels 16 to 22 is 0.985 to 0.996 on the old development files and 0.984 to 0.997 on the old validation files, and sizes fall at each level on both.
+- **On 17 files of 5 to 250 KB** the score is 1.009 at level 16, which has level 15's weakness there (1.008), and 0.997 to 0.999 at 17 to 22.
+- **Where it isn't so**: on seven files of 8 MB, level 22 is 0.02% larger than level 21. Single files rise more, the most `volcano.json`, 3.8% larger at 20 than at 19. `--exact=1.5.7`'s levels 19 to 22 are quicker than 20 to 22 (1.56 to 1.72 against 2.05 to 2.59), for 0.1 to 0.2% more output.
+- **Decompression** by libzstd 1.4.8 of the frames, on the files of 0.3 to 2 MB, over the frames of libzstd's level 22: 0.93 at 15, 0.94 at 16, 1.04 at 17, 1.02 to 1.00 at 20 to 22; libzstd's level 15 has 0.87 and its 19 1.00.
+- **Not tried**: long-distance matching at level 22, which `--exact=1.5.7` has over 64 MB. No look at validation was taken.
+
+## Phase 12: smaller files at levels 9 to 15 (from 2026-12-25; meant for 5 to 15)
+
+**In the tree since phase 15, which looked at it again on `validation5`: yes.** It failed its look at `validation4` (below), by a limit on the time that decompression takes, which the joint score has replaced since. `corpus/builds/merged-with-12` is the build with it and without phase 15's changes.
+
+Other output is allowed at levels 5 to 15 of the normal mode, and at 16, which has level 15's search. Levels 1 to 4 and 17 to 22 and `--exact` keep their bytes. The baseline is `levels22-a`.
+`kennedy.xls` and the rest of the final test's files decide nothing.
+
+### Hypotheses
+
+Written after unproved prototypes had been measured on development (sizes of files up to 2.5 MB, rough times), so they aren't predictions of those numbers; what they predict is the proved build.
+
+| | Idea | Reason that isn't about particular files | What would refute it |
+|---|---|---|---|
+| T1 | A block's ends are chosen after its search: codes are counted by pieces of 4 KiB, and neighbours are joined while a table of their own saves less than it costs (`cuts.rt`). It replaces the split before the search (`presplit.rt`), which can't help inputs of up to 128 KB nor the last block | What tables cost is known only once the codes are; small inputs are one block today however much they change | under 0.3% of the size, or a score that gets worse at a level |
+| T2 | A literal costs 1.2 times its entropy in `cheapest.rt`'s prices | Its price is estimated from the literals so far, but a Huffman code has whole bits and a tree to pay for, and a literal makes the literals length longer | not better on both halves, or not flat from 1.1 to 1.3 |
+| T3 | A match at a recent offset costs 3 (or 2) bits beyond its codes instead of 4 | It needs no offset bits, and its offset is likelier to come again | worse on development's three `.xls` files, or on either half |
+| T4 | Level 10 over 256 KB has rows of 32 | Its rows of 8 forget too soon; the tags make a wide row cheap to look through | more than 8% more time, or level 11 too near |
+| T5 | At levels 5 to 9, the search steps on after 64 bytes without a match, not 256 | What doesn't match for 64 bytes seldom does right after | over 0.05% of the size |
+| T6 | Matches of 3 bytes at levels 10 to 15 where literals are dear | A literal of 7 bits is dearer than a third of a near match | decompression more than 3% slower |
+
+### What was tried
+
+Sizes are geometric means over kinds, on development files up to 2.5 MB; times of prototypes are rough.
+
+| | Result | Kept |
+|---|---|---|
+| T1, ends of blocks after the search | against no splits, −0.7% at 9 and −0.6 to −0.7% at 10 to 15 (`database` and `table` −2 to −2.5%, `x86` and `arm64` −1.5 to −1.9%; the same for small files), some 0.1% less against the split before the search; 4 to 5% more time at 9, 1 to 2% at 15. The price of a block, 100 bytes at first: with 50 decompression is 1 to 1.5% slower; with 150 the size is 0.04 to 0.09% larger, and decompression takes 1.026 of the time at 13 and 15 where 100 has 1.036 and 1.035, over the limit; 200 is no quicker at 13, and 0.15% larger | from 9 on, pieces of 4 KiB, 150 bytes |
+| T1 at 5 to 8 | With pieces of 4 KiB the score got worse on half 1 at 5, 6 and 7 (+0.0017, +0.0004, +0.0007; without T1's price of 150), as its time (5 to 11%) is worth more there. With 8 KiB it takes 0.6 of the time for 0.8 of the gain, and at the final price half 1 is still worse at each of the four (+0.0010, +0.0005, +0.0003, +0.0001), half 2 better by 0.002 to 0.004; the size −0.3 to −0.4%, the time +0.5 to 2% | no: 5 to 8 keep their bytes |
+| T1 by the other road: `postsplit.rt`'s estimates and the tables of the blocks before used again, as at level 16 | −0.4 to −0.5% for 31% more time at 5, 20% at 9 and 4 to 9% at 15; the tables alone −0.06% | no |
+| T2, dearer literals | In the final build −0.3% at 10, −0.5 to −0.7% at 11 to 15, on both halves; 1.1, 1.2 and 1.3 alike. Small files gain as much as large ones. They take longer, since it looks for more matches | 1.2 |
+| T3, 2 bits for a recent offset | the three `.xls`: +0.9, +0.2, −0.6% at 13; −0.1, +1.9, −3.9% at 15: refuted. 3 bits: −0.03 to −0.10% over all kinds at 11 to 15, but the three are 0.3% worse at 10 and 11. Seen as a middle way only after 2 had failed, and under the bar of 0.001 | no, 4 as before |
+| T4, more rows at 10 to 13 | (19, 5, 32, 1536), the first proposal, takes 3.5% longer than (20, 4, 16, 1024) for 0.07% less. All were chosen from 12 on the hull of size and time | `CHEAPEST_ROWS` |
+| T5, a longer step where nothing matches | time 0.986 at 5, 1.00 at 7, 0.981 at 9, nearly all from `compressed` (0.83 to 0.86); +0.01 to 0.02% of the size. Under the bar of 2% | no |
+| T6, matches of 3 bytes | another −0.16% at 13 (`image` −4.8%, `arm64` −4%, `x86` −2.9%). libzstd takes 3.4 to 4% longer to decompress, 26% for `image`, 17 to 18% for machine code. With 4 bits more for each such match, a quarter of the gain, and 11 to 13% longer for `image` and `x86` | no; the user may choose otherwise |
+
+**Result**, `levels22-a` → `sizes-a` on the 120 files that development had before (geometric means over kinds; the score is over libzstd 1.5.7's curve; half 1, half 2 in brackets):
+
+| Level | Size | Time | Score | Halves |
+|---|---|---|---|---|
+| 9 | 0.996 | 1.014 | 0.996 → 0.993 | 0.9941 → 0.9937, 0.9970 → 0.9925 |
+| 10 | 0.990 | 1.051 | 0.994 → 0.986 | 0.9948 → 0.9860, 0.9952 → 0.9855 |
+| 11 | 0.989 | 1.049 | 0.988 → 0.979 | 0.9905 → 0.9800, 0.9848 → 0.9736 |
+| 12 | 0.988 | 1.067 | 0.987 → 0.976 | 0.9891 → 0.9777, 0.9829 → 0.9705 |
+| 13 | 0.989 | 1.147 | 0.983 → 0.974 | 0.9856 → 0.9770, 0.9789 → 0.9689 |
+| 14 | 0.992 | 1.008 | 0.983 → 0.975 | 0.9863 → 0.9773, 0.9782 → 0.9691 |
+| 15 | 0.992 | 1.004 | 0.983 → 0.974 | 0.9853 → 0.9764, 0.9777 → 0.9686 |
+
+- **By kind** the score changes by 0.967 (`database`) to 1.008 (`genomic` at 11). `table` and `large`, which are new, by 0.991 and 0.997 at 9, 0.976 and 0.982 at 10, 0.974 and 0.993 at 13; there the choice of the price of a recent offset has been made too.
+- **One file is much slower**: `misc-5.1.09.tiff`, 65 KB of a picture, takes 4 to 4.6 times the time at 11 to 15 for 0.3% less by T2, since dearer literals make it look everywhere. It is the only small picture, so the mean over small files shows it.
+- **Decompression** by libzstd 1.4.8, over the frames before: 1.010 at 9 and 10, 1.019 at 11, 1.022 at 13, 1.026 at 15 on files of 5 KB to 2.5 MB; up to 1.08 for `x86` and `table`. By ours, as processes on files over 300 KB: 0.992 to 1.005.
+- **Choices made by size or score**: about 25 (the price per block, the piece at two groups of levels, the literals' price, the price of a recent offset, the step, 12 rows, T6's surcharge).
+- **Not tried**: planning the first block again with the prices of a lazy pass; the FSE log by its true cost.
+
+## The look at `validation4` (2026-12-25), its rules written before it
+
+One look at one candidate, `sizes-a`, on 78 files that nobody has compressed yet.
+
+- **Levels 9 to 15 (phase 12), `levels22-a` against `sizes-a`:** kept if the mean score improves, no kind's score gets worse by more than 1%, and libzstd's
+  decompression of the frames gets no slower by more than 3%. If it fails, phase 12 goes out as a whole; it isn't repaired and looked at again on this set.
+- **Levels 16 to 22 (phase 11), `sizes-a`:** kept if the mean score over them is below 1. A level that alone scores above 1 is named in the README.
+- The kinds `table` and `large` and the files up to 256 KB are reported apart. `kennedy.xls` counts for nothing.
+- Expected: about a third of development's gain lost, as before; so 0.993 of the old score at 9 to 15 and 0.995 for 16 to 22.
+
+### The result: yes for phase 11, no for phase 12
+
+- **Phase 11, levels 16 to 22: kept.** The mean score is 0.995, below 1; by level 0.990, 0.994, 0.996, 0.995, 0.996, 0.997 and 0.998. None is above 1. Level 16 had phase 12's search in `sizes-a`, so its 0.990 isn't exactly that of the level in the tree.
+- **Phase 12, levels 9 to 15: no.** Two of its three limits were kept: the score got better, 0.985 of the old one on average (0.997, 0.985, 0.983, 0.982, 0.984, 0.983 and 0.983 at 9 to 15), with 0.984 of the size in 1.037 of the time, and no kind got worse over all levels
+  (`markup` is 1.012 at level 9). But libzstd 1.4.8 takes 1.051 of the time to decompress its frames, where 1.03 was the limit: 1.036, 1.048, 1.058 and 1.060 at levels 9, 11, 13 and 15; worst are `compressed` with 1.219, `image` with 1.180 and `arm64` with 1.076. Development had said 1.010 to 1.026.
+- By the rule, phase 12 went out as a whole, and isn't repaired and looked at again on this set. The size carried over better than expected; it is the limit on decompression that decided. Levels 0 to 15 have the bytes of `frozen` again, and 16 to 22 those of `levels22-a`.
+
+## Phase 13: huge pages, and a test before a load (from 2026-12-25)
+
+The same bytes in every mode. Rattle's heap declines huge pages (`MADV_NOHUGEPAGE`) for a block of 1.5 MiB or more that starts as new zeros. But a mapping of exactly 2 MiB asks for them, and keeps
+that when `mremap` grows it (`rattle/rattle/library/heap/README.md`: "The size of the mapping carries that choice"). So a `Vec` whose first capacity is 2 MiB - 32 KiB, grown by `reserve_exact` before
+anything is in it, has huge pages. The agent `ideas-proofs` found this; its unproved prototype took 0.89 of the time at level 1, 0.93 at 3, 0.98 at 5, 0.94 at 9 and 0.80 at `--exact=1.5.7` 10, on six files of 1.4 to 8 MB.
+
+### Hypotheses, written before the changes were timed
+
+| | Idea | Why, and what would refute it |
+|---|---|---|
+| H1 | **The input in huge pages** once it is over a first small buffer | One fault in place of 512, and fewer misses of the TLB in the searches. Refuted if levels 1 to 4 gain less than 3% on files over 2 MB |
+| H2 | A first small buffer keeps small inputs as they were | A huge page costs 2 MiB of zeros and memory. Refuted if inputs up to 256 KB take over 1.005 of the time or more memory |
+| H3 | **Tables of 4 MiB or more in huge pages**, zeros written over all of them | Random accesses miss the TLB; the second zeroing costs less than the faults. Refuted if levels 9 to 15 gain nothing over H1, or files of 256 KB to 1 MB lose |
+| H4 | The same for the optimal parsers' tables (`opt157.rt`) and long-distance matching's | As H3, and their double faults go. Refuted if 16 to 22 gain less than 1% |
+| H5 | The exact mode's output, and a large input's in the normal mode, in huge pages | A fault for each 4 KB of output. Worth it only if it gains 0.5% at levels 1 to 4 |
+| H6 | Mappings of a multiple of 2 MiB, so that Linux aligns them | Else up to 2 MiB at the ends has small pages. Refuted if it gains nothing |
+| D1 | **`double_fly` tests `> least` before it loads a candidate, once the block's end is past the window** (`--exact=1.5.7` at levels 3 and 4) | Old candidates' bytes are in no cache, and libzstd never loads them. 0.95 of the time at level 4, unproved, on inputs larger than the window. Refuted if the proved build gains less than 2% there, or loses on others |
+
+### Results
+
+Proved builds, whole processes, development and validation files together, best of 2 to 7 runs; time over the frozen build's (`corpus/builds/frozen`). The new build is `corpus/builds/pages-a`.
+
+| Level | 2 to 9 MB | 256 KB to 2 MB |
+|---|---|---|
+| 1, 3, 5 | 0.84, 0.87, 0.94 | 0.98, 0.99, 0.99 |
+| 9, 12, 15 | 0.90, 0.97, 0.85 | 0.82, 0.88, 0.89 |
+| `--exact=1.5.7` 1, 4, 7 | 0.83, 0.89, 0.84 | not timed |
+| `--exact=1.5.7` 10, 13 | 0.57, 0.75 | 0.62 (10) |
+| `--exact=1.5.7` 16, 19 | 0.70, 0.79 (1 to 4 MB) | 0.84 (19) |
+
+(Level 5 from 256 KB to 1 MB and levels 12 and 15 there are from an earlier run, up to 1 MB.)
+
+- **H1, H3 and H4 hold.** H5 gained about 2% at level 1. H6 was seen in `strace` (aligned addresses) and not timed alone.
+- **H2 holds up to 256 KB**: 0.97 to 1.00 of the time, and no more than 1% more memory. Larger inputs take more: 1 to 5 MB at most levels, and up to 22 MB on real files at `--exact=1.5.7` 19.
+- **Added after the hypotheses**: the tags of 1.5.7's rows (`lazy157.rt`) and our rows of 16 positions (`rows.rt`), once seen to fault too: 0.91 at `--exact=1.5.7` 10 and 0.87 at level 12 below 1 MB, over the build without them.
+- **D1 is refuted**, and is not in the tree: 1.02 of the time at `--exact=1.5.7` 4 on 17 files of 4 to 8 MB, twice. On three concatenations of 32 to 82 MB it was 1.05 to 1.13, 0.97 and 0.87. At level 3 it gained nothing.
+- **A new profile** was made, and gained nothing over the old one at 7 levels (0.99 to 1.01), so `compress/profile.txt` is as it was.
+- **What it costs**: on one byte repeated, `--exact=1.5.7` 16 and 19 take 1.0 to 1.7 of the time (some ms) and up to 95 MB in place of 9, since they now write all of tables they hardly use. With huge pages off for the process, times are 0.98 to 1.08, worst at level 1.
+  THP `always` could not be set here. If Rattle's heap changes its rule for a mapping of 2 MiB, only speed is lost.
+
+Beside libzstd 1.5.7, on the files of 2 to 9 MB (1 to 4 MB at 16 and 19). "hugetlb" is `GLIBC_TUNABLES=glibc.malloc.hugetlb=1`, which reaches its tables and output; its input is a mapping of `zprocess.c`'s own, so the third column also asks for huge pages there, in a changed copy.
+
+| Level | libzstd | hugetlb | and its input | frozen | new |
+|---|---|---|---|---|---|
+| 1 | 1 | 0.95 | 0.85 | 1.05 | 0.88 |
+| 3 | 1 | 1.00 | 0.88 | 0.92 | 0.80 |
+| 5 | 1 | 0.96 | 0.89 | 1.21 | 1.13 |
+| 9 | 1 | 0.83 | 0.76 | 0.92 | 0.83 |
+| 12 | 1 | 0.71 | 0.61 | 0.87 | 0.84 |
+| 15 | 1 | 0.72 | 0.68 | 0.58 | 0.49 |
+| `--exact=1.5.7` 1 | 1 | 1.00 | 0.86 | 1.00 | 0.83 |
+| `--exact=1.5.7` 4 | 1 | 0.98 | 0.83 | 0.99 | 0.88 |
+| `--exact=1.5.7` 7 | 1 | 0.90 | 0.84 | 1.09 | 0.92 |
+| `--exact=1.5.7` 10 | 1 | 0.68 | 0.63 | 1.02 | 0.58 |
+| `--exact=1.5.7` 13 | 1 | 0.59 | 0.56 | 0.87 | 0.65 |
+| `--exact=1.5.7` 16 | 1 | 0.73 | 0.73 | 0.87 | 0.62 |
+| `--exact=1.5.7` 19 | 1 | 0.79 | 0.73 | 0.63 | 0.50 |
+
+So much of the gain over libzstd as it comes is one that libzstd can have too. Without `--exact`, equal levels don't give equal sizes.
+
+## Phase 14: the decoder's time (2026-12-25)
+
+`decompress` with the same contracts in less time. The measure is the time of whole processes over that of libzstd 1.5.7's decoder, the best of 6
+runs, as the geometric mean over 8 development files compressed at levels 1, 7 and 15. An unproved prototype of all steps
+answered as the old decoder on 9,000 damaged and valid streams, before any step was proved.
+
+### Hypotheses, written before a proved step was timed
+
+The old decoder takes about 1.75. From the prototype's cumulative numbers:
+
+1. Four Huffman streams decoded together, five symbols for each reading of a word: −10% to −15%, most on files whose literals are many.
+2. The output in a buffer with room after its end, so that copies go 16 bytes at a time: −10%.
+3. FSE rows in one word, with one test of the bits left for a whole sequence: −8%.
+4. Each sequence executed as it is decoded, without a list of them: −6%.
+5. The output and an input of over 256 KB in huge pages: a fault in place of 512. libzstd can have the same from `glibc.malloc.hugetlb=1`, so times are
+   given with and without it.
+
+### Results
+
+All five are proved, with no twin changed. Each row has the steps before it too; the first ones were timed in other sessions than the last, so only
+the rows of one session compare exactly.
+
+| Whole processes over libzstd 1.5.7, 24 frames of 8 files | Session 1 | Session 2 | Last |
+|---|---|---|---|
+| Before (`corpus/builds/frozen`) | 1.67 | | 1.67 |
+| Four Huffman streams together (`back.rt`, `huffman.rt`, `literals.rt`) | 1.44 | 1.45 | |
+| 16-byte copies (`out.rt`) and rows in a word (`packed.rt`) | | 1.29 | |
+| Sequences executed as they are read (`sequences.rt`) | | 1.09 (unproved) | 1.17 |
+| `whole_program`, and huge pages | | | 0.80 |
+| A profile (`decompress/profile.txt`) | | | 0.70 |
+| libzstd 1.5.7 itself with huge pages | | | 0.84 (0.4 ms or so of it is `env`) |
+
+Warm, in one process (`format::decode` in a loop, built without its proofs, against `ZSTD_decompress` into one buffer), geometric means over development
+and validation at levels 1, 7 and 15:
+
+| Files | Before | Now | libzstd |
+|---|---|---|---|
+| 0.3 to 6 MB | 2.48 | 1.28 | 1.2 ms |
+| 20 to 300 KB | 2.55 | 1.25 | 51 µs |
+| To 20 KB | 2.03 | 1.33 | 9 µs |
+
+Whole processes over all those files: 1.49 → 0.79 for the large ones (libzstd with huge pages: 0.93), 0.73 → 0.57 and 0.51 → 0.52 for the smaller ones.
+
+So the decoder itself still takes a quarter longer than libzstd's; whole processes are ahead by their pages, and small ones by their start.
+
+- Dropped: a 16-byte pattern for copies from less than 16 bytes back (1.106 against 1.095).
+- The prototype's fast loop allowed an offset table of 2^9 states; the proof found that three states then may not fit in one reading of the bits. Its limit
+  is 2^8, which is the RFC's.
+- A frame's size may be a lie: room is made for at most 256 bytes for each of the input's.
+
+### Merging phases 11 to 14 (2026-12-25)
+
+Phases 13 and 14 were made beside 11 and 12, each on the frozen code. In the merged tree `deep.rt`'s tables and trees are made by `fresh::zeros` too, and `roomy` is one function (`format/src/out.rt`).
+
+Whole processes on development and validation files (at most 12, 0.3 to 9 MB; to 4 MB from level 13 on and with `--exact`; 8 files at 16 to 22), best of 2 to 5 runs:
+
+| Level | Over | Phase 13 alone (`pages-a`) | Merged (`merged-a`) |
+|---|---|---|---|
+| 1, 5, 9, 13 | `frozen` | 0.88, 0.94, 0.84, 0.92 | 0.88, 0.95, 0.84, 0.93 |
+| `--exact=1.5.7` 4, 10, 16 | `frozen` | 0.96, 0.64, 0.79 | 0.94, 0.65, 0.78 |
+| 16, 19, 22 | `levels22-a` | – | 0.82, 0.82, 0.91 |
+| 1, 5, 9, 13, files of 5 to 300 KB | `frozen` | 0.99, 0.99, 1.00, 1.00 | 0.97, 0.99, 0.99, 1.01 |
+| `decompress`, 21 frames | `frozen` | – (`decoder-a`: 0.44) | 0.45 |
+
+- **So the gains add up.** At 16 to 22 huge pages take 4 to 10 MB more memory on these files.
+- **Same bytes**: as `frozen` at levels 0 to 15 and with `--exact`, and as `levels22-a` at 16 to 22, in all 7,663 comparisons (103 files up to 3 MB in each mode, 24 larger ones in a third of 18 modes each).
+- **A new profile** for the merged encoder gained nothing (0.99 to 1.02 at 9 levels and modes, no trend), so `compress/profile.txt` is phase 11's.
+- `merged-with-12`, with `phase12-cuts.patch`, has the bytes of `sizes-a`, compared in the same way.
+
+## Phase 15: one score for size, compression time and decompression time (from 2026-12-25)
+
+The user's decision after phase 12: decompression speed matters at least as much as compression speed, and one objective measure should
+decide, not a limit beside the score. Written before anything was timed for it, but with phase 12's look at `validation4` known; so for
+phase 12 it is a judgement after the fact.
+
+### The joint score
+
+- **The score so far** already has a price for compression time: the slope of libzstd 1.5.7's curve. One percent of time is worth what libzstd's
+  next level pays for it: 0.19 to 0.10% of the size at levels 1 to 3, 0.07% at 3 to 8, 0.02% from 8 to 15; 0.05% on average from 1 to 15
+  (0.0507 on development, 0.0480 on `validation4`).
+- **The joint score** of a level on a file is `score × (D / D_ref) ^ p`. `D` is the time that libzstd 1.5.7's decoder takes for our frame. `D_ref` is
+  the same for libzstd's own frame at our compression time: between two levels of the hull, interpolated in logs, as the size is.
+- **The price `p`** is the larger of 0.05 (the average) and the curve's slope: 0.19 at level 1, 0.10 at 2, 0.07 at 3 to 8 and 0.05 above (one per level, not per file, since the last of the changes to the rules). So a percent of decompression time counts the same as
+  a percent of compression time at the fast levels, and more than it at the slow ones, where one compresses once and reads often.
+- **At least as much:** a change is accepted only if it is better at `p` and at `2p`. The price at which its verdict turns is reported too.
+- Averages, halves of development, noise, and the rule that no kind gets worse by more than 1% (now of the joint score at `p`, over all levels) stay. The limit of 3% on decompression goes.
+- The time that our own decoder takes for the frames is shown beside it, but decides nothing.
+- **Decompression figures of phases 1 to 12 aren't comparable with these.** They were taken with libzstd 1.4.8's decoder. Since 2026-12-25 `tune.py` times every decompression with 1.5.7's, `--decompress` too.
+
+### Baseline
+
+`python3 zstd/tests/tune.py BUILD [OTHER] --joint` adds the joint score to the ordinary run; its docstring says how decoding is timed and what the definition leaves open (off the hull, `D_ref` is that of the
+nearest end). The joint scores here are at the price per level that the last of the changes to the rules sets (computed again from the saved times, `--reprice`), and at 16 to 22 too. 2026-12-25, development (127 files); files in `corpus/results/phase15-*`. `merged-a` is the tree as it was then, `merged-with-12` has phase 12's cuts at levels 9 to 15.
+
+| Level | `merged-a`: score | D / D_ref | joint at p | at 2p | `merged-with-12` over it: score | D | joint at p | at 2p | turning price |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 0.987 | 1.031 | 0.992 | 0.998 | same bytes | | | | |
+| 2 | 0.988 | 1.062 | 0.994 | 1.000 | same bytes | | | | |
+| 3 | 0.989 | 1.020 | 0.990 | 0.991 | same bytes | | | | |
+| 4 | 0.990 | 1.014 | 0.991 | 0.992 | same bytes | | | | |
+| 5 | 0.999 | 1.051 | 1.002 | 1.006 | same bytes | | | | |
+| 6 | 0.993 | 1.036 | 0.995 | 0.998 | same bytes | | | | |
+| 7 | 0.988 | 1.038 | 0.991 | 0.993 | same bytes | | | | |
+| 8 | 0.987 | 1.030 | 0.989 | 0.991 | same bytes | | | | |
+| 9 | 0.992 | 1.033 | 0.993 | 0.995 | 0.997 | 0.997 | 0.997 | 0.997 | none (better) |
+| 10 | 0.990 | 1.051 | 0.993 | 0.995 | 0.989 | 1.016 | 0.990 | 0.991 | 0.72 |
+| 11 | 0.983 | 1.039 | 0.985 | 0.987 | 0.990 | 1.026 | 0.991 | 0.992 | 0.42 |
+| 12 | 0.982 | 1.044 | 0.985 | 0.987 | 0.989 | 1.026 | 0.990 | 0.991 | 0.48 |
+| 13 | 0.979 | 1.034 | 0.981 | 0.982 | 0.991 | 1.034 | 0.992 | 0.994 | 0.29 |
+| 14 | 0.979 | 1.046 | 0.981 | 0.983 | 0.991 | 1.031 | 0.993 | 0.994 | 0.31 |
+| 15 | 0.978 | 1.045 | 0.980 | 0.982 | 0.991 | 1.032 | 0.993 | 0.994 | 0.29 |
+| 1 to 15 | 0.987 | 1.038 | 0.989 | 0.992 | 0.996 | 1.010 | 0.996 | 0.997 | 0.43 |
+
+Levels 16 to 22, `merged-a`, the 94 files under 2 MB, two rounds: joint at p 1.002, 0.996, 0.993, 0.992, 0.996, 0.996, 0.998 (mean 0.996); at 2p 1.000, 0.999, 0.995, 0.993, 0.998, 0.998, 0.998 (0.997). D / D_ref is 0.96 at 16, 1.06 at 17 and 1.01 to 1.03 above.
+
+- **Noise**, `merged-a` against itself at levels 1, 5, 9 and 13: 1.0005 overall at p, 1.0008 at 2p; at most 1.0013 and 1.0022 for a level (1); a kind over all levels 1.005 and 1.009 (`compressed`), the others 1.001 and 1.002. D itself moved by 0.3% overall, 0.8% at a level; single files by 0.5% (median), 1.8% (95%).
+- **Phase 12 is better at p and at 2p on development**, at each of its levels and on both halves; the worst kind over all levels is `genomic`, 1.003 and 1.004. This is after the fact, as said above, and `validation4` is used up.
+- **Where the joint score is worst** by kind: `logs` at 3 to 5 (1.02 to 1.035) and `numeric` at 5 to 9 (1.02) by size for the time, not decoding; `compressed` at all levels (1.01 to 1.025) by decoding alone. `image` decodes slowest of the others (1.13 to 1.26 of D_ref from level 5) but its size makes up for it.
+- **A weakness of the first price**, the slope of the file's own hull at one segment, and why there is one per level now: it was over 0.1 in 330 of 1,905 cells and up to 2.1, and jumped at a corner: `planes.csv` at level 1 got 0.13 in one build and 2.11 in the other, for the same bytes and a time within noise,
+  which made its change 1.20. With 0.05 for all cells the means hardly differ (`merged-a` 0.9887, change 0.9964).
+
+**What makes our frames slower to decode**, from the parts of 10 files' frames beside those of libzstd's nearest level in time (counts and the model below; no cause was removed to see the time move):
+
+| Cause | Seen in |
+|---|---|
+| One Huffman stream for 256 to 1,023 literals (`literals.rt`), where libzstd has four from 256 on: 2.0 ns a literal instead of 0.5 | Small files, 1.2 to 1.4 of D for 5 to 16 KB (`spark.5k`, `github_events.6k`, `kafka-server`, `ssh.16k`); 9 to 11% of our Huffman sections at levels 5 to 13. Four streams cost 6 bytes |
+| Huffman where it hardly saves anything; libzstd leaves such literals raw | `example.jpg` 3 to 4 times D for no gain, `coastline-50m` 1.25 to 1.46, `yeast.2bit` (80 tables against 2) 1.21 |
+| Compressed blocks of a handful of sequences where libzstd has raw blocks | `python-docs.zip` 1.24 to 1.83 |
+| More sequences | `aerial-2.2.01` 3.3 times as many at level 9 (1.52), `kodim23` 1.4 times (1.32), 4,334 against 350 in `sars-cov-2` at 9 |
+| More blocks with their own tables | `aerial-2.2.01` 161 against 25: about 0.12 of D |
+
+Matches of 3 bytes and far offsets explain little. Over all files our frames have 1.05 to 1.17 times libzstd's sequences at levels 1 to 10 and 0.92 at 11 to 15.
+
+**What libzstd 1.5.7's decoder pays**, in ns on this machine (Zen 3), fitted by least squares over 5,535 frames of 123 files (without `compressed`), from the differences between frames of one file. The error is a jackknife over files:
+
+| Per | Simple model | With details | Bits at p = 0.05 (at 2p) |
+|---|---|---|---|
+| Sequence | 6.4 ± 0.2 | 6.3 ± 0.2 | 0.9 (1.9) |
+| … literals > 16, match > 16, offset < 16 | | +5.2 ± 1.2, +4.6 ± 0.6, +4.5 ± 0.9 | +0.7 (1.4) each |
+| Huffman literal | 0.51 ± 0.06 | 0.49 ± 0.07; in one stream 1.96 ± 0.11 | 0.07 (0.15); 0.28 (0.57) |
+| Compressed block | 2,200 ± 430 | Huffman table 1,400 to 1,800 ± 400, FSE table 400 ± 80 | 320 (640); 200 to 270, 58 |
+| Byte copied | about 0.02 to 0.05 (fit across files only) | | under 0.01 |
+
+- The simple model explains 0.78 of the variation within a file on files that it wasn't fitted to (4.2% of D left), the detailed one 0.89 (3.0%). It predicts our D over libzstd's at the same level with a correlation of 0.84.
+- **To bits**: a nanosecond is worth `p · 8S / D` bits, for a frame of S bytes that takes D ns. At p = 0.05 that is 0.145 in the median at levels 9 to 15 (0.11 to 0.18 for the middle half; by kind 0.09 for `logs`, 0.15 for `source`, 0.25 for `numeric`, 0.37 for `image`), which the table uses.
+  At levels 1 to 4 the files' own prices make it 0.3 to 0.4: 2 to 3 bits for a sequence.
+
+### Hypotheses for changes by the joint score, written before any of them was built or measured
+
+Phase 12's cuts are in the tree again (`phase12-cuts.patch`; the program is `merged-with-12`, bit for bit). The changes below
+start from there. A nanosecond is taken as 0.15 bits at levels 9 to 22, 0.2 at 5 to 8 and 0.35 at 1 to 4, for all files.
+
+| | Idea | Prediction from the cost model | What would refute it |
+|---|---|---|---|
+| J1 | Four Huffman streams from 256 literals on, as libzstd does, not from 1,024 (all levels to 15) | 1.5 ns a literal less for 6 bytes, which pays from 220 literals on at p. D 0.80 to 0.90 for JSON and logs of 5 to 16 KB at levels 5 to 13, nothing for large files; the size +0.05% for such files | J over 1.000 at 2p on small files |
+| J2 | Literals stay raw unless Huffman saves more than decoding takes: 1,600 ns for the table and 0.5 ns a literal, which is n/110 + 29 bytes at levels 9 to 15, n/46 + 70 at 1 to 4. Round: n/64 + 32. libzstd has n/64 + 2 | `compressed` much faster (`example.jpg` 3 to 4 times D now), for under 0.05% of its size; the other kinds don't move | size +0.02% on another kind without a gain in D |
+| J3 | A raw block unless a compressed one saves more than 2,200 ns and 6.4 for each sequence: 40 bytes and 1/8 byte a sequence. libzstd: n/64 + 2 | `python-docs.zip` near D_ref; nothing elsewhere | as J2 |
+| J4 | A cut pays for 320 bits of decoding at p, 640 at 2p (`PRICE` of 40 or 80 bytes, not 150), as the estimate has the tables' own bytes in it already | size −0.05%, D +1%: the scores nearly tie, so the least number of blocks with the same score wins | – |
+| J5 | A sequence costs 4 bits beyond its codes in `cheapest.rt`, where the model says 1 at p and 2 at 2p; and 0 in `deep.rt`, where it should have 1 or 2 | `cheapest.rt`: 2 to 3 bits give −0.1% of size for +1% of D, or nothing, as 4 may stand for the tables' coarseness too. `deep.rt`: D −1 to −2% for under 0.05% of size | not better on both halves |
+| J6 | A literal costs its entropy times 1.2: rather times 1.1 and 0.07 to 0.15 bits for its decoding | no more than 0.05% either way | – |
+| J9 | Raw literals have the shortest header that fits (1 byte to 31, 2 to 4,095), and literals of one byte are RLE, at levels 1 to 15 too (added after J1 to J6 were measured; no choice in it) | 1 or 2 bytes a block with raw literals: 0.01 to 0.05% of the size, more in small files; nothing in time | any frame larger, but where the search's choices depend on sizes |
+
+### What was tried
+
+Decoding times of unproved builds' frames (the bytes don't depend on proofs), no compression time, at 3 to 5 levels; over the build before, J at p and at 2p. What was kept was then timed whole, proved, below.
+
+| | Result | Kept |
+|---|---|---|
+| J1, four streams from 256 | D 0.992, size 1.0002, J 0.9997 and 0.9991; `logs` 0.965 of D, `json` 0.977, for 0.1 to 0.16% of size. Less than predicted, as only the files under 16 KB have such blocks | yes. `literals.rt` now has `exact_huf.rt`'s proved writer of the streams, and its own is gone |
+| J2, a least saving for Huffman, with J1 | n/64 + 2 (libzstd's): 0.9977, 0.9951. n/64 + 32: 0.9972, 0.9942. The model's prices are of the mean file. Where literals are most of a frame, they are most of its time too, and a nanosecond is worth more: 0.4 bits a literal, n/20. So the rule has the number of sequences q in it: 32 + n/20 · n/(n + 4q): 0.9941, 0.9870 (`literals::least`) | this one |
+| … halved and doubled | n/10 for n/20: 0.9887, 0.9735, but the size +0.42% instead of +0.11%, up to 8% for one file (`bert-tiny.float32`). With 16q: n/20 0.9935, n/10 0.9880, n/5 0.9869 at all levels, and no better than n/10 from 9 on | no: n/20 is the smaller step. The score would take n/10 (see below) |
+| J3, a least saving for a block, after J2 | size/64 + 2 (libzstd's): 0.9933, 0.9854. The model's 40 bytes + q/8: 0.9935, 0.9860. size/32 and size/16: `compressed` 0.5% larger for little | size/64 + 2 |
+| J4, the price of a cut | over 150 bytes: 40 has 0.9992, 0.9995 (half 2 1.0003 at 2p); 80 has 0.9995, 1.0001; 300 has 1.0009, 1.0004 | no: flat, 150 stays, with the fewest blocks |
+| J5, `cheapest.rt`'s sequence, now 4 bits | 2 bits: 1.0007, 1.0016; 3: 1.0001, 1.0003; 6: 0.9995, 0.9984 but half 1 1.0002 at p; 8: 1.0012, 0.9989 | no, 4 stays |
+| J5, `deep.rt`'s, now 0 | 1 bit: 0.9991, 0.9981; 2: 0.9992, 0.9969, half 1 0.9997; 4: 1.0035, 0.9994 | 1 bit, the model's. Half 1 is 1.0001 at level 17 at p |
+| J6, a literal's price in `cheapest.rt`, now 1.2 times the entropy | 1.1 times: 0.9995, 0.9986, half 1 1.0002; 1.1 times and 0.1 bit: 0.9989, 0.9981, better on both halves; … and 0.2 bits: 0.9994, 0.9990; 1.0 and 0.1, 0.2 or 0.4: 1.0012, 1.0010, 1.0000; 1.3 times: 1.0018, 1.0019 | 1.1 times and 0.1 bit |
+| J2 and J3 at 16 to 22 (`sparing` in `exact.rt`), thought of after J2 | 0.9977, 0.9940 at 17 and 20 with J5's bit; `--exact` never has it | yes |
+| J7, fewer short far matches in `rows.rt` (levels 5 to 9), thought of after J2: none that saves less than its offset and 9, 12 or 15 bits, a literal being 6; or literals dear from 7 bits on, or never | 1.0003, 1.0015, 1.0030; 1.0012, 1.0054: the size loses more than D gains | no |
+| J8, a block's own FSE tables only if they save 22 or 44 bytes; matches over 16 bytes or nearer than 16 bytes dearer by 0.75 bits; J2's rule in the estimates of `cuts.rt` | all 1.0000 to 1.0006 | no |
+| J9, short raw headers and RLE literals (`joint-b`, on top of `joint-a`) | far less than predicted: 0.0001 to 0.0002% of the size, and 0.01% for the best file, as few blocks have fewer than 4,096 literals and leave them raw. 9 to 28 files of 127 are smaller at 1 to 15, none is larger at any level, and 16 to 22, which had both, keep their bytes. Joint at p at 1, 5, 9 and 13: 0.9989, 1.0004, 0.9999, 1.0004, which is noise: D "changes" by up to 8% for files of `compressed` whose frames are the same | yes: nothing to pay, and `literals.rt` is shorter |
+
+**Choices made by score**: 5 kept (J2's rule, J3's, J6's, `deep.rt`'s, J1) out of some 45 variants.
+
+### The result
+
+`merged-a` → `joint-a` (proved, `corpus/builds/joint-a`; files in `corpus/results/phase15-joint-a*`), development: 127 files at levels 1 to 15, the 94 under 2 MB at 16 to 22. Phase 12 is part of the change at 9 to 16. D is libzstd 1.5.7's time for our frames.
+
+| Level | Size | Time | D | D / D_ref | Joint at p | at 2p |
+|---|---|---|---|---|---|---|
+| 1 | 1.001 | 1.001 | 0.913 | 1.029 → 0.939 | 0.992 → 0.976 | 0.998 → 0.965 |
+| 2 | 1.002 | 0.993 | 0.897 | 1.060 → 0.951 | 0.993 → 0.984 | 0.999 → 0.979 |
+| 3 | 1.002 | 1.001 | 0.895 | 1.020 → 0.912 | 0.990 → 0.984 | 0.992 → 0.978 |
+| 4 | 1.002 | 1.001 | 0.900 | 1.015 → 0.914 | 0.991 → 0.986 | 0.992 → 0.980 |
+| 5 | 1.001 | 0.981 | 0.915 | 1.053 → 0.963 | 1.003 → 0.998 | 1.006 → 0.995 |
+| 6 | 1.001 | 0.979 | 0.918 | 1.032 → 0.948 | 0.995 → 0.990 | 0.997 → 0.986 |
+| 7 | 1.001 | 0.983 | 0.910 | 1.037 → 0.944 | 0.991 → 0.985 | 0.994 → 0.982 |
+| 8 | 1.001 | 0.980 | 0.917 | 1.034 → 0.948 | 0.989 → 0.984 | 0.991 → 0.980 |
+| 9 | 0.997 | 1.010 | 0.923 | 1.035 → 0.956 | 0.994 → 0.988 | 0.996 → 0.986 |
+| 10 | 0.989 | 1.030 | 0.920 | 1.057 → 0.972 | 0.993 → 0.979 | 0.996 → 0.978 |
+| 11 | 0.989 | 1.071 | 0.928 | 1.045 → 0.969 | 0.986 → 0.973 | 0.988 → 0.972 |
+| 12 | 0.988 | 1.079 | 0.933 | 1.045 → 0.974 | 0.985 → 0.971 | 0.987 → 0.970 |
+| 13 | 0.989 | 1.148 | 0.943 | 1.036 → 0.976 | 0.981 → 0.970 | 0.983 → 0.969 |
+| 14 | 0.992 | 1.011 | 0.935 | 1.046 → 0.976 | 0.981 → 0.970 | 0.983 → 0.969 |
+| 15 | 0.992 | 1.008 | 0.942 | 1.042 → 0.980 | 0.980 → 0.969 | 0.982 → 0.968 |
+| 1 to 15 | 0.996 | 1.018 | 0.919 | 1.039 → 0.955 | 0.990 → 0.980 | 0.992 → 0.977 |
+| 16 | 0.995 | 1.017 | 0.959 | 0.956 → 0.916 | 1.003 → 0.996 | 1.000 → 0.991 |
+| 17 | 1.002 | 1.012 | 0.928 | 1.055 → 0.978 | 0.996 → 0.995 | 0.999 → 0.993 |
+| 18 | 1.002 | 1.005 | 0.947 | 1.031 → 0.976 | 0.994 → 0.993 | 0.996 → 0.992 |
+| 19 | 1.002 | 1.002 | 0.949 | 1.017 → 0.965 | 0.993 → 0.992 | 0.994 → 0.990 |
+| 20 | 1.001 | 1.013 | 0.938 | 1.022 → 0.959 | 0.997 → 0.995 | 0.998 → 0.993 |
+| 21 | 1.001 | 1.014 | 0.930 | 1.032 → 0.959 | 0.997 → 0.995 | 0.998 → 0.993 |
+| 22 | 1.001 | 1.014 | 0.934 | 1.015 → 0.948 | 0.998 → 0.996 | 0.999 → 0.993 |
+| 16 to 22 | 1.000 | 1.011 | 0.941 | 1.018 → 0.957 | 0.997 → 0.994 | 0.998 → 0.992 |
+
+- **Better at p and at 2p at every level**, and on both halves at each, but for half 1 of level 19 at p (1.0002, less than the noise). No kind is worse over all levels: the worst are `json`, `logs` and `source` at 0.998, and `compressed`, `csv` and `json` at 1.000 at 16 to 22. By kind at one level, the worst is 1.004 (`json` at 9, `database` at 17).
+- **Three kinds have most of the gain of J1 to J3**: `compressed` 0.971, `genomic` 0.972 and `image` 0.980 over levels 1 to 15, whose literals Huffman hardly shortens. The mean of the other kinds is 0.998 to 1.000 at levels 3 to 8; there our decoding of text, tables and code is as before.
+- **Files that got larger by over 1% at some level**: `coastline-110m.float64` 4.8%, `misc-4.2.03.tiff` 2.7%, `yeast.2bit` 2.3%, `aerial-2.2.01.tiff` 2.1% (with 0.05 to 0.61 of D), `sars-cov-2.fa` 3.5% (phase 12's, with 1.33 of D), and four small ones by 1.0 to 1.4%.
+- **Files that decode slower**, at 9 to 15, by phase 12's smaller output: `sars-cov-2.fa` 1.38, `aerial-3.2.25.tiff` 1.24, `cat` 1.15, `faust.de.txt` 1.14; and `python-docs.zip` at 5, 1.17 for the same size, which one timing doesn't explain.
+- **A caution about D**: the frames are decoded into memory that the process has touched already, where copying a raw literal costs some 0.05 ns and decoding one 0.55. In fresh memory page faults add about 0.25 to both (an estimate), and the gain of J2 and J3 is a third to a half of what the score says. That is the reason for n/20 and not n/10.
+- **Checked**: `//zstd/...` and `loop` proved, no contract weaker; 2,921 round trips (127 files, levels 0 to 22) by our `decompress` and by libzstd 1.5.7; `against_libzstd.py`, `renumber.py` and `exact.py` without a failure; `--exact` the same bytes as before in five modes on all files.
+- **`joint-b`** is `joint-a` with J9, and the phase's final build (`corpus/builds/joint-b`, `corpus/results/phase15-joint-b-quick.txt`). The table is `joint-a`'s, as no size differs by more than 0.01%. Checked again: proofs, 2,921 round trips, `against_libzstd.py --quick`, six modes of `--exact` against `joint-a`, and 264 round trips of made-up inputs that have RLE and short raw literals.
+- **Our own `decompress`** (whole processes, `joint-b`'s program) takes 0.960, 0.968 and 0.965 of the time on `joint-b`'s frames as on `merged-a`'s at levels 3, 9 and 15 (66 files of 300 KB to 20 MB, mean of kinds). As with libzstd, `genomic` (0.77 to 0.81), `image` (0.82 to 0.84) and `compressed` have the gain; the worst is `database` at 9, 1.056, by phase 12.
+- **Not done**: a new profile for the compressor.
+
+### The look at `validation5`, its rules written before it
+
+One look at the phase's final build against `merged-a`, levels 1 to 22, on 80 files that nobody has compressed yet, with libzstd 1.5.7's decoder. Three groups of levels are decided apart:
+
+- **1 to 8** (four streams, raw literals and blocks), **9 to 15** (these and phase 12) and **16 to 22** (the raw rules and the price of a sequence). A group is kept if its joint score, as the mean over its levels and kinds, gets better at `p` and at `2p`, and no kind's gets worse by more than 1% at `p`.
+- If 9 to 15 fails and 1 to 8 doesn't, phase 12 goes out and the rest stays. If 1 to 8 fails, the raw rules and the four streams go out everywhere. If 16 to 22 fails, its bytes are `merged-a`'s again. Nothing is repaired and looked at again on this set.
+- Reported beside it, without deciding: the mean without `compressed`, `genomic` and `image`, which carried most of the gain on development; size, time and decompression time by level.
+- Expected: a third to a half of development's gain is lost, so a joint score of 0.995 of the old one.
+
+### The result: yes for all three groups
+
+`merged-a` → `joint-b` on `validation5` (80 files; `corpus/results/phase15-look.txt`, `phase15-look-high.txt`):
+
+| Levels | Joint score at `p`, at `2p` | Size | Time | Decompression, over libzstd's own frames | Worst kind at `p` |
+|---|---|---|---|---|---|
+| 1 to 8 | 0.990, 0.980 | 1.001 | 0.999 | 0.894 of before | `genomic`, `csv`, 1.000 |
+| 9 to 15 | 0.986, 0.982 | 0.989 | 1.030 | 0.921 of before | `json`, 0.995 |
+| 16 to 22 | 0.998, 0.996 | 0.999 | 1.005 | 0.970 of before | `image`, 1.000 |
+
+- Over libzstd 1.5.7 the joint score is 0.995 → 0.984 at levels 1 to 15 and 0.995 → 0.992 at 16 to 22, and its decoder takes 1.005 and 0.984 of the time that it takes for its own frames. Level 5 alone is above 1 (1.001).
+- **The gain in decompression is that of a few kinds.** `compressed` takes 0.35 to 0.38 of the time, `database` 0.69 to 0.75, `large` and `table` 0.87 to 0.92. Without `compressed` the mean is 0.955 at 1 to 8 and 0.980 at 9 to 15; at 1 to 8 the other kinds
+  don't change. At 9 to 15 `genomic`, `csv`, `arm64` and `x86` take 7, 6, 4 and 3% longer, for 1.3 to 3.2% less size.
+- Without `compressed`, `genomic` and `image` the joint score at `p` is 0.996, 0.988 and 0.998 of before; without `compressed` alone 0.996 at 1 to 8 and 0.989 at 9 to 15. So no group rests on these kinds.
+- More of the gain was kept than expected. `validation5` is used up by this look.
+
 ## Changes to these rules
 
 - **2026-12-23, before any tuning: same-output speedups come first** (the user's suggestion).
@@ -1490,3 +1920,10 @@ The tables and plots are in the README and in `final.md`.
     Limit 1: `tune.py round3-end round3-covered --levels 1,…,9 --validation`, the row `all` of the change in score, against 1.5.7. Limits 2 and 3: `whole.py 5,6,7,8,9 prefetch-end round3-end
     round3-covered --retest`; the means of limit 2 are over files and the five levels, not over kinds; a build's time is the geometric mean of the best times of three fresh copies. The two
     commands are one look.
+- **2026-12-25, after phase 12's look: the joint score replaces the limit of 3% on decompression**, on the user's word that decompression speed matters at least as
+  much as compression speed. Its definition is in phase 15. The limit was a veto that ignored how much smaller the output got, and
+  said nothing about a change that makes decompression faster.
+- **2026-12-25, after phase 15's baseline, before any change made for it was scored: the joint score's price is one per level, the same for all files.** A file's own slope jumps at the corners of
+  its curve (from 0.13 to 2.11 for one CSV file with the same bytes in both builds). So `p` is now read off the mean curve of development: 0.19 at level 1, 0.10 at 2, 0.07 at 3 to 8 and 0.05 from 9 to 22.
+  The idea stays (the larger of the average price and the local one). Phase 12's levels have the lowest price either way, and at 0.05 for every file it passed too. The
+  decoder stays libzstd 1.5.7's: 1.6.0's takes 0.94 of its time on both sides, and the ratio moves by under 1%.

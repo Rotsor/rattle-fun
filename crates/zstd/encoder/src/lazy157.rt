@@ -22,7 +22,7 @@
 //! 8 positions ahead, and reads a tag. What is found is the same.
 
 use crate::fast::{append, catch_up, checked, extend, hash, kept, read32, read64, same4};
-use crate::fresh::zeros;
+use crate::fresh::{bytes, zeros};
 use crate::lazy::{count_first, find_in_tree, high, low32, Tables, LARGE};
 use crate::matches::value_of;
 use crate::renumber::reduce;
@@ -109,7 +109,7 @@ impl Finder {
         Finder {
             width,
             table: zeros((1 << hlog) * width),
-            tags: vec![0; (1 << hlog) * width],
+            tags: bytes((1 << hlog) * width),
             chain: zeros(1 << clog),
             mask: (1 << clog) - 1,
             trees: Tables::new(1, 1, key, wlog, 0),

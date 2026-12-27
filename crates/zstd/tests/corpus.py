@@ -7,13 +7,18 @@ Usage, from crates/:
     python3 -I zstd/tests/corpus.py --list     # the corpus by set and kind, from the manifest
     python3 -I zstd/tests/corpus.py --final    # THE TEST SET. Once, after the design is frozen
 
-    python3 -I zstd/tests/corpus.py --compare  # how much each file of validation3 shares with the others
+    python3 -I zstd/tests/corpus.py --compare  # how much each file of validation5 shares with the other sets
 
 The files go to `rattle-fun/corpus/` (`--to`): `downloads/` as they came, `development/KIND/NAME`,
-`validation/KIND/NAME`, `validation2/KIND/NAME`, `validation3/KIND/NAME`, and `manifest.json` with each
+`validation/KIND/NAME`, `validation2/KIND/NAME`, `validation3/KIND/NAME`, `validation4/KIND/NAME`,
+`validation5/KIND/NAME`, and `manifest.json` with each
 file's kind, set, source, size and SHA-256. Since phase 9 of TUNING.md, `validation` is the second half of
 the development files, under its old name. `validation2` was the validation set of phases 9 and 10, and
-`validation3` is the one of the retest after them.
+`validation3` is the one of the retest after them. `validation4` was for the first look after the
+final test (phases 11 and 12), and `validation5` is sealed for a look after it. Since 2026-12-25
+development has two kinds more, `table` and `large`, all of whose files are new:
+`tune.py NAME --kinds` with the thirteen of `OLD_KINDS` leaves them out, and with `--half 1` too
+it takes just the files that `--half 1` took before.
 
 Each download has a URL of a fixed version where the site has one, and `corpus.lock.json`, next to
 this script, has the SHA-256 of each download and each file made from it. Anything else is an
@@ -112,9 +117,42 @@ OPENCV = github("opencv/opencv", "3b97711e5f3006badbf7a6bd03fc7fc9f192571b") + "
 LIBTIFF = "https://download.osgeo.org/libtiff/pics-3.8.0.tar.gz"
 EBI = "https://ftp.ebi.ac.uk/pub/databases/"
 TERRAIN = "https://s3.amazonaws.com/elevation-tiles-prod/skadi/"
+IRS = "https://www.irs.gov/pub/irs-soi/"
+NCES = "https://nces.ed.gov/programs/digest/d15/tables/xls/"
+EIA861 = "https://www.eia.gov/electricity/data/eia861/archive/zip/f86110.zip"
+GLOBALVOICES = "https://object.pouta.csc.fi/OPUS-GlobalVoices/v2018q4/moses/"
+NGINX = "https://nginx.org/download/nginx-1.24.0.tar.gz"
+RDATASETS = github("vincentarelbundock/Rdatasets", "1dcc2bf5f955cc1224a3e1307256e1fe86b68dae") + "csv/"
+GDP = github("datasets/gdp", "f25fd68097e2e0e7503b4395e1a3d459f3835320") + "data/"
+LNAV = github("tstack/lnav", "f323ad4a3a20af800dec7e84d3a27d627bb14c10") + "test/"
+SQLITE_DOCS = "https://www.sqlite.org/2023/sqlite-doc-3440200.zip"
+JAVADOC = "https://repo1.maven.org/maven2/org/apache/commons/commons-lang3/3.14.0/commons-lang3-3.14.0-javadoc.jar"
+EPUB3 = github("IDPF/epub3-samples", "7651e2002b631e6577fadf7e9e0692fa6efb8746") + "30/"
+SKIA = "https://api.nuget.org/v3-flatcontainer/skiasharp.nativeassets.win32/2.88.6/skiasharp.nativeassets.win32.2.88.6.nupkg"
+JACKCESS = github("jahlborn/jackcess", "be0a2139b087a227d14cafd4ea231306a5a3a862") + "src/test/data/"
+TRIMESH = github("mikedh/trimesh", "87548dfe8c31cc4d084ebb75873c43290f2bddf4") + "models/"
+PILLOW = github("python-pillow/Pillow", "40b3f6af4269472d6b18b181d7c5d6b9848951ed") + "Tests/images/"
+ZIKA = github("nextstrain/zika-tutorial", "4d8c89e325658173fed12d440dfbbe9a99b0ccb2")
+FLYBASE = "https://s3ftp.flybase.org/releases/FB2023_05/dmel_r6.54/"
+INFOPANKKI = "https://object.pouta.csc.fi/OPUS-infopankki/v1/moses/en-ru.txt.zip"
+TOMCAT = "https://archive.apache.org/dist/tomcat/tomcat-9/v9.0.83/src/apache-tomcat-9.0.83-src.tar.gz"
+OPSD = "https://data.open-power-system-data.org/"
+FILEBEAT = github("elastic/beats", "ab58bbdce1c3be824abf461c1898d50c52918fce") + "filebeat/module/"
+MTOOLS = github("rueckstiess/mtools", "154cf304349643edf2dfa0d5c816cbb21ec57b08") + "mtools/test/logfiles/"
+LIBGIT2 = "https://api.nuget.org/v3-flatcontainer/libgit2sharp.nativebinaries/2.0.320/libgit2sharp.nativebinaries.2.0.320.nupkg"
+OBSPY = github("obspy/obspy", "9079f60ba41869db6b497561047cf3b4530e13c1") + "obspy/"
+POI = github("apache/poi", "4d758475a9c63935eebb7f3bc45cb5fa44441f52") + "test-data/spreadsheet/"
+ASSIMP = github("assimp/assimp", "b4af70c194cb7a8d35a3f32e8fe464c28e9a6809") + "test/models/"
+VIPS = github("libvips/libvips", "e5f525ece33bbb5fc17f7d8f45ae2a032281e5e8") + "test/test-suite/images/"
+TOMATO = "https://solgenomics.net/ftp/tomato_genome/annotation/ITAG4.0_release/"
+BIOPERL = github("bioperl/bioperl-live", "fe498c9435200b41d6cfe3b61f2fccdfec5ce002") + "t/data/"
+GODOT = github("godotengine/godot-docs", "a272665d44635ec24da0d73835198b3273c58053")
 
 K, M = 1000, 1000 * 1000
-D, V, W, X = "development", "validation", "validation2", "validation3"
+D, V, W, X, Y, Z = "development", "validation", "validation2", "validation3", "validation4", "validation5"
+
+# Development's kinds before 2026-12-25: `tune.py NAME --kinds` with these gives scores to compare with older ones, as `--list` says
+OLD_KINDS = "arm64,compressed,csv,database,genomic,image,json,logs,markup,numeric,prose,source,x86"
 
 # (set, kind, name, source, url, how, (offset, length) or None for the whole file). `how` is None
 # for the file as downloaded, or how to get a part out: see `extract`. Lengths cut long files, so
@@ -193,6 +231,18 @@ FILES = [
     (D, "compressed", "python-docs.zip", "Python documentation", PYDOC, None, (4 * M, 2 * M)),
     (D, "compressed", "example.jpg", "Wikimedia Commons", "https://upload.wikimedia.org/wikipedia/commons/a/a9/Example.jpg", None, None),
     (D, "compressed", "coreutils.deb.60k", "Debian coreutils", DEBIAN + "c/coreutils/coreutils_9.1-1_amd64.deb", None, (1 * M, 60 * K)),
+
+    # ---- development's additions of 2026-12-25, for causes that none of its files showed: tables of cells or structs of a
+    # fixed width, and files of more than 8 MB. They are the only ones of these two kinds in development, so that a score
+    # without them is one of the other thirteen (`OLD_KINDS`)
+    (D, "table", "migration-texas.xls", "IRS", IRS + "county0910.zip", "zip:co0910iTX.xls", None),
+    (D, "table", "income-by-state.xls", "IRS", IRS + "08in54cm.xls", None, None),
+    (D, "table", "country-risk.xls", "Damodaran", "https://pages.stern.nyu.edu/~adamodar/pc/archives/ctryprem15.xls", None, None),
+    (D, "table", "zipcodes.sas7bdat", "IRS", IRS + "zipcode08.zip", "zip:zipcode08.sas7bdat", (0, 6 * M)),
+    (D, "table", "flight.ulg", "PX4", github("PX4/pyulog", "07efc5ba91eea280fa48b6f8a061c9512c7b5c2b") + "test/sample.ulg", None, None),
+    (D, "large", "freedoom2.wad", "Freedoom", "https://github.com/freedoom/freedoom/releases/download/v0.12.1/freedoom-0.12.1.zip",
+     "zip:freedoom-0.12.1/freedoom2.wad", None),
+    (D, "large", "glibc.tar", "glibc", "https://ftp.gnu.org/gnu/glibc/glibc-2.38.tar.gz", "gunzip", (0, 32 * M)),
 
     # ---- validation: new examples of eight of these kinds
     (V, "prose", "europarl.bg.txt", "Europarl", EUROPARL, "tar:europarl-v7.bg-en.bg", (0, 4 * M)),
@@ -443,6 +493,222 @@ FILES = [
     (X, "genomic", "rfam.sto", "EMBL-EBI", EBI + "Rfam/14.9/Rfam.seed.gz", "gunzip", (10 * M, 4 * M)),
     (X, "genomic", "1aon.pdb", "RCSB PDB", "https://files.rcsb.org/download/1AON.pdb", None, None),
     (X, "genomic", "mitochondrion.fa", "minimap2", github("lh3/minimap2", "9bbf994c25831ff695311eef91ea9c4f73dff214") + "test/MT-human.fa", None, None),
+
+    # ---- validation4, for the first look after the final test: the same kinds and development's two new ones, from other sources again.
+    # 36 of its 78 files are under 256 KB, and each kind but `large` has some
+    (Y, "prose", "globalvoices.ar.txt", "Global Voices (OPUS)", GLOBALVOICES + "ar-en.txt.zip", "zip:GlobalVoices.ar-en.ar", (0, 4 * M)),
+    (Y, "prose", "globalvoices.150k.sw.txt", "Global Voices (OPUS)", GLOBALVOICES + "en-sw.txt.zip", "zip:GlobalVoices.en-sw.sw", (1 * M, 150 * K)),
+    (Y, "prose", "command-line.zh.md", "The Art of Command Line", github("jlevy/the-art-of-command-line", "6b50745d2e788add2e8f1ed29010e72659a9a074") + "README-zh.md", None, None),
+    (Y, "prose", "lifetimes.md", "The Rust book", github("rust-lang/book", "0dc9b6b273e51160f839868c1b8287a4e4221cec") + "src/ch10-03-lifetime-syntax.md", None, None),
+
+    (Y, "source", "nginx.tar", "nginx", NGINX, "gunzip", (0, 6 * M)),
+    (Y, "source", "vue.js", "Vue", "https://cdn.jsdelivr.net/npm/vue@3.3.9/dist/vue.global.js", None, None),
+    (Y, "source", "lodash.min.js", "Lodash", "https://cdn.jsdelivr.net/npm/lodash@4.17.21/lodash.min.js", None, None),
+    (Y, "source", "sort.jl", "Julia", "https://raw.githubusercontent.com/JuliaLang/julia/v1.10.0/base/sort.jl", None, None),
+    (Y, "source", "models.py", "Requests", github("psf/requests", "76dfda3dbbe33933fa68700320ad889a3b97aa6a") + "src/requests/models.py", None, None),
+
+    (Y, "json", "stripe.json", "Stripe OpenAPI", github("stripe/openapi", "2b75040c793dde22a3382eed6054a4bdbcf6e028") + "openapi/spec3.json", None, (0, 4 * M)),
+    (Y, "json", "package-lock.json", "npm", github("npm/cli", "7acc37758c66bd6c7fb04d80e21b61c2e886a71a") + "package-lock.json", None, None),
+    (Y, "json", "pivot-tables.ipynb", "Python Data Science Handbook", github("jakevdp/PythonDataScienceHandbook", "d66231454ef753818dc9213c9b5942e067266966")
+     + "notebooks/03.09-Pivot-Tables.ipynb", None, None),
+    (Y, "json", "wikidata-p633.json", "OpenRefine tests", github("OpenRefine/OpenRefine", "4805d807847a43a0d4b5304fd4b3701cb83ce416")
+     + "extensions/wikibase/tests/data/entitycache/entitycache-P633.json", None, None),
+
+    (Y, "csv", "drought.csv", "TidyTuesday", github("rfordatascience/tidytuesday", "8383fa7db0259757228a67dbe7847a4df3fc64ad") + "data/2022/2022-06-14/drought.csv", None, (0, 4 * M)),
+    (Y, "csv", "gdp.csv", "Datasets: GDP", GDP + "gdp.csv", None, None),
+    (Y, "csv", "houses.csv", "Rdatasets", RDATASETS + "ggplot2/txhousing.csv", None, None),
+    (Y, "csv", "quarrels.csv", "Rdatasets", RDATASETS + "HistData/Quarrels.csv", None, None),
+    (Y, "csv", "top-economies.csv", "Datasets: GDP", GDP + "top-economies.csv", None, None),
+
+    # events of Windows, as JSON and in their own binary format, both from machines set up for this
+    (Y, "logs", "sysmon.json", "OTRF Security Datasets", github("OTRF/Security-Datasets", "d9d40ef123d2c87d5d3df28c96bcab4f0faccc87")
+     + "datasets/atomic/windows/lateral_movement/host/empire_shell_dcerpc_smb_service_dll_hijack.zip",
+     "zip:empire_shell_dcerpc_smb_service_dll_hijack_2020-09-21232839.json", (0, 4 * M)),
+    (Y, "logs", "sysmon.evtx", "EVTX attack samples", github("sbousseaden/EVTX-ATTACK-SAMPLES", "4ceed2f4706daf601c212a8f91c113dd85349a2c")
+     + "AutomatedTestingTools/PanacheSysmon_vs_AtomicRedTeam01.evtx", None, None),
+    (Y, "logs", "build-gsl.log", "Debian build logs", "https://buildd.debian.org/status/fetch.php?pkg=gsl&arch=arm64&ver=2.8%2Bdfsg-5&stamp=1730830858&raw=1", None, None),
+    (Y, "logs", "dmesg.log", "lnav", LNAV + "logfile_dmesg.0", None, None),
+    (Y, "logs", "xorg.log", "lnav", LNAV + "Xorg.log.0", None, None),
+
+    (Y, "markup", "linear-algebra.xhtml", "EPUB 3 samples", EPUB3 + "linear-algebra/EPUB/xhtml/fcla-xml-2.30li58.xhtml", None, None),
+    (Y, "markup", "string-utils.html", "Apache Commons Lang", JAVADOC, "zip:org/apache/commons/lang3/StringUtils.html", None),
+    (Y, "markup", "lang-createtable.html", "SQLite documentation", SQLITE_DOCS, "zip:sqlite-doc-3440200/lang_createtable.html", None),
+    (Y, "markup", "lang-vacuum.html", "SQLite documentation", SQLITE_DOCS, "zip:sqlite-doc-3440200/lang_vacuum.html", None),
+    (Y, "markup", "char-utils.html", "Apache Commons Lang", JAVADOC, "zip:org/apache/commons/lang3/CharUtils.html", None),
+
+    (Y, "x86", "emacs", "Debian emacs", DEBIAN + "e/emacs/emacs-nox_28.2+1-15_amd64.deb", "deb:./usr/bin/emacs-nox", (0, 5 * M)),
+    (Y, "x86", "skia.dll", "SkiaSharp", SKIA, "zip:runtimes/win-x86/native/libSkiaSharp.dll", (0, 4 * M)),
+    (Y, "x86", "make", "Debian make", DEBIAN + "m/make-dfsg/make_4.3-4.1_amd64.deb", "deb:./usr/bin/make", None),
+    (Y, "x86", "gzip", "Debian gzip", DEBIAN + "g/gzip/gzip_1.12-1_amd64.deb", "deb:./bin/gzip", None),
+    (Y, "x86", "time", "Debian time", DEBIAN + "t/time/time_1.9-0.2_amd64.deb", "deb:./usr/bin/time", None),
+
+    # arm64, but 32-bit ARM's cpio and MIPS's screen
+    (Y, "arm64", "mariadbd.arm64", "Debian mariadb", DEBIAN + "m/mariadb/mariadb-server-core_10.11.4-1~deb12u1_arm64.deb", "deb:./usr/sbin/mariadbd", (0, 5 * M)),
+    (Y, "arm64", "wget.arm64", "Debian wget", DEBIAN + "w/wget/wget_1.21.3-1+b1_arm64.deb", "deb:./usr/bin/wget", None),
+    (Y, "arm64", "screen.mips64el", "Debian screen", DEBIAN + "s/screen/screen_4.9.0-4_mips64el.deb", "deb:./usr/bin/screen", None),
+    (Y, "arm64", "patch.arm64", "Debian patch", DEBIAN + "p/patch/patch_2.7.6-7_arm64.deb", "deb:./usr/bin/patch", None),
+    (Y, "arm64", "cpio.armhf", "Debian cpio", DEBIAN + "c/cpio/cpio_2.13+dfsg-7.1_armhf.deb", "deb:./bin/cpio", None),
+    (Y, "arm64", "bc.arm64", "Debian bc", DEBIAN + "b/bc/bc_1.07.1-3_arm64.deb", "deb:./usr/bin/bc", None),
+
+    (Y, "database", "murder-mystery.sqlite", "SQL Murder Mystery", github("NUKnightLab/sql-mysteries", "a7aa22701bd41b24e905be387fb17326db982df9") + "sql-murder-mystery.db", None, None),
+    (Y, "database", "index-codes.mdb", "Jackcess tests", JACKCESS + "V1997/testIndexCodesV1997.mdb", None, None),
+    (Y, "database", "spatialite.sqlite", "Datasette tests", github("simonw/datasette", "fa8ff0888421c6a68da33ac223072d0afbbc7462") + "tests/spatialite.db", None, None),
+    (Y, "database", "test2.mdb", "Jackcess tests", JACKCESS + "V1997/test2V1997.mdb", None, None),
+    (Y, "database", "dictionary.rdb", "redis-rdb-tools", github("sripathikrishnan/redis-rdb-tools", "548b11ec3c81a603f5b321228d07a61a0b940159") + "tests/dumps/dictionary.rdb", None, None),
+
+    # weights as 32-bit floats and in a file for llama.cpp, seismic traces in IBM's floats, 16-bit speech
+    (Y, "numeric", "whisper.float32", "Whisper", HF + "openai/whisper-tiny/resolve/169d4a4341b33bc18d8881c4b69c2e104e1cc0af/model.safetensors", None, (60 * M, 3 * M)),
+    (Y, "numeric", "stories260k.gguf", "TinyLlamas", HF + "ggml-org/models/resolve/499bc8821c6b12b4e53c5bffcb21ec206f212d81/tinyllamas/stories260K.gguf", None, None),
+    (Y, "numeric", "traces.sgy", "segyio", github("equinor/segyio", "4b914fffeb11905953ab5ad9c989152dd2e1ee6f") + "test-data/multiformats/Format1msb.sgy", None, None),
+    (Y, "numeric", "speech.wav", "CMU ARCTIC", "http://www.festvox.org/cmu_arctic/cmu_arctic/cmu_us_bdl_arctic/wav/arctic_a0001.wav", None, None),
+
+    # BIFF, a catalogue of stars (32 bytes each), triangles (50 bytes each), captured packets
+    (Y, "table", "utilities.xls", "EIA", EIA861, "zip:file4_2010.xls", None),
+    (Y, "table", "demand.xls", "EIA", EIA861, "zip:file3_2010.xls", None),
+    (Y, "table", "utilities-6.xls", "EIA", EIA861, "zip:file6_2010.xls", None),
+    (Y, "table", "colleges.xls", "NCES", NCES + "tabn302.60.xls", None, None),
+    (Y, "table", "enrollment.xls", "NCES", NCES + "tabn203.20.xls", None, None),
+    (Y, "table", "bright-stars.bin", "Harvard star catalogues", "http://tdc-www.harvard.edu/catalogs/BSC5", None, None),
+    (Y, "table", "counter.stl", "trimesh", TRIMESH + "counter.unitsmm.STL", None, None),
+    (Y, "table", "plate.stl", "trimesh", TRIMESH + "plate_holes.STL", None, None),
+    (Y, "table", "arp.pcap", "tcpdump", github("the-tcpdump-group/tcpdump", "e78fd37cfe9da91ddf48a634e98f8a6e82f7d7f3") + "tests/arp-oobr.pcap", None, None),
+
+    (Y, "compressed", "nginx.tar.gz", "nginx", NGINX, None, None),
+    (Y, "compressed", "soundtrack.mp3", "EPUB 3 samples", EPUB3 + "cc-shared-culture/EPUB/audio/asharedculture_soundtrack.mp3", None, (0, 1 * M)),
+    (Y, "compressed", "junit.jar", "JUnit", "https://repo1.maven.org/maven2/org/junit/jupiter/junit-jupiter-api/5.10.1/junit-jupiter-api-5.10.1.jar", None, None),
+    (Y, "compressed", "icons.woff2", "Bootstrap Icons", "https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.2/font/fonts/bootstrap-icons.woff2", None, None),
+
+    # clothes in grey, a template of brains (NIfTI), bacteria (TIFF), and Pillow's test pictures
+    (Y, "image", "fashion.idx", "Fashion-MNIST", github("zalandoresearch/fashion-mnist", "b2617bb6d3ffa2e429640350f613e3291e10b141") + "data/fashion/t10k-images-idx3-ubyte.gz", "gunzip", (0, 2 * M)),
+    (Y, "image", "mni152.nii", "NiiVue images", github("neurolabusc/niivue-images", "87579783591ae33603452ba48f1e20cc80a860f6") + "mni152.nii.gz", "gunzip", (0, 4 * M)),
+    (Y, "image", "bacteria.tif", "imageio", github("imageio/imageio-binaries", "f8f64710ea88e7e4a352c0f7d8c0deac9f5fd685") + "images/bacterial_colony.tif", None, None),
+    (Y, "image", "tv16.sgi", "Pillow tests", PILLOW + "tv16.sgi", None, None),
+    (Y, "image", "hopper.bmp", "Pillow tests", PILLOW + "hopper.bmp", None, None),
+
+    (Y, "genomic", "fly.gtf", "FlyBase", FLYBASE + "gtf/dmel-all-r6.54.gtf.gz", "gunzip", (0, 4 * M)),
+    (Y, "genomic", "zika.fa", "Nextstrain", ZIKA + "data/sequences.fasta", None, None),
+    (Y, "genomic", "kinase.hmm", "HMMER", github("EddyRivasLab/hmmer", "9acd8b6758a0ca5d21db6d167e0277484341929b") + "tutorial/Pkinase.hmm", None, None),
+    (Y, "genomic", "transcript.gff", "BCFtools", github("samtools/bcftools", "f4795bde7672b958f30228061de0ce23a916b1f6") + "test/csq/ENST00000000000/ENST00000000000.gff", None, None),
+    (Y, "genomic", "zika.gb", "Nextstrain", ZIKA + "config/zika_outgroup.gb", None, None),
+
+    # 8 to 64 MB: XML, a library of C++, source, a table of stars, a genome, the orbits of planets (64-bit floats), and an index for
+    # full-text search
+    (Y, "large", "unicode.xml", "Unicode Character Database", "https://www.unicode.org/Public/15.1.0/ucdxml/ucd.nounihan.flat.zip", "zip:ucd.nounihan.flat.xml", None),
+    (Y, "large", "libwebkit2gtk.so", "Debian webkit2gtk", DEBIAN + "w/webkit2gtk/libwebkit2gtk-4.0-37_2.42.2-1~deb12u1_amd64.deb",
+     "deb:./usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.0.so.37.67.5", (0, 40 * M)),
+    (Y, "large", "ruby.tar", "Ruby", "https://cache.ruby-lang.org/pub/ruby/3.2/ruby-3.2.2.tar.gz", "gunzip", (0, 32 * M)),
+    (Y, "large", "stars.csv", "HYG database", github("astronexus/HYG-Database", "c7f7f883fe678cc7680169a50ccd7dcc49b060ce") + "hyg/CURRENT/hygdata_v41.csv", None, None),
+    (Y, "large", "fly.fa", "FlyBase", FLYBASE + "fasta/dmel-all-chromosome-r6.54.fasta.gz", "gunzip", (0, 16 * M)),
+    (Y, "large", "planets.bsp", "JPL NAIF", "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/spk/planets/de432s.bsp", None, None),
+    (Y, "large", "search.sqlite", "SQLite documentation", SQLITE_DOCS, "zip:sqlite-doc-3440200/search.d/search.db", None),
+
+    # ---- validation5, sealed, for a look after validation4's: the same fifteen kinds, from other sources again
+    (Z, "prose", "infopankki.ru.txt", "Infopankki (OPUS)", INFOPANKKI, "zip:infopankki.en-ru.ru", (0, 4 * M)),
+    (Z, "prose", "medicines.150k.el.txt", "EMEA (OPUS)", "https://object.pouta.csc.fi/OPUS-EMEA/v3/moses/el-en.txt.zip", "zip:EMEA.el-en.el", (60 * M, 150 * K)),
+    (Z, "prose", "commonmark-spec.txt", "CommonMark", github("commonmark/commonmark-spec", "8a5f7646e9f67c3004f023d262b3e6b596afc2ed") + "spec.txt", None, None),
+    (Z, "prose", "containers.md", "The Turing Way", github("the-turing-way/the-turing-way", "abfcc286b9b66694695a81002b88ae1a7b574f39")
+     + "book/website/reproducible-research/renv/renv-containers.md", None, None),
+
+    # Java, OCaml, Zig, JavaScript without its spaces, Clojure
+    (Z, "source", "tomcat.tar", "Apache Tomcat", TOMCAT, "gunzip", (12 * M, 6 * M)),
+    (Z, "source", "echarts.min.js", "Apache ECharts", "https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js", None, None),
+    (Z, "source", "typecore.ml", "OCaml", github("ocaml/ocaml", "5717a14d0e3dc2b0e41ab94b82977d5761f70ea2") + "typing/typecore.ml", None, None),
+    (Z, "source", "array-list.zig", "Zig", github("ziglang/zig", "67709b638224ac03820226c6744d8b6ead59184c") + "lib/std/array_list.zig", None, None),
+    (Z, "source", "set.clj", "Clojure", github("clojure/clojure", "ce55092f2b2f5481d25cff6205470c1335760ef6") + "src/clj/clojure/set.clj", None, None),
+
+    (Z, "json", "compute-api.json", "Google API client for Go", github("googleapis/google-api-go-client", "e0f566e061fdf8ff5063e01b4aee31e142d91ab1")
+     + "compute/v1/compute-api.json", None, (0, 4 * M)),
+    (Z, "json", "node-exporter.json", "rfmoz/grafana-dashboards", github("rfmoz/grafana-dashboards", "379822b9c49a10a3d42c3eec5ed8e6b24271c7bc")
+     + "prometheus/node-exporter-full.json", None, None),
+    (Z, "json", "elements.json", "Periodic Table JSON", github("Bowserinator/Periodic-Table-JSON", "a4859536499c2cb7ddf2666d8273e4ec98084d0a") + "PeriodicTableJSON.json", None, None),
+    (Z, "json", "animation.json", "Lottie", github("airbnb/lottie-web", "bede03d25d232826e0c9dca1733d542d8a7754fb") + "demo/adrock/data.json", None, None),
+    (Z, "json", "messages.hi.json", "Mastodon", github("mastodon/mastodon", "aa681189f3ef03f319cdb8674c3bdb623f6da4f1") + "app/javascript/mastodon/locales/hi.json", None, None),
+
+    (Z, "csv", "runways.csv", "OurAirports", github("davidmegginson/ourairports-data", "0923161ce2b82aa6eb3f6342c404ecd1ea5d0874") + "runways.csv", None, (0, 4 * M)),
+    (Z, "csv", "power-plants.csv", "Open Power System Data", OPSD + "conventional_power_plants/2020-10-01/conventional_power_plants_EU.csv", None, None),
+    (Z, "csv", "gapminder.tsv", "Gapminder", github("jennybc/gapminder", "391b5a40d3574c3b89d889dd7d72f7f3fdb4a70c") + "inst/extdata/gapminder.tsv", None, None),
+    (Z, "csv", "penguins.csv", "Palmer penguins", github("allisonhorst/palmerpenguins", "8957207b78d6ccd1b4654a9dd9c9041b657478ab") + "inst/extdata/penguins_raw.csv", None, None),
+    (Z, "csv", "macrodata.csv", "statsmodels", github("statsmodels/statsmodels", "aca552d77a1f04e6b1a406140baa81d8cbe3647f") + "statsmodels/datasets/macrodata/macrodata.csv", None, None),
+
+    (Z, "logs", "gc.log", "GCToolKit test data", github("microsoft/gctoolkit-testdata", "e46acd9470fe03f63470174f76386328cf6db836") + "gctoolkit-gclogs/streaming/gc.log", None, (0, 4 * M)),
+    (Z, "logs", "redis.log", "Filebeat tests", FILEBEAT + "redis/log/test/redis-debian-1.2.6.log", None, None),
+    (Z, "logs", "mongod.log", "mtools tests", MTOOLS + "mongod_4.0.10_slowdns.log", None, None),
+    (Z, "logs", "mongod-shard.log", "mtools tests", MTOOLS + "sharding_360_shard.log", None, None),
+    (Z, "logs", "elasticsearch.log", "Filebeat tests", FILEBEAT + "elasticsearch/server/test/test.log", None, None),
+
+    # RDF, messages of drones, HTML made by Haddock, TeX, a flag as SVG, roff
+    (Z, "markup", "schemaorg.rdf", "Schema.org", github("schemaorg/schemaorg", "c302e440e62f159efed38987b74f716de77ec078") + "data/releases/28.0/schemaorg-all-https.rdf", None, None),
+    (Z, "markup", "mavlink.xml", "MAVLink", github("mavlink/mavlink", "7f40b8ce41941cd35f0b58075f7d5121e637dfb0") + "message_definitions/v1.0/common.xml", None, None),
+    (Z, "markup", "data-map.html", "containers (Haskell)", "https://hackage.haskell.org/package/containers-0.6.7/docs/Data-Map-Internal.html", None, None),
+    (Z, "markup", "reals.tex", "The HoTT book", github("HoTT/book", "578b85cc8d586b1677ec4335148adeb443057d24") + "reals.tex", None, None),
+    (Z, "markup", "mexico.svg", "flag-icons", github("lipis/flag-icons", "a5c42303493da4afb43613011795c7910e115e0e") + "flags/4x3/mx.svg", None, None),
+    (Z, "markup", "open.2", "Linux man-pages", github("mkerrisk/man-pages", "ae6b221882ce71ba82fcdbe02419a225111502f0") + "man2/open.2", None, None),
+
+    # from GCC and, for macOS, Clang; the last one runs without a system
+    (Z, "x86", "qemu", "Debian qemu", DEBIAN + "q/qemu/qemu-system-x86_7.2%2Bdfsg-7%2Bdeb12u3_amd64.deb", "deb:./usr/bin/qemu-system-x86_64", (0, 5 * M)),
+    (Z, "x86", "strace", "Debian strace", DEBIAN + "s/strace/strace_6.1-0.1_amd64.deb", "deb:./usr/bin/strace", None),
+    (Z, "x86", "libgit2.dylib", "LibGit2Sharp", LIBGIT2, "zip:runtimes/osx-x64/native/libgit2-e632535.dylib", None),
+    (Z, "x86", "socat", "Debian socat", DEBIAN + "s/socat/socat_1.7.4.4-2_amd64.deb", "deb:./usr/bin/socat", None),
+    (Z, "x86", "memtest", "Debian memtest86+", DEBIAN + "m/memtest86+/memtest86%2B_6.10-4_amd64.deb", "deb:./boot/memtest86+x64.bin", None),
+
+    # arm64, but RISC-V's lsof and older 32-bit ARM's mawk
+    (Z, "arm64", "libqt5core.so", "Debian qtbase", DEBIAN + "q/qtbase-opensource-src/libqt5core5a_5.15.8%2Bdfsg-11_arm64.deb", "deb:./usr/lib/aarch64-linux-gnu/libQt5Core.so.5.15.8", (0, 5 * M)),
+    (Z, "arm64", "fish.arm64", "Debian fish", DEBIAN + "f/fish/fish_3.6.0-3.1%2Bdeb12u1_arm64.deb", "deb:./usr/bin/fish", None),
+    (Z, "arm64", "tc.arm64", "Debian iproute2", DEBIAN + "i/iproute2/iproute2_6.1.0-3_arm64.deb", "deb:./sbin/tc", None),
+    (Z, "arm64", "rsync.arm64", "Debian rsync", DEBIAN + "r/rsync/rsync_3.2.7-1_arm64.deb", "deb:./usr/bin/rsync", None),
+    (Z, "arm64", "lsof.riscv64", "Debian lsof", DEBIAN + "l/lsof/lsof_4.95.0-1_riscv64.deb", "deb:./usr/bin/lsof", None),
+    (Z, "arm64", "mawk.armel", "Debian mawk", DEBIAN + "m/mawk/mawk_1.3.4.20200120-3.1_armel.deb", "deb:./usr/bin/mawk", None),
+
+    # SQLite, MaxMind's older format, map tiles in SQLite, dBase
+    (Z, "database", "us-counties.sqlite", "Countries States Cities", github("dr5hn/countries-states-cities-database", "d324b7ad6f5021ea92f432e6112d43beedc1f5a7") + "sqlite/counties.sqlite3", None, (0, 4 * M)),
+    (Z, "database", "geoip.dat", "Debian geoip-database", DEBIAN + "g/geoip-database/geoip-database_20231212-1_all.deb", "deb:./usr/share/GeoIP/GeoIP.dat", None),
+    (Z, "database", "tiles.mbtiles", "node-mbtiles tests", github("mapbox/node-mbtiles", "03220bc2fade2ba197ea2bab9cc44033f3a0b37e") + "test/fixtures/plain_1.mbtiles", None, None),
+    (Z, "database", "block-groups.dbf", "PyShp tests", github("GeospatialPython/pyshp", "f090bef866e7d65fa64b366bfd8dcfcc2a40aa47") + "tests/shapefiles/blockgroups.dbf", None, None),
+    (Z, "database", "r-datasets.sqlite", "RSQLite", github("r-dbi/RSQLite", "285dcb4204a70f641a778f82672a8223d507e1ce") + "inst/db/datasets.sqlite", None, None),
+
+    # weights, the movement of a protein's atoms (both 32-bit floats), 16-bit speech, and a seismogram (32-bit floats)
+    (Z, "numeric", "resnet-18.float32", "ResNet-18", HF + "microsoft/resnet-18/resolve/65a5785d9156231087c481e0c7dd33a5ff6f7e3e/model.safetensors", None, (30 * M, 3 * M)),
+    (Z, "numeric", "protein.dcd", "MDAnalysis tests", github("MDAnalysis/mdanalysis", "d965de9254568acf4640c3332b9c103eb7a7a49a") + "testsuite/MDAnalysisTests/data/adk_dims.dcd", None, None),
+    (Z, "numeric", "jfk.wav", "whisper.cpp", github("ggerganov/whisper.cpp", "c331e9ca30b539cb5104150cabd654b6d6cd011c") + "samples/jfk.wav", None, None),
+    (Z, "numeric", "tremor.sac", "ObsPy tests", OBSPY + "signal/tests/data/CRLZ.HHZ.10.NZ.SAC", None, None),
+
+    # SAS's transport format, BIFF, triangles (50 bytes each), captured packets, a drone's log
+    (Z, "table", "foods.xpt", "CDC NHANES", "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2015/DataFiles/DRXFCD_I.xpt", None, None),
+    (Z, "table", "gases.xls", "Apache POI tests", POI + "57231_MixedGasReport.xls", None, None),
+    (Z, "table", "formatting.xls", "Apache POI tests", POI + "ConditionalFormattingSamples.xls", None, None),
+    (Z, "table", "printer-part.stl", "Prusa i3", github("prusa3d/Original-Prusa-i3", "529e5ad6892ce3b25015b7cca7f0481b8335a76c") + "Printed-Parts/STL/extruder-body.stl", None, None),
+    (Z, "table", "wuson.stl", "Assimp tests", ASSIMP + "STL/Wuson.stl", None, None),
+    (Z, "table", "nvme.pcapng", "Wireshark tests", github("wireshark/wireshark", "356db36dad7e3a7221ad0f1ea7a5b20673746e72") + "test/captures/nvme-tcp-admin.pcapng", None, None),
+    (Z, "table", "drone.bin", "pymavlink", github("ArduPilot/pymavlink", "ea3d17445276e8153e086ef31f92f3275f4dc964") + "tests/test.BIN", None, None),
+
+    (Z, "compressed", "tomcat.tar.gz", "Apache Tomcat", TOMCAT, None, (2 * M, 1 * M)),
+    (Z, "compressed", "zero-trust.pdf", "NIST", "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-207.pdf", None, None),
+    (Z, "compressed", "images.docx", "python-docx tests", github("python-openxml/python-docx", "e45454602b53e8e572b179ccf1c91093ec9f4ed7") + "tests/test_files/having-images.docx", None, None),
+    (Z, "compressed", "tonemap.jpg", "Godot documentation", GODOT + "tutorials/rendering/img/rendering_hdr_output_tonemap_white.jpg", None, None),
+    (Z, "compressed", "font-awesome.woff2", "Font Awesome", "https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.5.1/webfonts/fa-regular-400.woff2", None, None),
+
+    # marbles (BMP), a head by magnetic resonance (16 bits, TIFF), a nebula (16 bits, FITS), a scene of a game, and DICOM
+    (Z, "image", "marbles.bmp", "libvips tests", VIPS + "MARBLES.BMP", None, None),
+    (Z, "image", "head.tif", "ImageJ samples", "https://wsr.imagej.net/images/t1-head.zip", "zip:t1-head.tif", (4 * M, 4 * M)),
+    (Z, "image", "horsehead.fits", "Astropy tutorials", "http://data.astropy.org/tutorials/FITS-images/HorseHead.fits", None, None),
+    (Z, "image", "navmesh.ppm", "Godot documentation", GODOT + "tutorials/navigation/img/baked_navmesh.png", "png", None),
+    (Z, "image", "scan.dcm", "libvips tests", VIPS + "dicom_test_image.dcm", None, None),
+
+    (Z, "genomic", "tomato.gff", "Sol Genomics Network", TOMATO + "ITAG4.0_gene_models.gff", None, (20 * M, 4 * M)),
+    (Z, "genomic", "tree-of-life.nhx", "BioPerl tests", BIOPERL + "tol-2010-02-18.nhx", None, None),
+    (Z, "genomic", "reads.fastq", "Bowtie 2", github("BenLangmead/bowtie2", "f9d216d6246d0a99a053c31beaef948ecc4304c4") + "example/reads/reads_1.fq", None, None),
+    (Z, "genomic", "plant-mitochondrion.gb", "BioPerl tests", BIOPERL + "NC_001284.gbk", None, None),
+    (Z, "genomic", "bacterium.embl", "BioPerl tests", BIOPERL + "ECAPAH02.embl", None, None),
+    (Z, "genomic", "genes.gff3", "BioPerl tests", BIOPERL + "seqfeaturedb/test.gff3", None, None),
+
+    # 18 to 40 MB: source, machine code of C++ and Rust, a file system (ext4), JSON, a table of hours, heights of the geoid (16 bits), and genes
+    (Z, "large", "r.tar", "R", "https://cran.r-project.org/src/base/R-4/R-4.3.2.tar.gz", "gunzip", (0, 32 * M)),
+    (Z, "large", "libxul.so", "Debian firefox-esr", DEBIAN + "f/firefox-esr/firefox-esr_115.6.0esr-1~deb12u1_amd64.deb", "deb:./usr/lib/firefox-esr/libxul.so", (0, 40 * M)),
+    (Z, "large", "openwrt.ext4", "OpenWrt", "https://downloads.openwrt.org/releases/23.05.2/targets/x86/64/openwrt-23.05.2-x86-64-generic-ext4-rootfs.img.gz", "gunzip", (0, 32 * M)),
+    (Z, "large", "city-lots.json", "San Francisco city lots", github("zemirco/sf-city-lots-json", "33c27c137784a96d0fbd7f329dceda6cc7f49fa3") + "citylots.json", None, (0, 24 * M)),
+    (Z, "large", "electricity.csv", "Open Power System Data", OPSD + "time_series/2020-10-06/time_series_60min_singleindex.csv", None, (40 * M, 24 * M)),
+    (Z, "large", "geoid.pgm", "GeographicLib", "https://downloads.sourceforge.net/project/geographiclib/geoids-distrib/egm96-5.zip", "zip:geoids/egm96-5.pgm", None),
+    (Z, "large", "tomato-genes.fa", "Sol Genomics Network", TOMATO + "ITAG4.0_CDS.fasta", None, (0, 20 * M)),
 ]
 
 # The sealed test set: whole, one file per member. Nothing below is fetched without `--final`, so
@@ -677,8 +943,8 @@ def final(corpus):
     corpus.save_lock()
 
 
-def compare(corpus, manifest):
-    """For each file of `validation3`, the share of its pieces of 24 bytes that a file of another set has
+def compare(corpus, manifest, chosen):
+    """For each file of the set `chosen`, the share of its pieces of 24 bytes that a file of another set has
     too, beside the file with the most. Pieces of fewer than 6 different bytes don't count. One in
     64 is looked at, chosen by its own bytes, so both sides choose the same ones."""
     size = 24
@@ -696,9 +962,9 @@ def compare(corpus, manifest):
         with open(os.path.join(corpus.to, f["set"], f["kind"], f["name"]), "rb") as g:
             return pieces(g.read())
 
-    others = [(f, of(f)) for f in manifest if f["set"] != X]
+    others = [(f, of(f)) for f in manifest if f["set"] != chosen]
     for f in manifest:
-        if f["set"] == X:
+        if f["set"] == chosen:
             mine = of(f)
             shared, name = max((len(mine & theirs), f"{g['set']}/{g['kind']}/{g['name']}") for g, theirs in others)
             print(f"{100 * shared / max(len(mine), 1):5.1f}% of {len(mine):6}  {f['kind']}/{f['name']}: {name if shared else '-'}")
@@ -715,6 +981,7 @@ def show(manifest):
         print(f"{group:11} {kind:10} {len(files):2} files {size / 1e6:6.1f} MB, {min(f['size'] for f in files) / 1e3:.0f} KB to "
               f"{max(f['size'] for f in files) / 1e6:.2f} MB; {', '.join(sorted({f['source'] for f in files}))}")
     print(f"{len(manifest)} files, {total / 1e6:.1f} MB")
+    print(f"scores on development as before 2026-12-25: tune.py NAME --kinds {OLD_KINDS}")
 
 
 def main():
@@ -722,7 +989,8 @@ def main():
     parser.add_argument("--to", default=os.path.join(WORKSPACE, "corpus"), help="the corpus's folder")
     parser.add_argument("--pin", action="store_true", help="add new downloads and files to the lock")
     parser.add_argument("--list", action="store_true", help="only print the manifest's summary")
-    parser.add_argument("--compare", action="store_true", help="also compare the files of validation3 with the others")
+    parser.add_argument("--compare", nargs="?", const=Z, choices=(D, V, W, X, Y, Z), metavar="SET",
+                        help="also compare the files of a set (validation5) with the other sets'")
     parser.add_argument("--final", action="store_true",
                         help="fetch the sealed test set. Only once the code is frozen: see TUNING.md")
     args = parser.parse_args()
@@ -738,7 +1006,7 @@ def main():
         manifest = build(corpus)
         show(manifest)
         if args.compare:
-            compare(corpus, manifest)
+            compare(corpus, manifest, args.compare)
     finally:
         if args.pin:
             corpus.save_lock()

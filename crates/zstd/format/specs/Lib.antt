@@ -14,3 +14,6 @@ pub mod Xxhash
 -- Lemmas about the parsers: what they give and leave, `Takes`, and `Looping`, the invariant of a
 -- `loop`. They are here so that other crates may use them.
 pub mod Parsing
+-- What the faster loops promise each other
+pub mod Words
+pub mod Fused

@@ -4,6 +4,9 @@ mod Block {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌, ◌≤◌
 use Rattle.format.crate.needs {𝓁} as needs
 from Rattle.format.crate.proofs.Literals {𝓁} use takes-literals
+from Rattle.format.specs.Fused use gave as gave_all
+from Rattle.format.specs.Sequences use Tables, execute, sequences
+from Rattle.format.specs.Huffman use Code
 from Rattle.format.specs.Parsing use failed, gave
 from Rattle.format.crate.proofs.Sequences {𝓁} use no_longer
 from Rattle.format.specs.Block use State
@@ -21,11 +24,27 @@ pair-none : {A B : Type 0} {r : Option A} {b : B} → r ≡ none → pair r b �
 unfolding pair
 pair-none {b = b} is = ap (λ o. pair o b) is
 
-sets-map : {B C : Type 0} (f : B → C) (r : Option (Unit {0})) (b : B) {d : Option B}
-    → r sets b ≡ d → r sets f b ≡ with d (λ x. some (f x))
+-- what the sequences leave, with the tree that they pass on
+states-joined : {S : Type 0} (x : Option (S × Tables)) (F : S → Option (List ℕ × List ℕ)) (r : Option (Unit {0}))
+      {tree : Option Code} {tables : Tables} {recent out : List ℕ}
+    → gave_all r tables recent out ≡ with x (λ found. with (F found.0) λ done. some ((found.1, done.1), done.0))
+    → ◌sets◌ {B = State × List ℕ} r ((tree, tables, recent), out) ≡ with x (λ found. with (F found.0) λ done. some ((tree, found.1, done.1), done.0))
 unfolding ◌sets◌ with
-sets-map f none b h = rw (← h) refl
-sets-map f (some u) b h = rw (← h) refl
+states-joined {S = S} x F r {tree} {tables} {recent} {out} is = left r ∙ ap onto is ∙ right x
+  where
+    onto : Option ((Tables × List ℕ) × List ℕ) → Option (State × List ℕ)
+    onto o = with o λ p. some ((tree, p.0.0, p.0.1), p.1)
+    left : (r : Option (Unit {0})) → ◌sets◌ {B = State × List ℕ} r ((tree, tables, recent), out) ≡ onto (gave_all r tables recent out)
+    left none = refl
+    left (some u) = refl
+    inner : (o : Option (List ℕ × List ℕ)) (t : Tables)
+        → onto (with o λ done. some ((t, done.1), done.0)) ≡ with o λ done. some ((tree, t, done.1), done.0)
+    inner none t = refl
+    inner (some d) t = refl
+    right : (x : Option (S × Tables)) → onto (with x (λ found. with (F found.0) λ done. some ((found.1, done.1), done.0)))
+        ≡ with x (λ found. with (F found.0) λ done. some ((tree, found.1, done.1), done.0))
+    right none = refl
+    right (some f) = inner (F f.0) f.1
 
 mod _ where
   unfolding ◌sets◌ and_then with
@@ -35,23 +54,16 @@ mod _ where
       let fail = failed known.literals-literals.ensures.value (pair-none known.in_err-literals.is) in
       rw (known.fields_of-state.is, fail) refl
 
-  pub block-compressed-sequences-sequences-requires :
-      needs.block-compressed-sequences-sequences-requires-goal
-  block-compressed-sequences-sequences-requires known =
+  pub block-compressed-sequences-requires :
+      needs.block-compressed-sequences-requires-goal
+  block-compressed-sequences-requires known =
       let lit = gave known.literals-literals.ensures.value (pair-some known.in_ok-literals.is) in
-      omega (known.requires, no_longer (takes-literals known.fields_of-state.tree) lit)
-
-  pub block-compressed-returns-in_err-sequences : needs.block-compressed-returns-in_err-sequences-goal
-  block-compressed-returns-in_err-sequences known =
-      let lit = gave known.literals-literals.ensures.value (pair-some known.in_ok-literals.is) in
-      let fail = sym known.sequences-sequences.ensures.value ∙ pair-none known.in_err-sequences.is in
-      rw (known.fields_of-state.is, lit, fail) refl
+      (omega (known.requires.0, no_longer (takes-literals known.fields_of-state.tree) lit), known.requires.1)
 
   pub block-compressed-returns : needs.block-compressed-returns-goal
   block-compressed-returns known =
       let lit = gave known.literals-literals.ensures.value (pair-some known.in_ok-literals.is) in
-      let seq = sym known.sequences-sequences.ensures.value ∙ pair-some known.in_ok-sequences.is in
-      let ran = rw (known.deref.ensures.value, known.deref-2.ensures.value) at
-        (sets-map {B = List ℕ × List ℕ} {C = State × List ℕ} (λ p. ((known.borrow-literals-2.new, known.borrow-sequences.new, p.1), p.0))
-          known.execute.result (known.args.out.new, known.borrow-execute.new) known.execute.ensures.value) in
-      rw (known.end-state, known.fields_of-state.is, lit, seq) ran
+      rw (known.end-state, known.fields_of-state.is, lit)
+        (states-joined (sequences known.fields_of-state.tables known.borrow-literals.new.now)
+          (λ s. execute known.in_ok-literals.field-0 s known.fields_of-state.recent known.args.room known.args.out.old)
+          known.sequences.result (rw known.deref.ensures.value at known.sequences.ensures.value))

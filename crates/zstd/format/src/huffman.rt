@@ -8,6 +8,7 @@ use core::marker::Model;
 
 ghost { use Rattle.format.specs.Huffman as twin };
 ghost { use Rattle.format.specs.Fse as fse };
+ghost { use Rattle.format.specs.Words as words };
 ghost { from Rattle.format.specs.Parser use All, seen, ◌leaving◌ };
 ghost { from native.List use get_or };
 ghost { from std.List use map };
@@ -24,16 +25,19 @@ pub struct Huffman {
     /// and the bits of its code, Max_Number_of_Bits + 1 - its weight, so that a symbol takes one
     /// lookup of each
     widths: Vec<u8>,
+    /// both in one number: 256 times the symbol, plus the bits of its code
+    rows: Vec<u16>,
     ghost fits: {
         (max_bits ≤ 11) × (length table ≡ 2 ^ max_bits) × All (λ s. s < length weights) table
         × All (λ w. w ≤ max_bits + 1) weights
         × (widths ≡ map (λ s. max_bits + 1 - get_or weights s 0) table)
+        × words.Rows (max_bits, weights, table) rows
     },
 }
 
 impl Model for Huffman {
     ghost Value = { twin.Code };
-    ghost Huffman = { λ max_bits weights table widths. (max_bits, weights, table) };
+    ghost Huffman = { λ max_bits weights table widths rows. (max_bits, weights, table) };
 }
 
 impl Huffman {
@@ -46,6 +50,14 @@ impl Huffman {
         let symbol = self.table[at];
         bits.skip(self.widths[at] as usize)?;
         Some(symbol)
+    }
+
+    /// The symbol and the bits of its code for each number of Max_Number_of_Bits bits, for faster loops
+    #[inline(always)]
+    pub fn rows(&self) -> &[u16]
+        ensures { words.Rows self.now result.now }
+    {
+        &self.rows
     }
 
     /// Max_Number_of_Bits, for an encoder
@@ -157,7 +169,8 @@ fn code(weights: Vec<usize>) -> Option<Huffman>
         of_weight(&weights, weight, &mut table);
     }
     let widths = widths(&table, &weights, max_bits);
-    Some(Huffman { max_bits, weights, table, widths })
+    let rows = rows(&table, &widths);
+    Some(Huffman { max_bits, weights, table, widths, rows })
 }
 
 /// 4.2.1: the last symbol's weight completes the sum of 2^(Weight - 1) to a power of 2, whose log is
@@ -200,6 +213,21 @@ fn widths(table: &[u8], weights: &[usize], max_bits: usize) -> Vec<u8>
         widths.push((max_bits + 1).saturating_sub(weight) as u8);
     }
     widths
+}
+
+/// Each symbol with the bits of its code
+fn rows(table: &[u8], widths: &[u8]) -> Vec<u16>
+    requires { length widths.now ≡ length table.now }
+    ensures {
+        (length result ≡ length table.now)
+        × ((i : ℕ) → i < length table.now → get_or result i 0 ≡ get_or table.now i 0 * 256 + get_or widths.now i 0)
+    }
+{
+    let mut rows = Vec::with_capacity(table.len());
+    'rows: for i in 0..table.len() {
+        rows.push(table[i] as u16 * 256 + widths[i] as u16);
+    }
+    rows
 }
 
 /// Each symbol of the weight, as many times as its code begins numbers

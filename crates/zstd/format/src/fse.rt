@@ -210,6 +210,17 @@ impl Table {
         self.entries[state].bits
     }
 
+    /// The whole entry, and its bounds
+    #[inline(always)]
+    pub fn entry(&self, state: usize) -> (usize, usize, usize)
+        requires { state < 2 ^ self.now.0 }
+        ensures is { result ≡ twin.entry self.now state }
+        ensures fits { (result.1 ≤ self.now.0) × (result.2 + 2 ^ result.1 ≤ 2 ^ self.now.0) }
+    {
+        let Entry { symbol, bits, baseline } = self.entries[state];
+        (symbol, bits, baseline)
+    }
+
     pub fn update(&self, state: usize, bits: &mut BackBits) -> Option<usize>
         requires { state < 2 ^ self.now.0 }
         ensures twin { result leaving bits.new ≡ twin.update self.now state bits.old }

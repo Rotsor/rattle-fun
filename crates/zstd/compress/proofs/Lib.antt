@@ -2,7 +2,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
 mod Events
 mod Guarantee
-from Prim.Native.Nat use suc, ℕ
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌≤◌
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 use Rattle.compress.crate.needs {𝓁} as needs
 from Rattle.compress.crate.proofs.Events use
@@ -22,7 +22,7 @@ from RattleGenerated.Prelude use Err, Ok, Result, Some
 from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleOwnership.References use RefValue
 from RattleStatements.Proofs.OwnCalls use own_steps
-from native.List use drop, length, length-take, lengths, take
+from native.List use drop, length, length-take, lengths, take, take-take
 from std.Bool use Bool, false, true, ◌&&◌
 from std.List use List, [], append-nil, ◌++◌, ◌∷◌
 from std.Logic use inl, inr
@@ -43,8 +43,34 @@ was_error :
 was_error (pos _) _ is = absurd cc
 was_error (negsuc code) _ _ = (code, refl)
 
+-- What is filled of a buffer after a read of `count` bytes into the `room` bytes after the first `filled`.
+after_read : (buffer part : List ℕ) (filled room count : ℕ) → filled ≤ length buffer → count ≤ length part
+    → take (filled + count) ((take filled (take (filled + room) buffer) ++ part) ++ drop (filled + room) buffer)
+      ≡ take filled buffer ++ take count part
+after_read buffer part filled room count inside few =
+    let rest = drop (filled + room) buffer in
+    let front : take filled (take (filled + room) buffer) ≡ take filled buffer = grind (take-take) in
+    let long : length (take filled buffer) ≡ filled = grind (lengths) in
+    let more : take (filled + count) (take filled buffer ++ (part ++ rest)) ≡ take filled buffer ++ take count (part ++ rest) =
+      subst (λ n. take (n + count) (take filled buffer ++ (part ++ rest)) ≡ take filled buffer ++ take count (part ++ rest))
+        long (take_more (take filled buffer) (part ++ rest) count) in
+    rw (front, append_assoc) (more ∙ ap (λ l. take filled buffer ++ l) (take_front count part rest few))
+
 pub read_input-loop-buffer-preserved : needs.read_input-loop-buffer-preserved-goal
-read_input-loop-buffer-preserved known = grind (take_front, lengths)
+read_input-loop-buffer-preserved known =
+    let now = known.loop-buffer in
+    let next = known.if-len-eq524287.buffer in
+    let kept : (take now.filled next ≡ take now.filled now.buffer) × (now.filled ≤ length next) =
+      elim known.if-len-eq524287.branch [
+        | inl way ↦
+            let whole : next ≡ take now.filled now.buffer =
+              grind (way.buffer-is, way.extend_from_bytes.ensures.value, way.roomy-large.ensures.value, way.index.ensures.value, way.deref.ensures.value) in
+            (rw whole (grind (take-take)), grind (whole, lengths, now.invariant.1))
+        | inr way ↦ rw way.buffer-is (refl, now.invariant.1)
+      ] in
+    let same : take now.filled known.borrow-resize_with_copies.new ≡ take now.filled now.buffer =
+      grind (take_front, take-take, lengths, kept.0, kept.1) in
+    rw same (now.invariant.0, grind (lengths, kept.1))
 
 pub read_input-read-count-always : needs.read_input-read-count-always-goal
 read_input-read-count-always known =
@@ -65,7 +91,7 @@ read_input-returns-then-count-eq0 known =
     let (it, starts, is) = known.read-count.ensures.io in
     let none = was_count it.call.result 0 cc in
     let same : known.borrow-truncate.new ≡ take now.filled now.buffer ++ take 0 known.borrow.new =
-      grind (take_more (take now.filled now.buffer) known.borrow.new 0, lengths) in
+      grind (after_read now.buffer known.borrow.new now.filled 262144 0, lengths) in
     record {
       plain = tt;
       io = (rw same (read_more now.invariant.0 it 0 _ none starts),
@@ -79,7 +105,7 @@ read_input-loop-buffer-preserved-2 known =
     let (it, starts, is) = known.read-count.ensures.io in
     let more : take known.filled.result known.borrow-deref_mut.new
         ≡ take now.filled now.buffer ++ take count known.borrow.new =
-      grind (take_more (take now.filled now.buffer) known.borrow.new count, lengths) in
+      grind (after_read now.buffer known.borrow.new now.filled 262144 count, lengths) in
     (rw more (read_more now.invariant.0 it count _ (was_count it.call.result count cc) starts),
       grind lengths)
 

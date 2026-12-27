@@ -1,12 +1,16 @@
 //! RFC 8878, 3.1.1.3.1: the Literals_Section of a compressed block.
 
-use crate::back::back_bits;
+use crate::back::{BackBits, back_bits};
 use crate::bytes::{next, number, take};
 use crate::huffman::{Huffman, tree};
 use crate::parser::require;
+use core::slice::chunk_at_mut;
 
 ghost { use Rattle.format.specs.Literals as twin };
-ghost { from Rattle.format.specs.Parser use extend, pair, ◌gives◌, ◌leaving◌ };
+ghost { use Rattle.format.specs.Words as words };
+ghost { from Rattle.format.specs.Parser use pair, times, ◌gives◌, ◌leaving◌ };
+ghost { from Rattle.format.specs.Huffman use symbol };
+ghost { from native.List use take };
 
 /// The literals. A Compressed_Literals_Block sets the tree that a later Treeless_Literals_Block uses.
 pub fn literals(input: &mut &[u8], previous: &mut Option<Huffman>) -> Option<Vec<u8>>
@@ -43,11 +47,11 @@ pub fn literals(input: &mut &[u8], previous: &mut Option<Huffman>) -> Option<Vec
             *previous = Some(tree(&mut content)?);
         }
         let code = previous.as_ref()?;
-        let mut out = Vec::with_capacity(regenerated);
+        let mut out = Vec::zeroed(regenerated);
         if streams == 1 {
-            stream(code, content, regenerated, &mut out)?;
+            stream(code, content, &mut out)?;
         } else {
-            four_streams(code, content, regenerated, &mut out)?;
+            four_streams(code, content, &mut out)?;
         }
         Some(out)
     }
@@ -55,29 +59,128 @@ pub fn literals(input: &mut &[u8], previous: &mut Option<Huffman>) -> Option<Vec
 
 /// 3.1.1.3.1.6: the Jump_Table gives the sizes of the first 3 streams, and each of those decodes
 /// (Regenerated_Size + 3) / 4 bytes.
-fn four_streams(code: &Huffman, mut content: &[u8], regenerated: usize, out: &mut Vec<u8>) -> Option<()>
-    requires { (length content.now < 2 ^ 32) × (regenerated < 2 ^ 32) }
-    ensures { result gives out.new ≡ extend out.old (twin.four_streams code.now content.now regenerated) }
+fn four_streams(code: &Huffman, mut content: &[u8], out: &mut [u8]) -> Option<()>
+    requires { (length content.now < 2 ^ 32) × (length out.old < 2 ^ 32) }
+    ensures { result gives out.new ≡ twin.four_streams code.now content.now (length out.old) }
 {
+    let regenerated = out.len();
     let size1 = number(&mut content, 2)?;
     let size2 = number(&mut content, 2)?;
     let size3 = number(&mut content, 2)?;
     let segment = (regenerated + 3) / 4;
     require(3 * segment <= regenerated)?;
-    stream(code, take(&mut content, size1)?, segment, out)?;
-    stream(code, take(&mut content, size2)?, segment, out)?;
-    stream(code, take(&mut content, size3)?, segment, out)?;
-    stream(code, content, regenerated - 3 * segment, out)
+    let bytes1 = take(&mut content, size1)?;
+    let bytes2 = take(&mut content, size2)?;
+    let bytes3 = take(&mut content, size3)?;
+    streams(code, bytes1, bytes2, bytes3, content, segment, out)
 }
 
-/// 4.2.2: `count` symbols, after which the stream must have been read to its start
-fn stream(code: &Huffman, bytes: &[u8], count: usize, out: &mut Vec<u8>) -> Option<()>
-    requires { length bytes.now < 2 ^ 32 }
-    ensures { result gives out.new ≡ extend out.old (twin.stream code.now bytes.now count) }
+/// The four streams of these bytes, the first three of `segment` symbols
+fn streams(
+    code: &Huffman, bytes1: &[u8], bytes2: &[u8], bytes3: &[u8], bytes4: &[u8], segment: usize, out: &mut [u8],
+) -> Option<()>
+    requires {
+        (length bytes1.now < 2 ^ 32) × (length bytes2.now < 2 ^ 32) × (length bytes3.now < 2 ^ 32)
+        × (length bytes4.now < 2 ^ 32) × (length out.old < 2 ^ 32)
+        × (3 * segment ≤ length out.old) × (length out.old ≤ 4 * segment)
+    }
+    ensures {
+        result gives out.new
+        ≡ words.fours code.now bytes1.now bytes2.now bytes3.now bytes4.now segment (length out.old - 3 * segment)
+    }
 {
-    let mut bits = back_bits(bytes)?;
-    'symbols: for _ in 0..count {
-        out.push(code.symbol(&mut bits)?);
+    let mut bits1 = back_bits(bytes1)?;
+    let mut bits2 = back_bits(bytes2)?;
+    let mut bits3 = back_bits(bytes3)?;
+    let mut bits4 = back_bits(bytes4)?;
+    let (out1, more) = out.split_at_mut(segment);
+    let (out2, more) = more.split_at_mut(segment);
+    let (out3, out4) = more.split_at_mut(segment);
+    let done = together(code, &mut bits1, &mut bits2, &mut bits3, &mut bits4, out1, out2, out3, out4);
+    finish(code, bits1, out1, done)?;
+    finish(code, bits2, out2, done)?;
+    finish(code, bits3, out3, done)?;
+    finish(code, bits4, out4, done)
+}
+
+/// Decodes symbols of all four streams, five at a time, while each has plenty left. How many of each
+fn together(
+    code: &Huffman, bits1: &mut BackBits, bits2: &mut BackBits, bits3: &mut BackBits, bits4: &mut BackBits,
+    out1: &mut [u8], out2: &mut [u8], out3: &mut [u8], out4: &mut [u8],
+) -> usize
+    requires {
+        (length out4.old ≤ length out1.old) × (length out4.old ≤ length out2.old) × (length out4.old ≤ length out3.old)
+        × (length out4.old < 2 ^ 32)
+    }
+    ensures fits { result ≤ length out4.old }
+    ensures first { words.Decoded code.now result bits1.old bits1.new out1.old out1.new }
+    ensures second { words.Decoded code.now result bits2.old bits2.new out2.old out2.new }
+    ensures third { words.Decoded code.now result bits3.old bits3.new out3.old out3.new }
+    ensures fourth { words.Decoded code.now result bits4.old bits4.new out4.old out4.new }
+{
+    let rows = code.rows();
+    let shift = 64 - code.max_bits() as u32;
+    let last = out4.len();
+    let (mut b1, mut b2, mut b3, mut b4) = (*bits1, *bits2, *bits3, *bits4);
+    let mut i = 0;
+    'fives: while i + 5 <= last && b1.left() >= 64 && b2.left() >= 64 && b3.left() >= 64 && b4.left() >= 64 {
+        five(code, rows, shift, &mut b1, out1, i);
+        five(code, rows, shift, &mut b2, out2, i);
+        five(code, rows, shift, &mut b3, out3, i);
+        five(code, rows, shift, &mut b4, out4, i);
+        i += 5;
+    }
+    (*bits1, *bits2, *bits3, *bits4) = (b1, b2, b3, b4);
+    i
+}
+
+/// The next five symbols, of at most 11 bits each
+#[inline(always)]
+fn five(code: &Huffman, rows: &[u16], shift: u32, bits: &mut BackBits, out: &mut [u8], at: usize)
+    requires {
+        words.Rows code.now rows.now × (shift ≡ 64 - code.now.0) × (64 ≤ length bits.old) × (at + 5 ≤ length out.old)
+    }
+    ensures {
+        (five : List ℕ) × (length five ≡ 5) × (times 5 (symbol code.now) bits.old ≡ Some (five, bits.new))
+        × words.Put at five out.old out.new
+    }
+{
+    let word = bits.window();
+    let a = rows[(word >> shift) as usize];
+    let word = word << (a as u32 & 63);
+    let b = rows[(word >> shift) as usize];
+    let word = word << (b as u32 & 63);
+    let c = rows[(word >> shift) as usize];
+    let word = word << (c as u32 & 63);
+    let d = rows[(word >> shift) as usize];
+    let word = word << (d as u32 & 63);
+    let e = rows[(word >> shift) as usize];
+    bits.drop(((a as u32 + b as u32 + c as u32 + d as u32 + e as u32) & 255) as usize);
+    *chunk_at_mut::<u8, 5>(out, at) = [(a >> 8) as u8, (b >> 8) as u8, (c >> 8) as u8, (d >> 8) as u8, (e >> 8) as u8];
+}
+
+/// 4.2.2: as many symbols as `out` holds, after which the stream must have been read to its start
+fn stream(code: &Huffman, bytes: &[u8], out: &mut [u8]) -> Option<()>
+    requires { length bytes.now < 2 ^ 32 }
+    ensures { result gives out.new ≡ twin.stream code.now bytes.now (length out.old) }
+{
+    finish(code, back_bits(bytes)?, out, 0)
+}
+
+/// The symbols from place `at` on
+fn finish(code: &Huffman, mut bits: BackBits, out: &mut [u8], mut at: usize) -> Option<()>
+    requires { at ≤ length out.old }
+    ensures { result gives out.new ≡ words.rest code.now (length out.old - at) bits (take at out.old) }
+{
+    let rows = code.rows();
+    let shift = 64 - code.max_bits() as u32;
+    'fives: while at + 5 <= out.len() && bits.left() >= 64 {
+        five(code, rows, shift, &mut bits, out, at);
+        at += 5;
+    }
+    'symbols: while at < out.len() {
+        out[at] = code.symbol(&mut bits)?;
+        at += 1;
     }
     require(bits.left() == 0)
 }

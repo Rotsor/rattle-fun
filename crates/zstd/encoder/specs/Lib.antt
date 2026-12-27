@@ -37,6 +37,11 @@ abbrev pub turn : Bool → Decoded → Turn Decoded
 turn true b = done b
 turn false b = again b
 
+-- the frame after a block: its end, or the blocks that follow
+abbrev pub goes_on : Bool → Decoded → List ℕ → Option (Decoded × List ℕ)
+goes_on true b rest = some (b, rest)
+goes_on false b rest = loop (block room) b rest
+
 -- The three recent offsets, the most recent first, as the decoder keeps them (3.1.1.5)
 abbrev pub Rep : Type 0
 Rep = ℕ × ℕ × ℕ
@@ -52,6 +57,13 @@ Step source start end last before after bytes =
     (code : Option Code) (tables : Tables) → (code' : Option Code) × (tables' : Tables) × ((rest : List ℕ) →
         block room ((code, tables, recent before), take start source) (bytes ++ rest)
           ≡ some (turn last ((code', tables', recent after), take end source), rest))
+
+-- The same for one block or more, of which only the last one may be the frame's
+abbrev pub Steps : (source : List ℕ) (start end : ℕ) (last : Bool) (before after : Rep) (bytes : List ℕ) → Type 0
+Steps source start end last before after bytes =
+    (code : Option Code) (tables : Tables) → (code' : Option Code) × (tables' : Tables) × ((rest : List ℕ) →
+        loop (block room) ((code, tables, recent before), take start source) (bytes ++ rest)
+          ≡ goes_on last ((code', tables', recent after), take end source) rest)
 
 -- The bytes are blocks of a frame, which give the source.
 abbrev pub Blocks : (source bytes : List ℕ) → Type 0
@@ -232,6 +244,11 @@ abbrev pub Executes : (source : List ℕ) (start end : ℕ) (before after : Rep)
     (sequences : List Sequence) → Type 0
 Executes source start end before after literals sequences =
     execute literals sequences (recent before) room (take start source) ≡ some (take end source, recent after)
+
+-- how many literals the sequences have
+abbrev pub lengths_of : List Sequence → ℕ
+lengths_of [] = 0
+lengths_of (s ∷ ss) = s.0 + lengths_of ss
 
 -- ---- Huffman-coded literals
 

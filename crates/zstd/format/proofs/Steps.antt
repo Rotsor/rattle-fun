@@ -1,0 +1,129 @@
+-- A sequence and the next states from words that show the stream's next bits (`src/packed.rt`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.format.crate.proofs.Lists use at-get_or
+from Rattle.format.crate.proofs.Shows use number-shown, shows-later, shows-less
+from Rattle.format.specs.Back use from_msb, number
+from Rattle.format.specs.Fse use Entry, Table, entry, update
+from Rattle.format.specs.Fused use Fit, States, updates
+from Rattle.format.specs.Parser use and_then, pure, ◌>>=◌
+from Rattle.format.specs.Sequences use Sequence, sequence
+from Rattle.format.specs.Tables use literals_length_baselines, literals_length_bits, match_length_baselines, match_length_bits
+from Rattle.format.specs.Words use Coded, Nexts, Packed, Row, Shows, Values
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.List use drop, drop-drop, get_elem?, get_or, length, length-drop, take
+from native.Nat use div-div-eq-div-mul, div-lt_iff_lt-mul, pow-add
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- words
+
+pub top-is : (w k : ℕ) → k ≤ 63 → w / 2 ^ 1 / 2 ^ (63 - k) ≡ w / 2 ^ (64 - k)
+top-is w k le =
+    let e : 1 + (63 - k) ≡ 64 - k = omega in
+    div-div-eq-div-mul w (2 ^ 1) (2 ^ (63 - k)) ∙ ap (λ d. w / d) (sym (pow-add 2 1 (63 - k)) ∙ ap (λ n. 2 ^ n) e)
+
+-- the number in the highest k bits
+pub top-below : (w k : ℕ) → w < 2 ^ 64 → k ≤ 64 → w / 2 ^ (64 - k) < 2 ^ k
+top-below w k small le =
+    let full : 64 - k + k ≡ 64 = omega in
+    let up : 2 ^ (64 - k) * 2 ^ k ≡ 2 ^ 64 = sym (pow-add 2 (64 - k) k) ∙ ap (λ n. 2 ^ n) full in
+    (div-lt_iff_lt-mul (two-pow-pos (64 - k))).1 (omega (up, small))
+
+pub top-small : (w k most : ℕ) → w < 2 ^ 64 → k ≤ most → most ≤ 64 → w / 2 ^ (64 - k) < 2 ^ most
+top-small w k most small le le64 = omega (top-below w k small (omega (le, le64)), two-pow-le-two-pow k most le)
+
+-- after a bits, a word that showed u shows v
+pub shows-after : (a u v w : ℕ) (bits : List ℕ) → a + v ≤ u → u ≤ 64 → a + v ≤ length bits → Shows u w bits
+    → Shows v (w * 2 ^ a % 2 ^ 64) (drop a bits)
+shows-after a u v w bits le most fits it = shows-later a v w bits omega fits (shows-less u (a + v) w bits le it)
+
+-- ---- a row's word
+
+pub row-of : (b x n l : ℕ) → b < 2 ^ 32 → x ≤ 31 → n ≤ 31 → Row (b + x * 2 ^ 32 + n * 2 ^ 37 + l * 2 ^ 42) b x n l
+row-of b x n l hb hx hn = (omega, omega, omega, omega)
+
+-- ---- what the words give is what the twins read
+
+mod _ where
+  unfolding and_then
+
+  sequence-of : (ll of ml : Table) (st : States) (bits : List ℕ) {o m l : ℕ}
+      → o ≡ (entry of st.1).0 → m ≡ get_or match_length_bits (entry ml st.2).0 0 → l ≡ get_or literals_length_bits (entry ll st.0).0 0
+      → o + m + l ≤ length bits
+      → sequence ll of ml st bits
+        ≡ some ((get_or literals_length_baselines (entry ll st.0).0 0 + from_msb 0 (take l (drop m (drop o bits))),
+                2 ^ (entry of st.1).0 + from_msb 0 (take o bits),
+                get_or match_length_baselines (entry ml st.2).0 0 + from_msb 0 (take m (drop o bits))),
+              drop l (drop m (drop o bits)))
+  sequence-of ll of ml st bits {o} {m} {l} eo em el fits =
+      let n1 = number-shown o bits (omega fits) in
+      let n2 = number-shown m (drop o bits) (omega (fits, length-drop o bits)) in
+      let n3 = number-shown l (drop m (drop o bits)) (omega (fits, length-drop o bits, length-drop m (drop o bits))) in
+      rw (← eo, ← em, ← el, n1, n2, n3) refl
+
+  updates-of : (ll of ml : Table) (st : States) (bits : List ℕ) {a b c : ℕ}
+      → a ≡ (entry ll st.0).1 → b ≡ (entry ml st.2).1 → c ≡ (entry of st.1).1
+      → a + b + c ≤ length bits
+      → updates ll of ml st bits
+        ≡ some (((entry ll st.0).2 + from_msb 0 (take a bits),
+                (entry of st.1).2 + from_msb 0 (take c (drop b (drop a bits))),
+                (entry ml st.2).2 + from_msb 0 (take b (drop a bits))),
+              drop c (drop b (drop a bits)))
+  unfolding update
+  updates-of ll of ml st bits {a} {b} {c} ea eb ec fits =
+      let n1 = number-shown a bits (omega fits) in
+      let n2 = number-shown b (drop a bits) (omega (fits, length-drop a bits)) in
+      let n3 = number-shown c (drop b (drop a bits)) (omega (fits, length-drop a bits, length-drop b (drop a bits))) in
+      rw (← ea, ← eb, ← ec, n1, n2, n3) refl
+
+pub values-sequence : (ll of ml : Table) (st : States) (lls ofs mls bases extras : List ℕ) (old new : List ℕ) (s : Sequence)
+    → Packed ll literals_length_baselines literals_length_bits lls → Packed of bases extras ofs
+    → Packed ml match_length_baselines match_length_bits mls
+    → Fit ll of ml st
+    → get_or bases (entry of st.1).0 0 ≡ 2 ^ (entry of st.1).0 → get_or extras (entry of st.1).0 0 ≡ (entry of st.1).0
+    → 95 ≤ length old
+    → Values (get_or lls st.0 0) (get_or ofs st.1 0) (get_or mls st.2 0) old new s
+    → sequence ll of ml st old ≡ some (s, new)
+values-sequence ll of ml st lls ofs mls bases extras old new s pl po pm fit base extra many it =
+    let rl = pl.1 st.0 fit.0 in
+    let ro = po.1 st.1 fit.1 in
+    let rm = pm.1 st.2 fit.2 in
+    let o = get_or ofs st.1 0 / 2 ^ 32 % 32 in
+    let m = get_or mls st.2 0 / 2 ^ 32 % 32 in
+    let l = get_or lls st.0 0 / 2 ^ 32 % 32 in
+    let room : o + m + l ≤ length old = omega many in
+    sequence-of ll of ml st old (ro.0.1 ∙ extra) rm.0.1 rl.0.1 room
+    ∙ rw (← base, ← rl.0.0, ← ro.0.0, ← rm.0.0, ← it.0, ← it.1, ← it.2, ← it.3) refl
+
+pub nexts-updates : (ll of ml : Table) (st : States) (lls ofs mls b1 x1 b2 x2 b3 x3 : List ℕ) (old new : List ℕ) (s : States)
+    → Packed ll b1 x1 lls → Packed of b2 x2 ofs → Packed ml b3 x3 mls
+    → Fit ll of ml st → 26 ≤ length old → (ll.0 ≤ 9) × (of.0 ≤ 8) × (ml.0 ≤ 9)
+    → Nexts (get_or lls st.0 0) (get_or ofs st.1 0) (get_or mls st.2 0) old new s
+    → (updates ll of ml st old ≡ some (s, new)) × Fit ll of ml s
+nexts-updates ll of ml st lls ofs mls b1 x1 b2 x2 b3 x3 old new s pl po pm fit many logs it =
+    let rl = pl.1 st.0 fit.0 in
+    let ro = po.1 st.1 fit.1 in
+    let rm = pm.1 st.2 fit.2 in
+    let a = get_or lls st.0 0 / 2 ^ 37 % 32 in
+    let b = get_or mls st.2 0 / 2 ^ 37 % 32 in
+    let c = get_or ofs st.1 0 / 2 ^ 37 % 32 in
+    let room : a + b + c ≤ length old = rw (rl.0.2, rm.0.2, ro.0.2) (omega (rl.1, rm.1, ro.1, logs, many)) in
+    (updates-of ll of ml st old rl.0.2 rm.0.2 ro.0.2 room
+      ∙ rw (← rl.0.3, ← ro.0.3, ← rm.0.3, ← it.0, ← it.1, ← it.2, ← it.3) refl,
+      (rw (it.1, rl.0.3) (omega (it.4, ap (λ n. 2 ^ n) rl.0.2, rl.2)),
+        rw (it.2, ro.0.3) (omega (it.5, ap (λ n. 2 ^ n) ro.0.2, ro.2)),
+        rw (it.3, rm.0.3) (omega (it.6, ap (λ n. 2 ^ n) rm.0.2, rm.2))))
+
+-- ---- filling the rows
+
+pub row-facts : (t : Table) (bases extras : List ℕ) (s : ℕ) (r : Entry) {b x : ℕ}
+    → Coded t bases extras → t.0 ≤ 9 → s < 2 ^ t.0 → r ≡ entry t s → r.2 + 2 ^ r.1 ≤ 2 ^ t.0
+    → get_elem? bases r.0 ≡ some b → get_elem? extras r.0 ≡ some x
+    → (b ≡ get_or bases (entry t s).0 0) × (x ≡ get_or extras (entry t s).0 0) × (b < 2 ^ 32) × (x ≤ 31) × (r.2 ≤ 512)
+row-facts t bases extras s r coded small below is fits at-b at-x =
+    let c = coded s below in
+    let eb = sym (rw is at (at-get_or bases r.0 0 at-b)) in
+    let ex = sym (rw is at (at-get_or extras r.0 0 at-x)) in
+    (eb, ex, rw eb c.2, rw ex c.3, omega (fits, two-pow-le-two-pow t.0 9 small))

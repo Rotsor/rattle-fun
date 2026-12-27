@@ -1,5 +1,5 @@
 //! 3.1.1.3.1: the Literals_Section: a Compressed_Literals_Block, with a Huffman tree of the
-//! block's own, if that is shorter, else a Raw_Literals_Block. `huffman.rt` chooses the tree and
+//! block's own, if that is shorter by enough, else a Raw_Literals_Block, or an RLE_Literals_Block. `huffman.rt` chooses the tree and
 //! each byte's code, unproved; here the decoder's own reading of the tree's description gives the
 //! table that each code is checked against, and the streams are written with the proved word
 //! writer.
@@ -7,8 +7,8 @@
 use core::marker::Model;
 use format::tree_weights;
 
+use crate::exact_huf::{all_same, raw, single, streams};
 use crate::huffman;
-use crate::{put, ready};
 use crate::writer::{add, flush};
 
 ghost { use Rattle.format.specs.Literals as twin };
@@ -41,16 +41,13 @@ pub fn section(lits: &[u8], sequences: usize, quick: bool, room: &mut Vec<u8>, o
                 × (twin.literals previous (bytes ++ tail) ≡ Some ((lits.now, code), tail)))
     }
 {
-    let mark = out.len();
-    if compressed(lits, sequences, quick, room, out).is_some() {
-        if out.len() - mark < lits.len() + 3 {
-            return;
-        }
-        out.truncate(mark);
+    if lits.len() > 1 && all_same(lits) {
+        single(lits[0], lits.len(), out);
+        return;
     }
-    // Raw_Literals_Block, Size_Format 3 and Regenerated_Size
-    put(out, 12 + 16 * lits.len() as u64, 3);
-    out.extend_from_slice(lits);
+    if compressed(lits, sequences, quick, room, out).is_none() {
+        raw(lits, out);
+    }
 }
 
 /// Whether many literals, by the first 4 KiB and the last, look as if they don't compress (libzstd 1.5.7's HUF_compress_internal
@@ -62,8 +59,16 @@ pub fn is_flat(lits: &[u8]) -> bool {
             <= 68
 }
 
-/// Appends a Compressed_Literals_Block of the literals, or nothing: its header, the Huffman_Tree_Description, and 1
-/// stream for fewer than 1024 literals, else 4 with their Jump_Table
+/// How many bytes a Huffman code has to save on `n` literals of a block with so many `sequences`, to be worth the time that it takes to
+/// decode: 32 bytes for the table; and, where there are few sequences and so the literals are most of that time, a twentieth of them, else less.
+/// It is what the joint score of `TUNING.md` pays for it at its lowest price.
+pub fn least(n: usize, sequences: usize) -> usize
+    requires { (0 < n) × (n ≤ 131072) }
+{
+    32 + n / 20 * n / n.saturating_add(sequences.saturating_mul(4))
+}
+
+/// Appends a Compressed_Literals_Block of the literals (`exact_huf.rt` writes it), or nothing if it saves less than `least`
 fn compressed(lits: &[u8], sequences: usize, quick: bool, room: &mut Vec<u8>, out: &mut Vec<u8>) -> Option<()>
     ensures {
         elim result [
@@ -79,87 +84,7 @@ fn compressed(lits: &[u8], sequences: usize, quick: bool, room: &mut Vec<u8>, ou
     }
     let desc = huffman::plan(lits, quick)?;
     let codes = codes_of(&desc)?;
-    // for 4 streams of (n + 3) / 4 literals
-    ready(room, 2 * n + 80);
-    if n < 1024 {
-        one_stream(lits, &desc, &codes, room.as_mut_slice(), out)
-    } else {
-        four_streams(lits, &desc, &codes, room.as_mut_slice(), out)
-    }
-}
-
-/// The block with Size_Format 0: 1 stream, and sizes of 10 bits
-fn one_stream(lits: &[u8], desc: &[u8], codes: &Codes, room: &mut [u8], out: &mut Vec<u8>) -> Option<()>
-    requires { huff.tree desc.now ≡ Some (codes.now, []) }
-    ensures {
-        elim result [
-          | Some _ ↦ (bytes : List ℕ) × (out.new ≡ out.old ++ bytes) × ((tail : List ℕ) → (code : Code)
-              × ((previous : Option Code) → twin.literals previous (bytes ++ tail) ≡ Some ((lits.now, Some code), tail)))
-          | None ↦ out.new ≡ out.old
-        ]
-    }
-{
-    let n = lits.len();
-    let s = stream(lits, codes, room)?;
-    let size = desc.len() + s;
-    if n >= 1024 || size >= 1024 {
-        return None;
-    }
-    put(out, (2 + 16 * n + (size << 14)) as u64, 3);
-    out.extend_from_slice(desc);
-    out.extend_from_slice(&room[..s]);
-    Some(())
-}
-
-/// The block with 4 streams, the first 3 of (Regenerated_Size + 3) / 4 literals, and a Jump_Table
-/// of their sizes (3.1.1.3.1.6), with Size_Format 2 if the sizes fit in 14 bits, else 3
-fn four_streams(lits: &[u8], desc: &[u8], codes: &Codes, room: &mut [u8], out: &mut Vec<u8>) -> Option<()>
-    requires { huff.tree desc.now ≡ Some (codes.now, []) }
-    ensures {
-        elim result [
-          | Some _ ↦ (bytes : List ℕ) × (out.new ≡ out.old ++ bytes) × ((tail : List ℕ) → (code : Code)
-              × ((previous : Option Code) → twin.literals previous (bytes ++ tail) ≡ Some ((lits.now, Some code), tail)))
-          | None ↦ out.new ≡ out.old
-        ]
-    }
-{
-    let n = lits.len();
-    if n < 1024 || n > 131072 {
-        return None;
-    }
-    let segment = (n + 3) / 4;
-    let each = 2 * segment + 16;
-    if room.len() < 4 * each {
-        return None;
-    }
-    let (r1, rest) = room.split_at_mut(each);
-    let (r2, rest) = rest.split_at_mut(each);
-    let (r3, r4) = rest.split_at_mut(each);
-    let s1 = stream(&lits[..segment], codes, r1)?;
-    let s2 = stream(&lits[segment..2 * segment], codes, r2)?;
-    let s3 = stream(&lits[2 * segment..3 * segment], codes, r3)?;
-    let s4 = stream(&lits[3 * segment..], codes, r4)?;
-    if s1 >= 65536 || s2 >= 65536 || s3 >= 65536 || s4 >= 131072 {
-        return None;
-    }
-    let size = desc.len() + 6 + s1 + s2 + s3 + s4;
-    if n < 16384 && size < 16384 {
-        put(out, (10 + 16 * n + (size << 18)) as u64, 4);
-    } else {
-        if size >= 262144 {
-            return None;
-        }
-        put(out, (14 + 16 * n + (size << 22)) as u64, 5);
-    }
-    out.extend_from_slice(desc);
-    put(out, s1 as u64, 2);
-    put(out, s2 as u64, 2);
-    put(out, s3 as u64, 2);
-    out.extend_from_slice(&r1[..s1]);
-    out.extend_from_slice(&r2[..s2]);
-    out.extend_from_slice(&r3[..s3]);
-    out.extend_from_slice(&r4[..s4]);
-    Some(())
+    if streams(lits, 2, &desc, &codes, least(n, sequences), room, out) { Some(()) } else { None }
 }
 
 /// The codes of the tree that the decoder reads from the description, to its end

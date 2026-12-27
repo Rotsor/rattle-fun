@@ -14,8 +14,13 @@
 
 use crate::exact_fse as fse;
 use crate::exact_huf as huf;
+use crate::lazy::low32;
 use crate::literals::Codes;
-use crate::levels::{exact_matcher, exact_matcher_157, exact_matcher_fast_157, is_ported, is_ported_157, search_exact, Matcher, BTOPT};
+use crate::deep::deep;
+use crate::fresh::frame_of;
+use crate::levels::{
+    deep_matcher, exact_matcher, exact_matcher_157, exact_matcher_fast_157, is_ported, is_ported_157, search_exact, Matcher, BTOPT, CHEAPEST, MAX_LEVEL,
+};
 use crate::opt157::optimal;
 use crate::postsplit::partitions;
 use crate::presplit::split;
@@ -155,6 +160,26 @@ fn frame(data: &[u8], level: usize, leap: usize, version: Version, limits: Limit
     }
 }
 
+/// The frame of one of our own levels over 15, with the search that `deep_matcher` names, and the rest as for 1.5.7's optimal parsers; or none if a check failed,
+/// which would be a bug. The search's tables hold positions of 32 bits, so from 4 GiB on it is libzstd 1.5.7's frame, whose
+/// positions are renumbered.
+pub fn deep_frame(data: &[u8], level: usize) -> Option<Vec<u8>>
+    ensures {
+        (frame : List ℕ) → result ≡ Some frame
+            → (twin.decode frame ≡ Some data.now) × (length frame ≤ specs.stored_size (length data.now))
+    }
+{
+    let size = data.len();
+    if size >= 1 << 32 {
+        let level = if level > MAX_LEVEL { MAX_LEVEL } else { level };
+        return frame(data, level, 0, Version::V1_5_7, LIMITS);
+    }
+    let mut matcher = deep_matcher(level, size);
+    matcher.sparing = true;
+    let out = header(size, matcher.wlog)?;
+    parsed(data, &mut matcher, out)
+}
+
 /// What is left of a block that one of 1.5.7's optimal parsers has looked at, and that is perhaps split after that
 #[derive(Drop)]
 struct Parts {
@@ -199,9 +224,20 @@ fn parse(
     if from > start {
         return None;
     }
-    let parser = matcher.optimal.as_mut()?;
-    matcher.far.find(data, start, end);
-    let seqs = optimal(&data[from..end], start - from, end - from, parser, rep, &mut matcher.far);
+    let seqs = if let Some(parser) = &mut matcher.deep {
+        deep(data, start, end, parser, rep)
+    } else if matcher.strategy == CHEAPEST {
+        let (_, found, _) = search_exact(data, start, end, matcher, rep)?;
+        let mut seqs = Vec::with_capacity(found.len());
+        for &(l, ov, n) in &found {
+            seqs.push((low32(l), low32(ov), low32(n)));
+        }
+        seqs
+    } else {
+        let parser = matcher.optimal.as_mut()?;
+        matcher.far.find(data, start, end);
+        optimal(&data[from..end], start - from, end - from, parser, rep, &mut matcher.far)
+    };
     if matcher.wlog >= 17 && seqs.len() >= 300 {
         // the post-splitter is on for windows of 128 KiB or more
         let (lits, whole, _, _, _) = replay(data, start, end, &seqs, true, rep, rep)?;
@@ -254,7 +290,7 @@ fn parsed(data: &[u8], matcher: &mut Matcher, head: Vec<u8>) -> Option<Vec<u8>>
         if end == start && !last {
             return None;
         }
-        rep = part(data, start, end, last, &lits, &seqs, matcher.strategy, rep, after, &mut entropy, &mut room, &mut out)?;
+        rep = part(data, start, end, last, &lits, &seqs, matcher.strategy, matcher.sparing, rep, after, &mut entropy, &mut room, &mut out)?;
         if last {
             if out.len().saturating_sub(size) > 18 + 3 * (size / BLOCK + 1) {
                 return None;
@@ -275,6 +311,7 @@ fn part(
     lits: &[u8],
     seqs: &[(usize, usize, usize)],
     strategy: usize,
+    sparing: bool,
     rep: (usize, usize, usize),
     after: (usize, usize, usize),
     entropy: &mut Entropy,
@@ -293,7 +330,7 @@ fn part(
     if end - start >= 7 && strategy >= BTOPT {
         // `isFirstBlock` is of a block before it is split
         let first = start < BLOCK;
-        let (kept, after) = coded(data, start, end, last, first, lits, seqs, strategy, true, false, rep, after, entropy, room, out)?;
+        let (kept, after) = coded(data, start, end, last, first, lits, seqs, strategy, true, false, sparing, rep, after, entropy, room, out)?;
         if kept {
             return Some(after);
         }
@@ -315,7 +352,7 @@ fn header(size: usize, wlog: usize) -> Option<Vec<u8>>
         return None;
     }
     // room for all of the frame, whose pages cost nothing until they are used
-    let mut out = Vec::with_capacity(size.saturating_add(size / 256).saturating_add(131200));
+    let mut out = frame_of(size, size.saturating_add(size / 256).saturating_add(131200));
     put(&mut out, MAGIC_NUMBER, 4);
     let mut single = 0;
     if size <= 1 << wlog {
@@ -442,11 +479,12 @@ fn compressed(
     // ZSTD_literalsCompressionIsDisabled
     let (strategy, newer, plain) = (matcher.strategy, matcher.newer, matcher.leap > 0);
     let (lits, seqs, after) = search_exact(data, start, end, matcher, rep)?;
-    coded(data, start, end, last, start == 0, &lits, &seqs, strategy, newer, plain, rep, after, entropy, room, out)
+    coded(data, start, end, last, start == 0, &lits, &seqs, strategy, newer, plain, false, rep, after, entropy, room, out)
 }
 
 /// The rest of `compressed`, once the search has given the literals, the sequences, and the recent offsets after them.
-/// `first` says that the bytes are of the frame's first 128 KiB, and `plain` that literals aren't to be compressed.
+/// `first` says that the bytes are of the frame's first 128 KiB, `plain` that literals aren't to be compressed, and `sparing` that they and the
+/// block have to save enough for the time that they take to decode, as in our own levels.
 fn coded(
     data: &[u8],
     start: usize,
@@ -458,6 +496,7 @@ fn coded(
     strategy: usize,
     newer: bool,
     plain: bool,
+    sparing: bool,
     rep: (usize, usize, usize),
     after: (usize, usize, usize),
     entropy: &mut Entropy,
@@ -489,11 +528,11 @@ fn coded(
     let mark = out.len();
     // Block_Header, filled in once Block_Size is known
     put(out, 0, 3);
-    let tree = huf::section(lits, &entropy.tree, strategy, newer, plain, seqs.len(), room, out);
+    let tree = huf::section(lits, &entropy.tree, strategy, newer, plain, sparing, seqs.len(), room, out);
     let (keeps, tables) = fse::section(seqs, &entropy.tables, strategy, newer, room, out)?;
     let length = out.len() - mark - 3;
     // ZSTD_entropyCompressSequences: whether it saves enough
-    let is_short = keeps && length < size && size - length > huf::min_gain(size, strategy);
+    let is_short = keeps && length < size && size - length > huf::min_gain(size, if sparing { 0 } else { strategy });
     if !is_short || (!first && length < 25 && huf::all_same(&data[start..end])) {
         out.truncate(mark);
         return Some((false, rep));

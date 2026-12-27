@@ -1,0 +1,270 @@
+-- A block that is written as several: its literals and sequences are split where some sequences end, and what each part does to
+-- the frame's output.
+from RattleGenerated.Prelude use ThisTarget
+mod Parts {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.encoder.crate.proofs.Loops use loop-again, loop-done
+from Rattle.encoder.crate.proofs.Matches {𝓁} use runs-append, with-assoc
+from Rattle.encoder.crate.proofs.Takes use bytes-gave, takes-block
+from Rattle.encoder.specs use Executes, Rep, Step, Steps, goes_on, lengths_of, recent, room, turn
+from Rattle.format.specs.Block use State
+from Rattle.format.specs.Bytes use bytes
+from Rattle.format.specs.Frame use block
+from Rattle.format.specs.Huffman use Code
+from Rattle.format.specs.Parser use Turn, and_then, loop, with, if◌then◌else◌, ◌<?◌, ◌==◌, ◌≤?◌
+from Rattle.format.specs.Sequences use Sequence, Tables, copy_back, execute, offset, run, runs
+from native.List use
+    drop, drop-append_of_le, drop-drop, drop-length, get_or, length, length-append, length-drop, length-take, take, take-append_of_le, take-take, take_left
+from std.Bool use Bool, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- blocks one after the other
+
+pub steps-one : (source : List ℕ) (start end : ℕ) (last : Bool) (before after : Rep) (bytes : List ℕ)
+    → Step source start end last before after bytes → Steps source start end last before after bytes
+steps-one source start end last before after bytes step code tables =
+    let (code', tables', this) = step code tables in
+    (code', tables', λ rest. by last (this rest))
+  where
+    by : {now next : (Option Code × Tables × List ℕ) × List ℕ} {input rest : List ℕ} (last : Bool)
+        → block room now input ≡ some (turn last next, rest)
+        → loop (block room) now input ≡ goes_on last next rest
+    by true is = loop-done (block room) is
+    by false is = loop-again (block room) (takes-block room) is
+
+pub steps-none : (source : List ℕ) (start : ℕ) (r : Rep) → Steps source start start false r r []
+steps-none source start r code tables = (code, tables, λ rest. refl)
+
+pub steps-then : (source : List ℕ) (start mid end : ℕ) (last : Bool) (a b c : Rep) (xs ys : List ℕ)
+    → Steps source start mid false a b xs → Steps source mid end last b c ys → Steps source start end last a c (xs ++ ys)
+steps-then source start mid end last a b c xs ys first second code tables =
+    let (code', tables', one) = first code tables in
+    let (code'', tables'', two) = second code' tables' in
+    (code'', tables'', λ rest. rw (append_assoc xs ys rest) (one (ys ++ rest) ∙ two rest))
+
+-- ---- what a sequence does
+
+pub copy-longer : (n d : ℕ) (out : List ℕ) → (more : List ℕ) × (copy_back n d out ≡ out ++ more)
+unfolding copy_back
+copy-longer zero d out = ([], sym (append-nil out))
+copy-longer (suc n) d out =
+    let (more, is) = copy-longer n d (out ++ [ get_or out (length out - d) 0 ]) in
+    (get_or out (length out - d) 0 ∷ more, is ∙ append_assoc out _ more)
+
+-- the offsets stay three
+offset-three_left : (ov ll : ℕ) (r : Rep) (found : ℕ × List ℕ) → offset ov ll (recent r) ≡ some found
+    → (r' : Rep) × (found.1 ≡ recent r')
+unfolding if◌then◌else◌
+offset-three_left ov ll r found is = new (3 <? ov) refl
+  where
+    pick : (index d : ℕ) (one more none_left : Bool)
+        → (if none_left then none
+           else some (d, if one then d ∷ r.0 ∷ r.2 ∷ [] else if more then d ∷ r.0 ∷ r.1 ∷ [] else recent r)) ≡ some found
+        → (r' : Rep) × (found.1 ≡ recent r')
+    pick index d one more true is = absurd cc
+    pick index d true more false is = ((d, r.0, r.2), sym (ap (λ p. p.1) (some-injective _ _ is)))
+    pick index d false true false is = ((d, r.0, r.1), sym (ap (λ p. p.1) (some-injective _ _ is)))
+    pick index d false false false is = (r, sym (ap (λ p. p.1) (some-injective _ _ is)))
+    new : (b : Bool) → (3 <? ov) ≡ b → (r' : Rep) × (found.1 ≡ recent r')
+    new true b = ((ov - 3, r.0, r.1), sym (ap (λ p. p.1) (some-injective _ _ (rw b at is))))
+    new false b =
+        let index = if ll == 0 then ov else ov - 1 in
+        let d = if index == 3 then get_or (recent r) 0 0 - 1 else get_or (recent r) index 0 in
+        pick index d (index == 1) (1 <? index) (d == 0) (rw b at is)
+
+-- What is left to do once the literals are there and the offset is found
+abbrev after : (r start n : ℕ) (out rest : List ℕ) → ℕ × List ℕ → Option (List ℕ × List ℕ × List ℕ)
+after r start n out rest found =
+    if found.0 ≤? length out
+    then (if length out - start + n ≤? r then some (rest, found.1, copy_back n found.0 out) else none)
+    else none
+
+after-gave : (r start start' n : ℕ) (out rest rest' : List ℕ) (found : ℕ × List ℕ) (next : List ℕ × List ℕ × List ℕ)
+    → start ≤ start' → after r start n out rest found ≡ some next
+    → (next.0 ≡ rest) × (next.1 ≡ found.1) × (next.2 ≡ copy_back n found.0 out)
+        × (after r start' n out rest' found ≡ some (rest', next.1, next.2))
+unfolding if◌then◌else◌
+after-gave r start start' n out rest rest' found next le = by (found.0 ≤? length out) (length out - start + n ≤? r) refl refl
+  where
+    by : (a b : Bool) → (found.0 ≤? length out) ≡ a → (length out - start + n ≤? r) ≡ b
+        → after r start n out rest found ≡ some next
+        → (next.0 ≡ rest) × (next.1 ≡ found.1) × (next.2 ≡ copy_back n found.0 out)
+            × (after r start' n out rest' found ≡ some (rest', next.1, next.2))
+    by false b p q is = absurd (cc (rw p at is))
+    by true false p q is = absurd (cc (rw (p, q) at is))
+    by true true p q is =
+        let same : some (rest, found.1, copy_back n found.0 out) ≡ some next = rw (p, q) at is in
+        let it = some-injective _ _ same in
+        let still : (length out - start' + n ≤? r) ≡ true = grind (le, q) in
+        (sym (ap (λ x. x.0) it), sym (ap (λ x. x.1) it), sym (ap (λ x. x.2) it),
+         rw (p, still) (ap (λ x. some (rest', x.1, x.2)) it))
+
+bytes-of : (n : ℕ) (front rest : List ℕ) → n ≤ length front
+    → bytes n (front ++ rest) ≡ some (take n front, drop n front ++ rest)
+unfolding bytes if◌then◌else◌
+bytes-of n front rest fits =
+    let enough : (n ≤? length (front ++ rest)) ≡ true = grind (length-append front rest, fits) in
+    rw (enough, take-append_of_le n front rest fits, drop-append_of_le n front rest fits) refl
+
+bytes-of_all : (n : ℕ) (front : List ℕ) → n ≤ length front → bytes n front ≡ some (take n front, drop n front)
+unfolding bytes if◌then◌else◌
+bytes-of_all n front fits = let enough : (n ≤? length front) ≡ true = grind fits in rw enough refl
+
+-- One sequence: it does the same if only the literals up to some place after its own are there, and if the block starts later.
+run-gave : (r start start' : ℕ) (s : Sequence) (l1 l2 : List ℕ) (m : Rep) (out : List ℕ) (next : List ℕ × List ℕ × List ℕ)
+    → start ≤ start' → s.0 ≤ length l1 → run r start s (l1 ++ l2, recent m, out) ≡ some next
+    → (m' : Rep) × (more : List ℕ) × (next.0 ≡ drop s.0 l1 ++ l2) × (next.1 ≡ recent m') × (next.2 ≡ out ++ more)
+        × (run r start' s (l1, recent m, out) ≡ some (drop s.0 l1, next.1, next.2))
+unfolding and_then with
+run-gave r start start' s l1 l2 m out next le fits is =
+    by (offset s.1 s.0 (recent m)) refl (rw (bytes-of s.0 l1 l2 fits) at is)
+  where
+    by : (o : Option (ℕ × List ℕ)) → offset s.1 s.0 (recent m) ≡ o
+        → with (offset s.1 s.0 (recent m)) (after r start s.2 (out ++ take s.0 l1) (drop s.0 l1 ++ l2)) ≡ some next
+        → (m' : Rep) × (more : List ℕ) × (next.0 ≡ drop s.0 l1 ++ l2) × (next.1 ≡ recent m') × (next.2 ≡ out ++ more)
+            × (run r start' s (l1, recent m, out) ≡ some (drop s.0 l1, next.1, next.2))
+    by none o it = absurd (cc (rw o at it))
+    by (some found) o it =
+        let (m', three) = offset-three_left s.1 s.0 m found o in
+        let (rest, reps, longer, same) =
+            after-gave r start start' s.2 (out ++ take s.0 l1) (drop s.0 l1 ++ l2) (drop s.0 l1) found next le (rw o at it) in
+        let (more, grown) = copy-longer s.2 found.0 (out ++ take s.0 l1) in
+        (m', take s.0 l1 ++ more, rest, reps ∙ three, longer ∙ grown ∙ append_assoc out (take s.0 l1) more,
+         rw (bytes-of_all s.0 l1 fits, o) same)
+
+-- Some sequences, whose literals are among l1
+runs-gave : (r start start' : ℕ) (xs : List Sequence) (l1 l2 : List ℕ) (m : Rep) (out : List ℕ)
+    (next : List ℕ × List ℕ × List ℕ)
+    → start ≤ start' → lengths_of xs ≤ length l1 → runs r start xs (l1 ++ l2, recent m, out) ≡ some next
+    → (m' : Rep) × (more : List ℕ) × (next.0 ≡ drop (lengths_of xs) l1 ++ l2) × (next.1 ≡ recent m') × (next.2 ≡ out ++ more)
+        × (runs r start' xs (l1, recent m, out) ≡ some (drop (lengths_of xs) l1, next.1, next.2))
+unfolding runs with
+runs-gave r start start' [] l1 l2 m out next le fits is =
+    let it = some-injective _ _ is in
+    (m, [], sym (ap (λ x. x.0) it), sym (ap (λ x. x.1) it), sym (ap (λ x. x.2) it) ∙ sym (append-nil out),
+     ap (λ x. some (l1, x.1, x.2)) it)
+runs-gave r start start' (s ∷ xs) l1 l2 m out next le fits is =
+    by (λ l m' now fewer. runs-gave r start start' xs l l2 m' now next le fewer) (run r start s (l1 ++ l2, recent m, out)) refl is
+  where
+    by : ((l : List ℕ) (m' : Rep) (now : List ℕ) → lengths_of xs ≤ length l → runs r start xs (l ++ l2, recent m', now) ≡ some next
+            → (m2 : Rep) × (more : List ℕ) × (next.0 ≡ drop (lengths_of xs) l ++ l2) × (next.1 ≡ recent m2) × (next.2 ≡ now ++ more)
+                × (runs r start' xs (l, recent m', now) ≡ some (drop (lengths_of xs) l, next.1, next.2)))
+        → (o : Option (List ℕ × List ℕ × List ℕ)) → run r start s (l1 ++ l2, recent m, out) ≡ o
+        → with (run r start s (l1 ++ l2, recent m, out)) (runs r start xs) ≡ some next
+        → (m' : Rep) × (more : List ℕ) × (next.0 ≡ drop (s.0 + lengths_of xs) l1 ++ l2) × (next.1 ≡ recent m')
+            × (next.2 ≡ out ++ more)
+            × (with (run r start' s (l1, recent m, out)) (runs r start' xs) ≡ some (drop (s.0 + lengths_of xs) l1, next.1, next.2))
+    by _ none o it = absurd (cc (rw o at it))
+    by again (some (rest, reps, now)) o it =
+        let (m1, more1, left, three, grown, one) = run-gave r start start' s l1 l2 m out (rest, reps, now) le (omega fits) o in
+        let fewer : lengths_of xs ≤ length (drop s.0 l1) = omega (length-drop s.0 l1, fits) in
+        let (m2, more2, left2, three2, grown2, others) =
+            again (drop s.0 l1) m1 now fewer (rw (o, left, three) at it) in
+        let twice : drop (lengths_of xs) (drop s.0 l1) ≡ drop (s.0 + lengths_of xs) l1 = drop-drop (lengths_of xs) s.0 l1 in
+        (m2, more1 ++ more2, rw twice at left2, three2, grown2 ∙ rw grown (append_assoc out more1 more2),
+         rw (one, three) (rw twice at others))
+
+-- They have the literals that they take.
+run-had : (r start : ℕ) (s : Sequence) (now next : List ℕ × List ℕ × List ℕ) → run r start s now ≡ some next
+    → (s.0 ≤ length now.0) × (next.0 ≡ drop s.0 now.0)
+unfolding and_then with if◌then◌else◌
+run-had r start s now next is = by (bytes s.0 now.0) refl is
+  where
+    found_by : (o : Option (ℕ × List ℕ)) (out rest : List ℕ) → with o (after r start s.2 out rest) ≡ some next → next.0 ≡ rest
+    found_by none out rest it = absurd (cc it)
+    found_by (some found) out rest it = (after-gave r start start s.2 out rest rest found next omega it).0
+    by : (o : Option (List ℕ × List ℕ)) → bytes s.0 now.0 ≡ o
+        → and_then (bytes s.0 now.0)
+            (λ literals rest. with (offset s.1 s.0 now.1) (after r start s.2 (now.2 ++ literals) rest)) ≡ some next
+        → (s.0 ≤ length now.0) × (next.0 ≡ drop s.0 now.0)
+    by none o it = absurd (cc (rw o at it))
+    by (some (front, rest)) o it =
+        let (enough, _, left) = bytes-gave o in
+        (enough, found_by (offset s.1 s.0 now.1) (now.2 ++ front) rest (rw o at it) ∙ left)
+
+runs-had : (r start : ℕ) (xs : List Sequence) (now next : List ℕ × List ℕ × List ℕ) → runs r start xs now ≡ some next
+    → lengths_of xs ≤ length now.0
+unfolding runs with
+runs-had r start [] now next is = omega
+runs-had r start (s ∷ xs) now next is = by (λ mid. runs-had r start xs mid next) (run r start s now) refl is
+  where
+    by : ((mid : List ℕ × List ℕ × List ℕ) → runs r start xs mid ≡ some next → lengths_of xs ≤ length mid.0)
+        → (o : Option (List ℕ × List ℕ × List ℕ)) → run r start s now ≡ o → with (run r start s now) (runs r start xs) ≡ some next
+        → s.0 + lengths_of xs ≤ length now.0
+    by _ none o it = absurd (cc (rw o at it))
+    by again (some mid) o it =
+        let (enough, left) = run-had r start s now mid o in
+        let others : lengths_of xs ≤ length mid.0 = again mid (rw o at it) in
+        omega (enough, rw left at others, length-drop s.0 now.0)
+
+-- ---- the split
+
+prefix : (now more source : List ℕ) (end : ℕ) → now ++ more ≡ take end source → take (length now) source ≡ now
+prefix now more source end is =
+    let long : length now + length more ≡ min end (length source) =
+        sym (length-append now more) ∙ ap (λ l. length l) is ∙ length-take end source in
+    let least : min (length now) end ≡ length now = omega long in
+    ap (λ n. take n source) (sym least) ∙ sym (take-take (length now) end source) ∙ rw (← is) (take_left now more)
+
+-- The literals and sequences do in two parts what they do in one.
+pub split : (source : List ℕ) (start end : ℕ) (before after : Rep) (l1 l2 : List ℕ) (xs ys : List Sequence)
+    → lengths_of xs ≡ length l1 → Executes source start end before after (l1 ++ l2) (xs ++ ys)
+    → (mid : ℕ) × (between : Rep) × Executes source start mid before between l1 xs × Executes source mid end between after l2 ys
+unfolding with if◌then◌else◌
+split source start end before after l1 l2 xs ys same is =
+    by (runs room st xs (l1 ++ l2, recent before, out)) refl
+      (rw (runs-append room st xs ys (l1 ++ l2, recent before, out),
+           with-assoc (runs room st xs (l1 ++ l2, recent before, out)) (runs room st ys) last) at is)
+  where
+    out : List ℕ
+    out = take start source
+    st : ℕ
+    st = length (take start source)
+    last : List ℕ × List ℕ × List ℕ → Option (List ℕ × List ℕ)
+    last now = if length (now.2 ++ now.0) - st ≤? room then some (now.2 ++ now.0, now.1) else none
+    by : (o : Option (List ℕ × List ℕ × List ℕ)) → runs room st xs (l1 ++ l2, recent before, out) ≡ o
+        → with (runs room st xs (l1 ++ l2, recent before, out)) (λ now. with (runs room st ys now) last)
+            ≡ some (take end source, recent after)
+        → (mid : ℕ) × (between : Rep) × Executes source start mid before between l1 xs
+            × Executes source mid end between after l2 ys
+    by none e it = absurd (cc (rw e at it))
+    by (some (rest, reps, now)) e it = next (runs room st ys (rest, reps, now)) refl (rw e at it)
+      where
+        next : (o' : Option (List ℕ × List ℕ × List ℕ)) → runs room st ys (rest, reps, now) ≡ o'
+            → with (runs room st ys (rest, reps, now)) last ≡ some (take end source, recent after)
+            → (mid : ℕ) × (between : Rep) × Executes source start mid before between l1 xs
+                × Executes source mid end between after l2 ys
+        next none e' it' = absurd (cc (rw e' at it'))
+        next (some (rest', reps', now')) e' it' = ends (length (now' ++ rest') - st ≤? room) refl (rw e' at it')
+          where
+            ends : (b : Bool) → (length (now' ++ rest') - st ≤? room) ≡ b
+                → last (rest', reps', now') ≡ some (take end source, recent after)
+                → (mid : ℕ) × (between : Rep) × Executes source start mid before between l1 xs
+                    × Executes source mid end between after l2 ys
+            ends false t is' = absurd (cc (rw t at is'))
+            ends true t is' =
+                let (m1, more, left, three, grown, one) =
+                    runs-gave room st st xs l1 l2 before out (rest, reps, now) omega (omega same) e in
+                let none_left : drop (lengths_of xs) l1 ≡ [] = rw same (drop-length l1) in
+                let left' : rest ≡ l2 = rw none_left at left in
+                let later : st ≤ length now = rw grown (omega (length-append out more)) in
+                let e'' : runs room st ys (l2 ++ [], recent m1, now) ≡ some (rest', reps', now') =
+                    rw (append-nil l2, ← left', ← three) e' in
+                let had : lengths_of ys ≤ length (l2 ++ []) = runs-had room st ys _ _ e'' in
+                let (m2, more2, left2, three2, grown2, two) =
+                    runs-gave room st (length now) ys l2 [] m1 now (rest', reps', now') later (rw (append-nil l2) at had) e'' in
+                let whole : some (now' ++ rest', reps') ≡ some (take end source, recent after) = rw t at is' in
+                let all = ap (λ x. x.0) (some-injective _ _ whole) in
+                let long : length (now' ++ rest') ≡ length now + length more2 + length rest' =
+                    omega (length-append now' rest', ap (λ l. length l) grown2, length-append now more2) in
+                let here : take (length now) source ≡ now =
+                    prefix now (more2 ++ rest') source end (sym (append_assoc now more2 rest') ∙ ap (λ l. l ++ rest') (sym grown2) ∙ all) in
+                let test1 : (length now - st ≤? room) ≡ true = grind (t, long) in
+                let test2 : (length (now' ++ rest') - length now ≤? room) ≡ true = grind (t, later) in
+                let one' : runs room st xs (l1, recent before, out) ≡ some ([], reps, now) = rw none_left at one in
+                let two' : runs room (length now) ys (l2, recent m1, now) ≡ some (rest', reps', now') =
+                    rw (left2, append-nil (drop (lengths_of ys) l2)) two in
+                (length now, m1, rw (one', append-nil now, test1, here, three) refl, rw (here, two', test2) whole)

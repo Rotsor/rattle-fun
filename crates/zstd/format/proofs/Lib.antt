@@ -4,6 +4,10 @@ mod Appends
 mod Distributions
 mod OnBits
 mod Words
+mod Shows
+mod Fused
+mod Copies
+mod Steps
 -- The goals of each source file
 pub mod Parser
 pub mod Bytes
@@ -12,6 +16,8 @@ pub mod Back
 pub mod Fse
 pub mod Huffman
 pub mod Literals
+pub mod Out
+pub mod Packed
 pub mod Sequences
 pub mod Xxhash
 pub mod Block

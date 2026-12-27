@@ -2,6 +2,7 @@
 
 use crate::block::{compressed, first_state};
 use crate::bytes::{next, number, take};
+use crate::out::Out;
 use crate::parser::require;
 use crate::xxhash::xxh64;
 
@@ -75,7 +76,7 @@ fn frame(input: &mut &[u8]) -> Option<Vec<u8>>
     // 3.1.1.2.4: Block_Maximum_Size
     let room = window_size.min(128 << 10);
     let mut state = first_state();
-    let mut out = Vec::new();
+    let mut out = Out::new(believed(content_size, input) + room);
     'blocks: loop {
         // 3.1.1.2: Block_Header
         let header = number(input, 3)?;
@@ -84,12 +85,10 @@ fn frame(input: &mut &[u8]) -> Option<Vec<u8>>
         let block_size = header >> 3;
         require(block_size <= room)?;
         if block_type == 0 {
-            out.extend_from_slice(take(input, block_size)?);
+            out.extend(take(input, block_size)?);
         } else if block_type == 1 {
             let byte = next(input)?;
-            'copies: for _ in 0..block_size {
-                out.push(byte);
-            }
+            out.fill(byte, block_size);
         } else if block_type == 2 {
             compressed(take(input, block_size)?, room, &mut state, &mut out)?;
         } else {
@@ -99,6 +98,7 @@ fn frame(input: &mut &[u8]) -> Option<Vec<u8>>
             break;
         }
     }
+    let out = out.finish();
     if field_size > 0 {
         require(out.len() == content_size)?;
     }
@@ -116,4 +116,12 @@ fn window(descriptor: usize) -> usize
 {
     let window_base = 1 << (10 + (descriptor >> 3));
     window_base + window_base / 8 * (descriptor & 7)
+}
+
+/// How much of a frame's size to make room for. The size may be a lie, so no more than 256 bytes for each of the input's, and 256 MB:
+/// the output grows if it needs more.
+fn believed(size: usize, input: &[u8]) -> usize
+    ensures { result ≤ 2 ^ 28 }
+{
+    size.min(input.len().min(1 << 20) * 256)
 }

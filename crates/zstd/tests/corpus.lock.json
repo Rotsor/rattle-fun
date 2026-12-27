@@ -4,17 +4,41 @@
    "sha256": "199109ed0f273e095da6ccd5fc9dc4cd8bb58daa06d62135e62090fea9d27488",
    "size": 20676672
   },
+  "http://data.astropy.org/tutorials/FITS-images/HorseHead.fits": {
+   "sha256": "c4bcc0bccbadf1488e4e361c0d8f04255dc344ff401fd4827139b3354eafe863",
+   "size": 1650240
+  },
   "http://mattmahoney.net/dc/enwik8.zip": {
    "sha256": "547994d9980ebed1288380d652999f38a14fe291a6247c157c3d33d4932534bc",
    "size": 36445475
+  },
+  "http://tdc-www.harvard.edu/catalogs/BSC5": {
+   "sha256": "e471d02eaf4eecb61c12f879a1cb6432ba9d7b68a9a8c5654a1eb42a0c8cc340",
+   "size": 291548
+  },
+  "http://www.festvox.org/cmu_arctic/cmu_arctic/cmu_us_bdl_arctic/wav/arctic_a0001.wav": {
+   "sha256": "2594562568c97203d6c3c2c2ff87b9a7c62389100a014934ab0ad39d15af0384",
+   "size": 103566
   },
   "http://www.secrepo.com/squid/access.log.gz": {
    "sha256": "94b46b9bc22686a78529e20300fa9ce0b4f7baad2b8432f0c03ce93e0bd7f850",
    "size": 23100259
   },
+  "https://api.nuget.org/v3-flatcontainer/libgit2sharp.nativebinaries/2.0.320/libgit2sharp.nativebinaries.2.0.320.nupkg": {
+   "sha256": "3aa2ad38bb242d475bd6095d01dc900b691c0cbfebf9118e8e4772a654d84e0d",
+   "size": 7898097
+  },
   "https://api.nuget.org/v3-flatcontainer/microsoft.data.sqlclient.sni.runtime/5.1.1/microsoft.data.sqlclient.sni.runtime.5.1.1.nupkg": {
    "sha256": "b9ec4fb7a5defd6d852b09de307c459beb01ce335cb52674095d0b2be90f8f07",
    "size": 887989
+  },
+  "https://api.nuget.org/v3-flatcontainer/skiasharp.nativeassets.win32/2.88.6/skiasharp.nativeassets.win32.2.88.6.nupkg": {
+   "sha256": "9630f842600edbfbf003a23c18850d90e3693b3986b0e549272f6f3c39e355f0",
+   "size": 11067547
+  },
+  "https://archive.apache.org/dist/tomcat/tomcat-9/v9.0.83/src/apache-tomcat-9.0.83-src.tar.gz": {
+   "sha256": "16e4c8ce39148ab1f7ea5491828dd6d88ab86c263dfac0e756ebc2ef8e13d023",
+   "size": 6300235
   },
   "https://archive.ics.uci.edu/ml/machine-learning-databases/adult/adult.data": {
    "sha256": "5b00264637dbfec36bdeaab5676b0b309ff9eb788d63554ca0a249491c86603d",
@@ -28,17 +52,45 @@
    "sha256": "bdfaa68d8984f0dc02beaca527b76f207d99b666d31d1da728ee0728182df697",
    "size": 2215244
   },
+  "https://buildd.debian.org/status/fetch.php?pkg=gsl&arch=arm64&ver=2.8%2Bdfsg-5&stamp=1730830858&raw=1": {
+   "sha256": "741dd1d79788cecd83beed841a9ca04634e0a1c3debfc6ecc810f2d6a5fa7bd7",
+   "size": 1489035
+  },
+  "https://cache.ruby-lang.org/pub/ruby/3.2/ruby-3.2.2.tar.gz": {
+   "sha256": "96c57558871a6748de5bc9f274e93f4b5aad06cd8f37befa0e8d94e7b8a423bc",
+   "size": 20467023
+  },
   "https://cdn.jsdelivr.net/npm/@fontsource/roboto@5.0.8/files/roboto-latin-400-normal.woff2": {
    "sha256": "f6734f8177112c0839b961f96d813fcb189d81b60e96c33278c1983b6f419615",
    "size": 15744
+  },
+  "https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.5.1/webfonts/fa-regular-400.woff2": {
+   "sha256": "2bccecf0bc7e96cd5ce4003abeb3ae9ee4a3d19158c4e6edfd2df32d2f0d5721",
+   "size": 25452
+  },
+  "https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.2/font/fonts/bootstrap-icons.woff2": {
+   "sha256": "5b2dd4d4f81cd1f52a50b0833ea12c8f63f2c4ae4d2c5a799fcc741feb2ea40f",
+   "size": 130648
   },
   "https://cdn.jsdelivr.net/npm/d3@7.8.5/dist/d3.js": {
    "sha256": "7b37ed53276b6c5f42d2291d839830bc3862763c5680e23865e5de92732a9358",
    "size": 586923
   },
+  "https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js": {
+   "sha256": "1156429a16a38cb8604dcc6518c19406d4226142d908f8edd2e3531443c54d19",
+   "size": 1024740
+  },
+  "https://cdn.jsdelivr.net/npm/lodash@4.17.21/lodash.min.js": {
+   "sha256": "a9705dfc47c0763380d851ab1801be6f76019f6b67e40e9b873f8b4a0603f7a9",
+   "size": 73015
+  },
   "https://cdn.jsdelivr.net/npm/react-dom@18.2.0/umd/react-dom.development.js": {
    "sha256": "6d11da926dde155c0d8773ae0e05bb64683f1f40d4e1eb628717dd8499172282",
    "size": 1077022
+  },
+  "https://cdn.jsdelivr.net/npm/vue@3.3.9/dist/vue.global.js": {
+   "sha256": "c2db9469bd72c8173a9db4c180dd1c53137c515e9d0788b27bf8e12693c14d8a",
+   "size": 478292
   },
   "https://code.jquery.com/jquery-3.7.1.js": {
    "sha256": "78a85aca2f0b110c29e0d2b137e09f0a1fb7a8e554b499f740d6744dc8962cfe",
@@ -52,6 +104,18 @@
    "sha256": "f140e8a5b73d3f53198555a63bfb827889394a42f20825df33c810c3d5e3f8fb",
    "size": 739071
   },
+  "https://cran.r-project.org/src/base/R-4/R-4.3.2.tar.gz": {
+   "sha256": "b3f5760ac2eee8026a3f0eefcb25b47723d978038eee8e844762094c860c452a",
+   "size": 35039225
+  },
+  "https://data.open-power-system-data.org/conventional_power_plants/2020-10-01/conventional_power_plants_EU.csv": {
+   "sha256": "1b0d3023adad342c35fcc712d466f88fa4ea8ab022bd9f6bfb122d93c751ae16",
+   "size": 1257718
+  },
+  "https://data.open-power-system-data.org/time_series/2020-10-06/time_series_60min_singleindex.csv": {
+   "sha256": "6a7f2bc571314cbf9c321cc03437691cd4be95c3a6f075e60ff99e8035c704c8",
+   "size": 130339665
+  },
   "https://doc.rust-lang.org/1.70.0/std/iter/trait.Iterator.html": {
    "sha256": "3d49d9f9253af29364d1bf2262ee37c48a636ec49754391315c56ce0df42976a",
    "size": 628518
@@ -63,6 +127,14 @@
   "https://download.redis.io/releases/redis-7.2.4.tar.gz": {
    "sha256": "8d104c26a154b29fd67d6568b4f375212212ad41e0c2caa3d66480e78dbd3b59",
    "size": 3386861
+  },
+  "https://downloads.openwrt.org/releases/23.05.2/targets/x86/64/openwrt-23.05.2-x86-64-generic-ext4-rootfs.img.gz": {
+   "sha256": "b48df205150a4465b48a21f9449b3cb79d2dd3181feda0cb0ebd6693e1dc3596",
+   "size": 5287370
+  },
+  "https://downloads.sourceforge.net/project/geographiclib/geoids-distrib/egm96-5.zip": {
+   "sha256": "dba71b3af87e306d4aab12babe62f6cbcd0efc10b84c9176cd90f9f66641690f",
+   "size": 16736810
   },
   "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&rettype=fasta&retmode=text&id=NC_045512.2": {
    "sha256": "0891c00cc2d503f58e0c600ce5ee64e9c64b939525c70d5486bc46cbc7cb073e",
@@ -96,9 +168,21 @@
    "sha256": "0f5f92ec7c06ad9fc9661e63bca6302134486c5f1d6987dbaa082d4caadbdb49",
    "size": 4539034
   },
+  "https://ftp.gnu.org/gnu/glibc/glibc-2.38.tar.gz": {
+   "sha256": "16e51e0455e288f03380b436e41d5927c60945abd86d0c9852b84be57dd6ed5e",
+   "size": 37494029
+  },
+  "https://github.com/freedoom/freedoom/releases/download/v0.12.1/freedoom-0.12.1.zip": {
+   "sha256": "f42c6810fc89b0282de1466c2c9c7c9818031a8d556256a6db1b69f6a77b5806",
+   "size": 21996221
+  },
   "https://github.com/jqlang/jq/releases/download/jq-1.7/jq-1.7.tar.gz": {
    "sha256": "402a0d6975d946e6f4e484d1a84320414a0ff8eb6cf49d2c11d144d4d344db62",
    "size": 1905863
+  },
+  "https://hackage.haskell.org/package/containers-0.6.7/docs/Data-Map-Internal.html": {
+   "sha256": "ab53bffa7cc7f07d5c88bd5af8dc67fbaeff04d2860ff4723d06e9a0311e852c",
+   "size": 427886
   },
   "https://hgdownload.soe.ucsc.edu/goldenPath/sacCer3/bigZips/sacCer3.2bit": {
    "sha256": "b061b22fdce3cb82c24d85101bc6eae98d23ea7194c1888c966b5446dd7909ab",
@@ -116,6 +200,18 @@
    "sha256": "e1ff18884359fe8beb795a5f414feb85a6ce3d929ad019c0d958c039d2b94a1b",
    "size": 352824413
   },
+  "https://huggingface.co/ggml-org/models/resolve/499bc8821c6b12b4e53c5bffcb21ec206f212d81/tinyllamas/stories260K.gguf": {
+   "sha256": "270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d",
+   "size": 1185376
+  },
+  "https://huggingface.co/microsoft/resnet-18/resolve/65a5785d9156231087c481e0c7dd33a5ff6f7e3e/model.safetensors": {
+   "sha256": "1cf00ee468998c23d084361b02cffadabacb5074105564c596b8079f77ecb126",
+   "size": 46812324
+  },
+  "https://huggingface.co/openai/whisper-tiny/resolve/169d4a4341b33bc18d8881c4b69c2e104e1cc0af/model.safetensors": {
+   "sha256": "7ebd0e69e78190ffe1438491fa05cc1f5c1aa3a4c4db3bc1723adbb551ea2395",
+   "size": 151061672
+  },
   "https://huggingface.co/prajjwal1/bert-tiny/resolve/6f75de8b60a9f8a2fdf7b69cbd86d9e64bcb3837/pytorch_model.bin": {
    "sha256": "dab2c2bddcfb48ea430ef63fd76d46d67d704487844d967256a50dd7d7fd0a66",
    "size": 17756393
@@ -124,6 +220,22 @@
    "sha256": "53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db",
    "size": 90868376
   },
+  "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/spk/planets/de432s.bsp": {
+   "sha256": "363f32e14f5255359ac32c4d38080cf28ab55564a5e16696a75f63394b666e9b",
+   "size": 10895360
+  },
+  "https://nces.ed.gov/programs/digest/d15/tables/xls/tabn203.20.xls": {
+   "sha256": "067358c9221df27a092b909f52ac21ee4c1651cdb896f13d643285030e6494ee",
+   "size": 54784
+  },
+  "https://nces.ed.gov/programs/digest/d15/tables/xls/tabn302.60.xls": {
+   "sha256": "43723f916acd62457bfa169d8541a7e7842cceeb6c7e3159953fa63e306c142f",
+   "size": 73216
+  },
+  "https://nginx.org/download/nginx-1.24.0.tar.gz": {
+   "sha256": "77a2541637b92a621e3ee76776c8b7b40cf6d707e69ba53a940283e30ff2f55d",
+   "size": 1112471
+  },
   "https://nodejs.org/docs/v20.10.0/api/fs.html": {
    "sha256": "075e2f9d89a3992453381491615e76ff94b90e24d75349907817e6329ec10af7",
    "size": 655064
@@ -131,6 +243,30 @@
   "https://nodejs.org/docs/v20.10.0/api/punycode.html": {
    "sha256": "c5b723a1f13f803de8d2816acd0847d3737663e67092df6dcfc80cd5e267b52e",
    "size": 26996
+  },
+  "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-207.pdf": {
+   "sha256": "0290d6ece24874287316f4bf430fef770aa4ec08a2227c8f2c1e5b2ff975e03d",
+   "size": 966908
+  },
+  "https://object.pouta.csc.fi/OPUS-EMEA/v3/moses/el-en.txt.zip": {
+   "sha256": "d216f3b9ee75090257a7e16a2b60891131a7ce324c81022790e909a8a501b915",
+   "size": 45264440
+  },
+  "https://object.pouta.csc.fi/OPUS-GlobalVoices/v2018q4/moses/ar-en.txt.zip": {
+   "sha256": "8948390aba40c351f9bd29474c8deef45a6b662146ec28ac918c94f8b3311364",
+   "size": 6780168
+  },
+  "https://object.pouta.csc.fi/OPUS-GlobalVoices/v2018q4/moses/en-sw.txt.zip": {
+   "sha256": "026c58fdb52245e3da1b7c3615089758a1c5114fdd2a8b539ad91565fd32fa7b",
+   "size": 2949574
+  },
+  "https://object.pouta.csc.fi/OPUS-infopankki/v1/moses/en-ru.txt.zip": {
+   "sha256": "4ef785852947ec3ed57caca2b410488c8909f11cf0df12592f20b862d9ffe95a",
+   "size": 2220544
+  },
+  "https://pages.stern.nyu.edu/~adamodar/pc/archives/ctryprem15.xls": {
+   "sha256": "1ee1caa8211ce21331f5015cfdcdf0ccdbd0c894a3e996568b2fac829946c358",
+   "size": 635904
   },
   "https://physionet.org/files/eegmmidb/1.0.0/S001/S001R01.edf": {
    "sha256": "4743b736131a7e147c150e8b37711029b6cda5e356c4b3e8261a03cdcaaf8b0c",
@@ -148,17 +284,61 @@
    "sha256": "e3111a2fd4da24af15d6459ef9eacfe54106b38e27b4a21821b75c3f5d2d5baf",
    "size": 557596
   },
+  "https://raw.githubusercontent.com/ArduPilot/pymavlink/ea3d17445276e8153e086ef31f92f3275f4dc964/tests/test.BIN": {
+   "sha256": "a51f040b2ad7f55185c1da5705f226f51469b86562c4ff76d05c99e0e52c2bf4",
+   "size": 65536
+  },
+  "https://raw.githubusercontent.com/BenLangmead/bowtie2/f9d216d6246d0a99a053c31beaef948ecc4304c4/example/reads/reads_1.fq": {
+   "sha256": "b0c7a62db761527278c68d4e533eeff7babb329bf91b7fb0767799812f2fb95c",
+   "size": 2285692
+  },
+  "https://raw.githubusercontent.com/Bowserinator/Periodic-Table-JSON/a4859536499c2cb7ddf2666d8273e4ec98084d0a/PeriodicTableJSON.json": {
+   "sha256": "e34d5ea4c20c3fd5c51cef52360d1527e4fbdcaebc141f3b74f4dabd3d910638",
+   "size": 340342
+  },
   "https://raw.githubusercontent.com/CSSEGISandData/COVID-19/4360e50239b4eb6b22f3a1759323748f36752177/csse_covid_19_data/csse_covid_19_time_series/time_series_covid19_deaths_global.csv": {
    "sha256": "4e87757a3e059c45650a1e1856614f8e339ee3c70653c378a7ba6f7b0ee8c72e",
    "size": 1255258
+  },
+  "https://raw.githubusercontent.com/EddyRivasLab/hmmer/9acd8b6758a0ca5d21db6d167e0277484341929b/tutorial/Pkinase.hmm": {
+   "sha256": "17754c407138f16a68dc208418fe9cacc00b9d3833dbf756e1cf0610db76bb0a",
+   "size": 122014
+  },
+  "https://raw.githubusercontent.com/GeospatialPython/pyshp/f090bef866e7d65fa64b366bfd8dcfcc2a40aa47/tests/shapefiles/blockgroups.dbf": {
+   "sha256": "40150e699817abdd5753e562ddec8cacc4f16cfd5ed45eca844aadb9a9fb3043",
+   "size": 236775
+  },
+  "https://raw.githubusercontent.com/HoTT/book/578b85cc8d586b1677ec4335148adeb443057d24/reals.tex": {
+   "sha256": "f5e4803e17abdb2fbb75a6ebd30022a9587a914711f3ca77dc8fcce50fda39e7",
+   "size": 190590
+  },
+  "https://raw.githubusercontent.com/IDPF/epub3-samples/7651e2002b631e6577fadf7e9e0692fa6efb8746/30/cc-shared-culture/EPUB/audio/asharedculture_soundtrack.mp3": {
+   "sha256": "84196b019d96fae2e61ee4892a37a20df1947b972432065d78b89ca3f8bf2050",
+   "size": 3265152
+  },
+  "https://raw.githubusercontent.com/IDPF/epub3-samples/7651e2002b631e6577fadf7e9e0692fa6efb8746/30/linear-algebra/EPUB/xhtml/fcla-xml-2.30li58.xhtml": {
+   "sha256": "793659ff04006b3d3847c2e4c3ce0e13ea0a4ceedc293ab5276d276e62aab48c",
+   "size": 2020786
   },
   "https://raw.githubusercontent.com/Jakobovski/free-spoken-digit-dataset/26eb9aaf76e81b692f806f9140c2d2777410d7a1/recordings/0_jackson_0.wav": {
    "sha256": "eea86018ce1730baaf7f5dd6ec88c1f727dd90203521a9115b489310a248ea05",
    "size": 10340
   },
+  "https://raw.githubusercontent.com/JuliaLang/julia/v1.10.0/base/sort.jl": {
+   "sha256": "61401ef95f46f60bf94f1d27b572159f5ccaa4db9f3e6dd79203266dd2b5e1b8",
+   "size": 72437
+  },
   "https://raw.githubusercontent.com/KhronosGroup/Vulkan-Docs/768c9c7221ea8d70b5239baab0d5aef0cdaf6002/xml/vk.xml": {
    "sha256": "ec7694a94dfec1d95a09b36b1c8e158d965768b6770b632be89bb3d9b8b7aff3",
    "size": 3387966
+  },
+  "https://raw.githubusercontent.com/MDAnalysis/mdanalysis/d965de9254568acf4640c3332b9c103eb7a7a49a/testsuite/MDAnalysisTests/data/adk_dims.dcd": {
+   "sha256": "859a5bd9e7de45a0f2401f7971c5ffc296168e7c23f6f65382bde7c1686c19f1",
+   "size": 3931724
+  },
+  "https://raw.githubusercontent.com/NUKnightLab/sql-mysteries/a7aa22701bd41b24e905be387fb17326db982df9/sql-murder-mystery.db": {
+   "sha256": "b8a9e0ff65c73fb790544240805309dd938ff2bd6993ec0e671e4a4c228e740b",
+   "size": 3661824
   },
   "https://raw.githubusercontent.com/OAI/OpenAPI-Specification/4f86429f134f7e48b6351563549b4502fc69de52/_archive_/schemas/v2.0/schema.json": {
    "sha256": "b36871c8016292c5e66dd3b203e69aeff98bfef97e0b3c67c1909036095586a5",
@@ -176,6 +356,14 @@
    "sha256": "3b18fb8625961eb8d0e3e88ee5293d33de4bb70d1a7dca611d145b17551dbca4",
    "size": 262976
   },
+  "https://raw.githubusercontent.com/OTRF/Security-Datasets/d9d40ef123d2c87d5d3df28c96bcab4f0faccc87/datasets/atomic/windows/lateral_movement/host/empire_shell_dcerpc_smb_service_dll_hijack.zip": {
+   "sha256": "59265c906bf2fdac09b876cfa137f6e81e645d85d550c5b4efdebb8f3f491428",
+   "size": 865367
+  },
+  "https://raw.githubusercontent.com/OpenRefine/OpenRefine/4805d807847a43a0d4b5304fd4b3701cb83ce416/extensions/wikibase/tests/data/entitycache/entitycache-P633.json": {
+   "sha256": "cfd72ade4cc36132663e060bf34b800b217df6f2a2739a15deda799f54c40918",
+   "size": 89184
+  },
   "https://raw.githubusercontent.com/PDAL/PDAL/0f3cc5d740d8baed0fd7dbf522aa30c63c9e024a/test/data/las/1.2-with-color.las": {
    "sha256": "1d3e00eae856bffa6e55778dbfc05bdedc992504c64dbf366d5fd2eb6489ee45",
    "size": 36439
@@ -183,6 +371,10 @@
   "https://raw.githubusercontent.com/PDAL/PDAL/0f3cc5d740d8baed0fd7dbf522aa30c63c9e024a/test/data/las/autzen_trim.las": {
    "sha256": "3d351885f3aa03d5ac92358037ba0b850ea4f56f644ffcc56d57cd5d830aaf75",
    "size": 3742038
+  },
+  "https://raw.githubusercontent.com/PX4/pyulog/07efc5ba91eea280fa48b6f8a061c9512c7b5c2b/test/sample.ulg": {
+   "sha256": "81952e6059bc095717e7911c010e07f85749d6b04d332a5ffc51575a3fd0a558",
+   "size": 4053364
   },
   "https://raw.githubusercontent.com/PerseusDL/canonical-greekLit/7d430e754771db61a4ae6dc3e79965bf937623e9/data/tlg0012/tlg001/tlg0012.tlg001.perseus-grc2.xml": {
    "sha256": "16c9c6cf77748fc6a1cf7fa97fce788d1c71a61642271de02aaca7dadaa8f2bd",
@@ -192,6 +384,14 @@
    "sha256": "71bc04c4b8ddbdaf9f35a46a3f8de2b3113919e76a5303529e79a8c0afa35451",
    "size": 49067
   },
+  "https://raw.githubusercontent.com/airbnb/lottie-web/bede03d25d232826e0c9dca1733d542d8a7754fb/demo/adrock/data.json": {
+   "sha256": "3128162d63a6ee62aa5b5f30d97b09a80c2af55789225cc5fa9cb81e3715e70d",
+   "size": 126899
+  },
+  "https://raw.githubusercontent.com/allisonhorst/palmerpenguins/8957207b78d6ccd1b4654a9dd9c9041b657478ab/inst/extdata/penguins_raw.csv": {
+   "sha256": "144f623143c9360fd77322a4f86acb06dc198814dbd2669724c63e6457b907bd",
+   "size": 53098
+  },
   "https://raw.githubusercontent.com/aozorahack/aozorabunko_text/0984f7dc18a2270bdfd2ff99bf14fd1b3ebb4f65/cards/000129/files/2084_ruby_17360/2084_ruby_17360.txt": {
    "sha256": "5528bed757d5074d452bc53838970f85c35776a31e2bcdc8e3af23bbe3581226",
    "size": 1139095
@@ -199,6 +399,38 @@
   "https://raw.githubusercontent.com/aozorahack/aozorabunko_text/0984f7dc18a2270bdfd2ff99bf14fd1b3ebb4f65/cards/000168/files/2246_ruby_3821/2246_ruby_3821.txt": {
    "sha256": "6bd71c772d7fdcc6a9bf9f605fdb003f755f3b4a7fca918da77535061f62d2e6",
    "size": 1169813
+  },
+  "https://raw.githubusercontent.com/apache/poi/4d758475a9c63935eebb7f3bc45cb5fa44441f52/test-data/spreadsheet/57231_MixedGasReport.xls": {
+   "sha256": "215a67aff2a81eb285055505053618948643b05fc6b81bd9bed7344711191a9c",
+   "size": 2322432
+  },
+  "https://raw.githubusercontent.com/apache/poi/4d758475a9c63935eebb7f3bc45cb5fa44441f52/test-data/spreadsheet/ConditionalFormattingSamples.xls": {
+   "sha256": "d1942d857ffbd4d10ebca1745cd5d70c14af9d9f1388c91ed0a0800e31ad5ce7",
+   "size": 1402368
+  },
+  "https://raw.githubusercontent.com/assimp/assimp/b4af70c194cb7a8d35a3f32e8fe464c28e9a6809/test/models/STL/Wuson.stl": {
+   "sha256": "32bed7d4aa97a5d7b05a8adf0955e15e7da0685ef676b11a99ab599844b8316e",
+   "size": 186684
+  },
+  "https://raw.githubusercontent.com/astronexus/HYG-Database/c7f7f883fe678cc7680169a50ccd7dcc49b060ce/hyg/CURRENT/hygdata_v41.csv": {
+   "sha256": "d9f69fd86bbf90a4e4d52b4c5c53eacfa6dfc0bfdef85bfd94f095e0bebe4ebd",
+   "size": 33932548
+  },
+  "https://raw.githubusercontent.com/bioperl/bioperl-live/fe498c9435200b41d6cfe3b61f2fccdfec5ce002/t/data/ECAPAH02.embl": {
+   "sha256": "7e6ea21039d76a4d6f1b03b6af2a6b9eb6bcd987433fda145457bac40d3e837a",
+   "size": 246524
+  },
+  "https://raw.githubusercontent.com/bioperl/bioperl-live/fe498c9435200b41d6cfe3b61f2fccdfec5ce002/t/data/NC_001284.gbk": {
+   "sha256": "f1aa6bacfb1034c1a75514337117f00ba7fad73cde5b93d8e03ddcd7e8eb4212",
+   "size": 604326
+  },
+  "https://raw.githubusercontent.com/bioperl/bioperl-live/fe498c9435200b41d6cfe3b61f2fccdfec5ce002/t/data/seqfeaturedb/test.gff3": {
+   "sha256": "c20e892bd8cbeea624307d7d3deb0a4dcffb3e63c82317c0daef6c5d8d5cdfba",
+   "size": 81280
+  },
+  "https://raw.githubusercontent.com/bioperl/bioperl-live/fe498c9435200b41d6cfe3b61f2fccdfec5ce002/t/data/tol-2010-02-18.nhx": {
+   "sha256": "384edeb1296d470ddd1a8b986c77493d2a1a0e875f585daa727d87667f115e8b",
+   "size": 3096303
   },
   "https://raw.githubusercontent.com/biopython/biopython/9692b81eb38688ac3f2ec6bbe02f39e090d95132/Tests/GenBank/NC_000932.gb": {
    "sha256": "a8b5d8239001f56a5b8b3ff047b10338b839329cf594aad36bfa4755a0dfb480",
@@ -236,6 +468,10 @@
    "sha256": "0fe65c2d1880337cafd808e8121545ab79a367f757d282eb2feaf9c0d1b7d159",
    "size": 1452075
   },
+  "https://raw.githubusercontent.com/clojure/clojure/ce55092f2b2f5481d25cff6205470c1335760ef6/src/clj/clojure/set.clj": {
+   "sha256": "ac2e6d7f3fa0140a35e5d8c7f8ccf9870035e97889c8c89a3d445851178eb08f",
+   "size": 5339
+  },
   "https://raw.githubusercontent.com/codecrafters-io/sample-sqlite-databases/6805601903957406acf80a1d575bdfa6cf304321/sample.db": {
    "sha256": "81ea9ed89d7e73d8a0a72084eeed09f6e1e1d5b2ab7604303b637a509b302451",
    "size": 16384
@@ -243,6 +479,10 @@
   "https://raw.githubusercontent.com/codecrafters-io/sample-sqlite-databases/6805601903957406acf80a1d575bdfa6cf304321/superheroes.db": {
    "sha256": "603056246dea561769acaf895fc969fe375cbfa1406cc876c09ba11275b6a755",
    "size": 1257472
+  },
+  "https://raw.githubusercontent.com/commonmark/commonmark-spec/8a5f7646e9f67c3004f023d262b3e6b596afc2ed/spec.txt": {
+   "sha256": "695b4b2137292a32ab2bf1f009fc0ff2097687c7a8ce0b1b2ffebbd87caaccad",
+   "size": 206234
   },
   "https://raw.githubusercontent.com/darold/pgbadger/67a3ae6e1c19aa2795b9325434c4a9f70221784d/t/fixtures/azure_diag_settings.log": {
    "sha256": "7385c82916f2a5b4a17b8119a2649a78537d6c0ebf213a2ee0fa2c595e36b1b9",
@@ -264,6 +504,22 @@
    "sha256": "ba004ebc5fcdad59544fd8ced262d1793ca02c7936c5d7668a355c6a683d6fa8",
    "size": 17722832
   },
+  "https://raw.githubusercontent.com/datasets/gdp/f25fd68097e2e0e7503b4395e1a3d459f3835320/data/gdp.csv": {
+   "sha256": "44a6bea0b15491552abbe08b502f007622e6be9e22fbb9122614cdee31a7074b",
+   "size": 580377
+  },
+  "https://raw.githubusercontent.com/datasets/gdp/f25fd68097e2e0e7503b4395e1a3d459f3835320/data/top-economies.csv": {
+   "sha256": "0084ec3f8da61f950bbdeea883ac84862864384ebff611cb3e7e8295a9d46288",
+   "size": 5595
+  },
+  "https://raw.githubusercontent.com/davidmegginson/ourairports-data/0923161ce2b82aa6eb3f6342c404ecd1ea5d0874/runways.csv": {
+   "sha256": "1c3d2d12f96784f2efd2b749d8134af9f2a4142c908f68bf28ccc9bb9a3e2e7f",
+   "size": 4093481
+  },
+  "https://raw.githubusercontent.com/dr5hn/countries-states-cities-database/d324b7ad6f5021ea92f432e6112d43beedc1f5a7/sqlite/counties.sqlite3": {
+   "sha256": "96fef1ea5a7a9d13e3573e99cac859a285a0b7466f3f3f787bedfa531aee4c0b",
+   "size": 5353472
+  },
   "https://raw.githubusercontent.com/duckdb/duckdb/0a7e8df597f639b8e9d582962b9ae329a76e38e9/data/attach_test/attach.db": {
    "sha256": "9bb4e80ba6f4d4aecada92ddd4929f335e3a335ee3375c33f4718965f90fa9de",
    "size": 2895872
@@ -271,6 +527,14 @@
   "https://raw.githubusercontent.com/e9t/nsmc/cc0670e872d4ac27bfe36c87456783004b39ef6c/ratings_test.txt": {
    "sha256": "8ac9f64052f11dbf6ae0acb5e038f03d90a76f0eda7820cfb3a92d02edfcebda",
    "size": 4893335
+  },
+  "https://raw.githubusercontent.com/elastic/beats/ab58bbdce1c3be824abf461c1898d50c52918fce/filebeat/module/elasticsearch/server/test/test.log": {
+   "sha256": "810158e3ea1ee48e55c8eebe84d53e31fd9f2a5ff06cdb8940424219648c5837",
+   "size": 13553
+  },
+  "https://raw.githubusercontent.com/elastic/beats/ab58bbdce1c3be824abf461c1898d50c52918fce/filebeat/module/redis/log/test/redis-debian-1.2.6.log": {
+   "sha256": "0bad98efc620d3991521bfe8631c17ea878709fa217619c72eba5d6be2d8202b",
+   "size": 702383
   },
   "https://raw.githubusercontent.com/elastic/examples/6d86454ebb7a850bcd7e80abe86fe683370018a6/Common%20Data%20Formats/nginx_logs/nginx_logs": {
    "sha256": "526832433ab552466dc8623390fd92dc052b4f301b2eec94836a5c42a46937df",
@@ -296,6 +560,10 @@
    "sha256": "7c1e6db788a9fc77b95a6163455bb473572f86b6d99d3f0a1f48c8684e8bf5c2",
    "size": 163375
   },
+  "https://raw.githubusercontent.com/equinor/segyio/4b914fffeb11905953ab5ad9c989152dd2e1ee6f/test-data/multiformats/Format1msb.sgy": {
+   "sha256": "57cd19a9807beefafb1729b56faccc71c1ed936a8b80a54aa6113761af000119",
+   "size": 227160
+  },
   "https://raw.githubusercontent.com/fail2ban/fail2ban/749cbebcebb42457b0049b528e27721b779d70ac/fail2ban/tests/files/logs/sshd": {
    "sha256": "431697f0448ccc6d8268c01fde7014c39d204c0f0e9d36a811cb7408f6a79bcc",
    "size": 38405
@@ -316,9 +584,21 @@
    "sha256": "4609bcc6763a8a2dee7064f1d1f984f71bb403eb5b4ed78a2eeec338c0b5d353",
    "size": 588541
   },
+  "https://raw.githubusercontent.com/ggerganov/whisper.cpp/c331e9ca30b539cb5104150cabd654b6d6cd011c/samples/jfk.wav": {
+   "sha256": "59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e",
+   "size": 352078
+  },
   "https://raw.githubusercontent.com/github/rest-api-description/969698b2f8d0d511d3ed208a3868d0772d4f5df6/descriptions/api.github.com/api.github.com.json": {
    "sha256": "4dce9e1717057156657c7206ad42bff60f6ca1e6982a4525d75ad5fcc2f1ceb3",
    "size": 14695085
+  },
+  "https://raw.githubusercontent.com/godotengine/godot-docs/a272665d44635ec24da0d73835198b3273c58053/tutorials/navigation/img/baked_navmesh.png": {
+   "sha256": "d92eb27278a61cdd8b3618d11f9b79a3f12102770f68919de881a28a02138594",
+   "size": 488924
+  },
+  "https://raw.githubusercontent.com/godotengine/godot-docs/a272665d44635ec24da0d73835198b3273c58053/tutorials/rendering/img/rendering_hdr_output_tonemap_white.jpg": {
+   "sha256": "bbe94d5b13d7b527be10ed01bd53d01cba7a5f65d6c0afd3478cb14043539d35",
+   "size": 100198
   },
   "https://raw.githubusercontent.com/golang/go/e4ef5a2941fbe65c5157153d13fd6fcc334d6ed0/src/net/http/server.go": {
    "sha256": "bcac8e17eecd3d0845be3a3764565fe095b2c1b3380beece9cae556235a0eeef",
@@ -327,6 +607,10 @@
   "https://raw.githubusercontent.com/golang/go/e4ef5a2941fbe65c5157153d13fd6fcc334d6ed0/src/sort/sort.go": {
    "sha256": "100e49103d23dd6b8335a50b17ae6e9db2b056cb1217d964dcf58852c3c6f8a1",
    "size": 10503
+  },
+  "https://raw.githubusercontent.com/googleapis/google-api-go-client/e0f566e061fdf8ff5063e01b4aee31e142d91ab1/compute/v1/compute-api.json": {
+   "sha256": "e62ee7a3be04a7f06ed3fc17affc580a2d32765d3c0feab6c8fb5b778e3fd84f",
+   "size": 6509529
   },
   "https://raw.githubusercontent.com/iamcal/emoji-data/e77759c296ed37beb0dbd63908b43d8619509c6d/emoji.json": {
    "sha256": "8736d721991e48c41c57acc46b65e5d32258a45e4bcdebcc6012f420f81e775d",
@@ -339,6 +623,30 @@
   "https://raw.githubusercontent.com/igvteam/igv.js/e9c7e3840bcba9ae2efd19b81d22dd19c333a242/test/data/vcf/cnv.vcf": {
    "sha256": "c4141402456592b73071ed0af9e6b99305e6d39320bd6965e67e96126beff4ba",
    "size": 25222
+  },
+  "https://raw.githubusercontent.com/imageio/imageio-binaries/f8f64710ea88e7e4a352c0f7d8c0deac9f5fd685/images/bacterial_colony.tif": {
+   "sha256": "f0a479d9987e9f7092954cd8be5848fbe52a4cbb260ad8d537c204750711b401",
+   "size": 4659967
+  },
+  "https://raw.githubusercontent.com/jahlborn/jackcess/be0a2139b087a227d14cafd4ea231306a5a3a862/src/test/data/V1997/test2V1997.mdb": {
+   "sha256": "ac96a660d650cd61a23f93bee804523cce7db70daabe932a5bbfc99c5c92b668",
+   "size": 137216
+  },
+  "https://raw.githubusercontent.com/jahlborn/jackcess/be0a2139b087a227d14cafd4ea231306a5a3a862/src/test/data/V1997/testIndexCodesV1997.mdb": {
+   "sha256": "75c7b039f339e0cf364320ee988002811fd6c4e37e91033356fd16c7eb6a82b1",
+   "size": 462848
+  },
+  "https://raw.githubusercontent.com/jakevdp/PythonDataScienceHandbook/d66231454ef753818dc9213c9b5942e067266966/notebooks/03.09-Pivot-Tables.ipynb": {
+   "sha256": "ca4361b5e0b5d29f695bd537c41e2fc3eaec0d1149893e35db159bc17c357bb9",
+   "size": 158748
+  },
+  "https://raw.githubusercontent.com/jennybc/gapminder/391b5a40d3574c3b89d889dd7d72f7f3fdb4a70c/inst/extdata/gapminder.tsv": {
+   "sha256": "f74275b4a2f4a7c8e3a09a752f9d6e43d1759d78d5cbfdebaaa3e1a6efc68f78",
+   "size": 81932
+  },
+  "https://raw.githubusercontent.com/jlevy/the-art-of-command-line/6b50745d2e788add2e8f1ed29010e72659a9a074/README-zh.md": {
+   "sha256": "3cb351a7e3c4b70d666612a74a930f459374982c42ad697bca22167814a12e66",
+   "size": 40555
   },
   "https://raw.githubusercontent.com/johan/world.geo.json/34c96bba9c07d2ceb30696c599bb51a5b939b20f/countries.geo.json": {
    "sha256": "bc2356a26a2976f98e4aaf1b24c5693d5a4dc9b6178aeb952dbafbcd42c73bcd",
@@ -376,9 +684,21 @@
    "sha256": "77ea5436547c82c9be2f72308f13b64de3dc889d8c9f3708be3638e6e17cff41",
    "size": 4330524
   },
+  "https://raw.githubusercontent.com/libvips/libvips/e5f525ece33bbb5fc17f7d8f45ae2a032281e5e8/test/test-suite/images/MARBLES.BMP": {
+   "sha256": "e469f2e38602c1a53350e929ca6e5794abc6bd83e93c1d9409eee7a791df0ccc",
+   "size": 4264316
+  },
+  "https://raw.githubusercontent.com/libvips/libvips/e5f525ece33bbb5fc17f7d8f45ae2a032281e5e8/test/test-suite/images/dicom_test_image.dcm": {
+   "sha256": "716b87fd350b234a3e1a119654897eeb91ffc86cafe98414de5b1fdeccfdd3c9",
+   "size": 135424
+  },
   "https://raw.githubusercontent.com/linuxacademy/content-elastic-log-samples/831c7f9af5f949f5dd234ffb566e0eb9e9fcf27f/access.log": {
    "sha256": "f15c31e905f86c7b4b6ab44aee74d0a2086dce89f010187d983edea7ef0364ef",
    "size": 2370789
+  },
+  "https://raw.githubusercontent.com/lipis/flag-icons/a5c42303493da4afb43613011795c7910e115e0e/flags/4x3/mx.svg": {
+   "sha256": "a69c2cc882900cde5fdb04b6baa89bcb365580d33152d4d00d572c79ebdb535e",
+   "size": 84737
   },
   "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-17.0.1/llvm/lib/Target/X86/X86ISelLowering.cpp": {
    "sha256": "177f6bbf79f5319b10caf1e057bb31d4e2751b07c5adaf487b556fbfb8d260c2",
@@ -408,9 +728,21 @@
    "sha256": "372fb809464a6d6016e599e9272d7cf1e8b644f25c90c7f76f19c936362456d0",
    "size": 285433
   },
+  "https://raw.githubusercontent.com/mapbox/node-mbtiles/03220bc2fade2ba197ea2bab9cc44033f3a0b37e/test/fixtures/plain_1.mbtiles": {
+   "sha256": "1f8dd5a068579005500967066213421144d6e1aef6673624cfe439b68f162c95",
+   "size": 561152
+  },
+  "https://raw.githubusercontent.com/mastodon/mastodon/aa681189f3ef03f319cdb8674c3bdb623f6da4f1/app/javascript/mastodon/locales/hi.json": {
+   "sha256": "abe7669267231ad148f93518f5241028b40c10e4d5dbb040e7ef40ce043a5098",
+   "size": 38846
+  },
   "https://raw.githubusercontent.com/matplotlib/matplotlib/bcf18b1b9ed6f6dc1b52585e013e15b7f0f75f60/lib/mpl_toolkits/mplot3d/tests/baseline_images/test_axes3d/bar3d.png": {
    "sha256": "2d1d259f7c4488e21248c4c577f6943506c1d545a4e123899cb7972e8fd215c6",
    "size": 76603
+  },
+  "https://raw.githubusercontent.com/mavlink/mavlink/7f40b8ce41941cd35f0b58075f7d5121e637dfb0/message_definitions/v1.0/common.xml": {
+   "sha256": "28d957c45b9a47590d9d223cd6f49abbad5e65924965c9f7f307f711b4a229d5",
+   "size": 693073
   },
   "https://raw.githubusercontent.com/maxmind/MaxMind-DB/139cf97d91ce0580741f7466a7eb34acc83ae940/test-data/GeoIP2-City-Test.mmdb": {
    "sha256": "1394af009121820d43b620fea19fc4b6f09141698091c00f70f225a982389035",
@@ -431,6 +763,22 @@
   "https://raw.githubusercontent.com/microsoft/TypeScript/v5.2.2/src/compiler/checker.ts": {
    "sha256": "1086b2a9e9be25380c096f6ed09006c1ef47d984a0f55e3196245ad248b046db",
    "size": 2873282
+  },
+  "https://raw.githubusercontent.com/microsoft/gctoolkit-testdata/e46acd9470fe03f63470174f76386328cf6db836/gctoolkit-gclogs/streaming/gc.log": {
+   "sha256": "a15db8dfd2926f6028f66a91a976b55135ad24457307942baa78de9bbe96bd74",
+   "size": 42113250
+  },
+  "https://raw.githubusercontent.com/mikedh/trimesh/87548dfe8c31cc4d084ebb75873c43290f2bddf4/models/counter.unitsmm.STL": {
+   "sha256": "770c966cd97988375f8429fe9dea5c0aef7bc0ffaa3db0cf3a0ea4749ab90774",
+   "size": 4187584
+  },
+  "https://raw.githubusercontent.com/mikedh/trimesh/87548dfe8c31cc4d084ebb75873c43290f2bddf4/models/plate_holes.STL": {
+   "sha256": "318f92206dd20b2cede5b70eb5e686d3627c6b157b91e9ed383314329dcff209",
+   "size": 62684
+  },
+  "https://raw.githubusercontent.com/mkerrisk/man-pages/ae6b221882ce71ba82fcdbe02419a225111502f0/man2/open.2": {
+   "sha256": "ebe19149231b1ad5a99f32e1bdabdf1a796d7383192e91fecd41b2d6968fd558",
+   "size": 49483
   },
   "https://raw.githubusercontent.com/mledoze/countries/b308798e6a52c231b192eec2fcefeb886a7e16bc/countries.json": {
    "sha256": "58b5c76bfe021f534144a50b6df800f153182d83e0db053d846208afc8b0ff62",
@@ -460,6 +808,18 @@
    "sha256": "a7754cbe722ea21f0f9ab1ef07f4f07ee1e85b9cc99191ebde0b49fabb3c149a",
    "size": 9032143
   },
+  "https://raw.githubusercontent.com/neurolabusc/niivue-images/87579783591ae33603452ba48f1e20cc80a860f6/mni152.nii.gz": {
+   "sha256": "dbbd4542823c1e2b12265c9b7e3cf959ee02ff7829bbf05cdcfbecc0013a00fa",
+   "size": 4336029
+  },
+  "https://raw.githubusercontent.com/nextstrain/zika-tutorial/4d8c89e325658173fed12d440dfbbe9a99b0ccb2/config/zika_outgroup.gb": {
+   "sha256": "65b4923dc3f2927fd0ae3f916743604f1b0eacf614951b699b1c83d2d399fea8",
+   "size": 21603
+  },
+  "https://raw.githubusercontent.com/nextstrain/zika-tutorial/4d8c89e325658173fed12d440dfbbe9a99b0ccb2/data/sequences.fasta": {
+   "sha256": "e1739c4f4d1000d9c626e57559395045c834a520bb1f4d6e6312d36c2a3910e9",
+   "size": 361297
+  },
   "https://raw.githubusercontent.com/nf-core/test-datasets/ad90eb2b6185ac34ecd214051e88cab18a91cb94/data/genomics/homo_sapiens/genome/GRCh37_chr22.fasta.gz": {
    "sha256": "9eab41e160d8fca3ff3fd161a7e747e476752b61faacaefa0752af730a6c018d",
    "size": 9563043
@@ -467,6 +827,10 @@
   "https://raw.githubusercontent.com/nltk/nltk_data/550b6625bcef1f2abff2ff770a5a0d272c9c6b2a/packages/corpora/webtext.zip": {
    "sha256": "9e32dbae4879464b8f420a0dc721855bb26167b720d7695588d2ca2aeadf501a",
    "size": 646297
+  },
+  "https://raw.githubusercontent.com/npm/cli/7acc37758c66bd6c7fb04d80e21b61c2e886a71a/package-lock.json": {
+   "sha256": "87171b3c43a73fe677dc275b0ed08b07726a038bc17f9dcced7e0e39473c8af7",
+   "size": 428621
   },
   "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/ca96624a56bd078437bca8184e78163e5039ad19/110m_cultural/ne_110m_admin_0_countries.dbf": {
    "sha256": "49f6c51d52a072325886b8b054394fc65ab55f5a0982ac35737accf6b68a39f7",
@@ -483,6 +847,14 @@
   "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/ca96624a56bd078437bca8184e78163e5039ad19/50m_physical/ne_50m_coastline.shp": {
    "sha256": "797d675af9613f80b51ab6049fa32e589974d7a97c6497ca56772965f179ed26",
    "size": 1046728
+  },
+  "https://raw.githubusercontent.com/obspy/obspy/9079f60ba41869db6b497561047cf3b4530e13c1/obspy/signal/tests/data/CRLZ.HHZ.10.NZ.SAC": {
+   "sha256": "c9011fd76050172e06ec067da99e06b40abad173dcdf2f80e3e343b64639127a",
+   "size": 131704
+  },
+  "https://raw.githubusercontent.com/ocaml/ocaml/5717a14d0e3dc2b0e41ab94b82977d5761f70ea2/typing/typecore.ml": {
+   "sha256": "5c3c4dc0f549b7c8eb749b75453b85232f3155853d473c04e9ecb169ed6b8c5c",
+   "size": 239525
   },
   "https://raw.githubusercontent.com/ocatak/apache-http-logs/9c4bdf5d9cdabe1b8716a9068a0faa4c55dcdbd6/acunetix.txt": {
    "sha256": "c11125de242e68c524c7ca3b9e844dd64cbaa897c85d71df5d4946127f440136",
@@ -520,6 +892,14 @@
    "sha256": "ceb253bc3241dfb97697246c0090064128cc93666a7493f5a917de3dfe6e3e07",
    "size": 13816
   },
+  "https://raw.githubusercontent.com/prusa3d/Original-Prusa-i3/529e5ad6892ce3b25015b7cca7f0481b8335a76c/Printed-Parts/STL/extruder-body.stl": {
+   "sha256": "9615664efdfa23fffb4cfd886e639bbad77579c469614fcf4121a79e387c34b1",
+   "size": 1073284
+  },
+  "https://raw.githubusercontent.com/psf/requests/76dfda3dbbe33933fa68700320ad889a3b97aa6a/src/requests/models.py": {
+   "sha256": "a3351c3c12a86bf5ed211533875350bc4791e9327a685f8c19ba54343e471e26",
+   "size": 41462
+  },
   "https://raw.githubusercontent.com/pydata/xarray-data/a35297e9da2cc99c811014f0c8a4297345a5c28d/air_temperature.nc": {
    "sha256": "c606b89c35970a2983b914b76df4adbb409003ef34aa7cfd7f582e41f307482b",
    "size": 7751328
@@ -528,9 +908,57 @@
    "sha256": "af5a66e40cd49d15dfbf7b78c850eba0662bdc7339339c3fa13f123a57e812cb",
    "size": 922878
   },
+  "https://raw.githubusercontent.com/python-openxml/python-docx/e45454602b53e8e572b179ccf1c91093ec9f4ed7/tests/test_files/having-images.docx": {
+   "sha256": "72f40baa1b89e4849e817121dbbf148ed78e51be9bf04d8e6f4bc1494aa517b7",
+   "size": 132875
+  },
+  "https://raw.githubusercontent.com/python-pillow/Pillow/40b3f6af4269472d6b18b181d7c5d6b9848951ed/Tests/images/hopper.bmp": {
+   "sha256": "f1a94f3add0a2e54365dc94b51da099bd0de8289b955fc8304a8627b7b0d6aea",
+   "size": 49290
+  },
+  "https://raw.githubusercontent.com/python-pillow/Pillow/40b3f6af4269472d6b18b181d7c5d6b9848951ed/Tests/images/tv16.sgi": {
+   "sha256": "b36788e06d995ff50d7ae441ac50f12bae1701ae10775ab50d699c60cc8dd711",
+   "size": 978376
+  },
+  "https://raw.githubusercontent.com/r-dbi/RSQLite/285dcb4204a70f641a778f82672a8223d507e1ce/inst/db/datasets.sqlite": {
+   "sha256": "a9f771f719f5d16f76bd11861b8403922ed2c7a44cac5c4b0b7dcb2c50ea92ca",
+   "size": 193536
+  },
   "https://raw.githubusercontent.com/rasterio/rasterio/77cdb4a893fe3ced6ea2f3400d371c80ec0e18f2/tests/data/RGB.byte.tif": {
    "sha256": "d7cbe932c7ed74a627706a9e9df99f706df3e5abc7d45a49e9d00677a6b09eb4",
    "size": 1745956
+  },
+  "https://raw.githubusercontent.com/rfmoz/grafana-dashboards/379822b9c49a10a3d42c3eec5ed8e6b24271c7bc/prometheus/node-exporter-full.json": {
+   "sha256": "c2e79a5ead15537e0ebe276a2878c95d6286ca1ab8db2cd7f69d4ba8c079de7e",
+   "size": 468229
+  },
+  "https://raw.githubusercontent.com/rfordatascience/tidytuesday/8383fa7db0259757228a67dbe7847a4df3fc64ad/data/2022/2022-06-14/drought.csv": {
+   "sha256": "30ca824146cb80ef02170a34cc06e423962c8de3b662b88ddf2975a4fa5d0a2b",
+   "size": 4421265
+  },
+  "https://raw.githubusercontent.com/rueckstiess/mtools/154cf304349643edf2dfa0d5c816cbb21ec57b08/mtools/test/logfiles/mongod_4.0.10_slowdns.log": {
+   "sha256": "87e436e329744da8730335fc2702cdcefb7d243fdb8d99e6868a4b4ea08aca93",
+   "size": 399243
+  },
+  "https://raw.githubusercontent.com/rueckstiess/mtools/154cf304349643edf2dfa0d5c816cbb21ec57b08/mtools/test/logfiles/sharding_360_shard.log": {
+   "sha256": "75e8499ca9b58906ebfb9449e871631bb5add43017137c80c85f6db812fe7c65",
+   "size": 104418
+  },
+  "https://raw.githubusercontent.com/rust-lang/book/0dc9b6b273e51160f839868c1b8287a4e4221cec/src/ch10-03-lifetime-syntax.md": {
+   "sha256": "8660fe043e6ca70645f6734f357dc61224ecd4e3454ebde7b696f89d6a0d6e91",
+   "size": 30935
+  },
+  "https://raw.githubusercontent.com/samtools/bcftools/f4795bde7672b958f30228061de0ce23a916b1f6/test/csq/ENST00000000000/ENST00000000000.gff": {
+   "sha256": "54769d47d83e4ddd22b29723c1f4b1e2392763a01442fe5943185ec28174a69b",
+   "size": 72019
+  },
+  "https://raw.githubusercontent.com/sbousseaden/EVTX-ATTACK-SAMPLES/4ceed2f4706daf601c212a8f91c113dd85349a2c/AutomatedTestingTools/PanacheSysmon_vs_AtomicRedTeam01.evtx": {
+   "sha256": "6903dff9f218fa027c704c8c445b74e08b952c8d71be79bd0327f1e792d4aa01",
+   "size": 1118208
+  },
+  "https://raw.githubusercontent.com/schemaorg/schemaorg/c302e440e62f159efed38987b74f716de77ec078/data/releases/28.0/schemaorg-all-https.rdf": {
+   "sha256": "07bd001b3888b9ee0666f1f0e0c2af8574a79ab6a8576704371f3c97e456401f",
+   "size": 1443933
   },
   "https://raw.githubusercontent.com/scikit-image/scikit-image/e880b51bfb60ce339cb3931851cd035d15133519/src/_skimage2/data/astronaut.png": {
    "sha256": "88431cd9653ccd539741b555fb0a46b61558b301d4110412b5bc28b5e3ea6cb5",
@@ -572,13 +1000,37 @@
    "sha256": "e7b6a037bfdb5abdf122fa3445ddfacea78522a23df31c4799884c4ebf4c01fa",
    "size": 533178
   },
+  "https://raw.githubusercontent.com/simonw/datasette/fa8ff0888421c6a68da33ac223072d0afbbc7462/tests/spatialite.db": {
+   "sha256": "c10c0ee9050e48bab6b4ad31d76d13f23c2aeff768a61a9ae0141b5fa72daecd",
+   "size": 221184
+  },
   "https://raw.githubusercontent.com/spdx/license-list-data/v3.22/text/GPL-3.0-only.txt": {
    "sha256": "fb981668c18a279e285fc4d83fba1e836cc84dd4daa73c9697d3cfd2d8aca6e0",
    "size": 34674
   },
+  "https://raw.githubusercontent.com/sripathikrishnan/redis-rdb-tools/548b11ec3c81a603f5b321228d07a61a0b940159/tests/dumps/dictionary.rdb": {
+   "sha256": "9f10ff4dd9b3de272728df6032b4f7bca853d6eaeeccc7bd2026c85a6bffecff",
+   "size": 102032
+  },
+  "https://raw.githubusercontent.com/statsmodels/statsmodels/aca552d77a1f04e6b1a406140baa81d8cbe3647f/statsmodels/datasets/macrodata/macrodata.csv": {
+   "sha256": "d93c0d3a7a77ef83c3af14e46032bb1d02ae3a512b22ab94159a8ca226fcf708",
+   "size": 17829
+  },
+  "https://raw.githubusercontent.com/stripe/openapi/2b75040c793dde22a3382eed6054a4bdbcf6e028/openapi/spec3.json": {
+   "sha256": "7cff4cc46d0654101a36a3302f7544640f5f73e4f3cad6f264f0e23c19fa1776",
+   "size": 8317513
+  },
   "https://raw.githubusercontent.com/tc39/ecma262/db75a09a00ea648ad4e66657162e7b43f21922f8/spec.html": {
    "sha256": "9925e40127b2ae878aae12cc4101a2b4b75f730c18fa5d342c1269fc7956ad16",
    "size": 3094505
+  },
+  "https://raw.githubusercontent.com/the-tcpdump-group/tcpdump/e78fd37cfe9da91ddf48a634e98f8a6e82f7d7f3/tests/arp-oobr.pcap": {
+   "sha256": "4c9453bbe0083c06c567a889549fc9f483cd50b54dc47355c7714acc7836e09e",
+   "size": 172916
+  },
+  "https://raw.githubusercontent.com/the-turing-way/the-turing-way/abfcc286b9b66694695a81002b88ae1a7b574f39/book/website/reproducible-research/renv/renv-containers.md": {
+   "sha256": "f51b36d72245726691e471051fa47a33c723322a8974ba660754749cf68eae06",
+   "size": 37635
   },
   "https://raw.githubusercontent.com/tidyverse/nycflights13/df98ef215aa8216fe0838a0b8ac5bada646d814c/data-raw/planes.csv": {
    "sha256": "778962edec8339f6f6edb1d6506869f61cab573eda03d7e162d2899c76d04c1a",
@@ -595,6 +1047,14 @@
   "https://raw.githubusercontent.com/torvalds/linux/v6.6/kernel/sched/core.c": {
    "sha256": "3e50073f3f629ba54fc642115b3eb14d88fb1376e020d0a80731a2cf4832e8f6",
    "size": 315588
+  },
+  "https://raw.githubusercontent.com/tstack/lnav/f323ad4a3a20af800dec7e84d3a27d627bb14c10/test/Xorg.log.0": {
+   "sha256": "2a3509f19e1f5fa7cd4bf501e7985cf5bf78461a773fc6186a65dc6195dfa6bf",
+   "size": 22403
+  },
+  "https://raw.githubusercontent.com/tstack/lnav/f323ad4a3a20af800dec7e84d3a27d627bb14c10/test/logfile_dmesg.0": {
+   "sha256": "79633245ea4cfd0e4817fa856bd327450d80ea20ebd695b1bd1f84b7cd71be91",
+   "size": 48747
   },
   "https://raw.githubusercontent.com/unicode-org/cldr-json/7d2b9cb11cec08f4d333ad73209deb3df0711c3b/cldr-json/cldr-annotations-derived-full/annotationsDerived/te/annotations.json": {
    "sha256": "5e8f0aeabc1cee252a9b891fbafad0255d6122efaaad1342252cfcb971ea93a0",
@@ -636,6 +1096,30 @@
    "sha256": "8ad998c84fe40b33806130ba942f18beaf734617a150ad563eeaebdfc003bc62",
    "size": 2018388
   },
+  "https://raw.githubusercontent.com/vincentarelbundock/Rdatasets/1dcc2bf5f955cc1224a3e1307256e1fe86b68dae/csv/HistData/Quarrels.csv": {
+   "sha256": "990576f1ad54b395620c1fbc32a65ef45d875ae71e18598da81d801c4f78c604",
+   "size": 145287
+  },
+  "https://raw.githubusercontent.com/vincentarelbundock/Rdatasets/1dcc2bf5f955cc1224a3e1307256e1fe86b68dae/csv/ggplot2/txhousing.csv": {
+   "sha256": "dcd1d3d019f3a29dd4d3906334e05bc9080d9f2f52f10d302e9f6c258592a53d",
+   "size": 550903
+  },
+  "https://raw.githubusercontent.com/wireshark/wireshark/356db36dad7e3a7221ad0f1ea7a5b20673746e72/test/captures/nvme-tcp-admin.pcapng": {
+   "sha256": "b47b124cafb22a843f15be5f5a89730b76c1bade4e5feaa9deaef5ef5b31d548",
+   "size": 191252
+  },
+  "https://raw.githubusercontent.com/zalandoresearch/fashion-mnist/b2617bb6d3ffa2e429640350f613e3291e10b141/data/fashion/t10k-images-idx3-ubyte.gz": {
+   "sha256": "346e55b948d973a97e58d2351dde16a484bd415d4595297633bb08f03db6a073",
+   "size": 4422102
+  },
+  "https://raw.githubusercontent.com/zemirco/sf-city-lots-json/33c27c137784a96d0fbd7f329dceda6cc7f49fa3/citylots.json": {
+   "sha256": "cd0d4a4a2e7629618902a54c92514f7a14761994dd7800e489ab98b96628f2bc",
+   "size": 189778220
+  },
+  "https://raw.githubusercontent.com/ziglang/zig/67709b638224ac03820226c6744d8b6ead59184c/lib/std/array_list.zig": {
+   "sha256": "bfeb81e41df90eef7c9471c0a28806c5a810eea65314faa74b180a5f4c576c9c",
+   "size": 70842
+  },
   "https://releases.llvm.org/17.0.1/docs/LangRef.html": {
    "sha256": "608e19b728e2231b48145f73c60b0af3b334972ec19dce88cca307c1b23ef326",
    "size": 2956934
@@ -644,6 +1128,14 @@
    "sha256": "6d4e2b5a118aab62e6e5e29d185a0224eed82c85c40ac3d33cf04a270c3b3744",
    "size": 3043932
   },
+  "https://repo1.maven.org/maven2/org/apache/commons/commons-lang3/3.14.0/commons-lang3-3.14.0-javadoc.jar": {
+   "sha256": "8ff9b01323bc636012d0140034c2ed00a00a3f754e32c6640f90680686dd3603",
+   "size": 3894152
+  },
+  "https://repo1.maven.org/maven2/org/junit/jupiter/junit-jupiter-api/5.10.1/junit-jupiter-api-5.10.1.jar": {
+   "sha256": "60d5c398c32dc7039b99282514ad6064061d8417cf959a1f6bd2038cc907c913",
+   "size": 210958
+  },
   "https://repo1.maven.org/maven2/org/springframework/boot/spring-boot-dependencies/3.2.0/spring-boot-dependencies-3.2.0.pom": {
    "sha256": "d38f834cc0ebf3980a3c75ffbf151eecb9eaf671928ebf9027247861a2418b91",
    "size": 111343
@@ -651,6 +1143,14 @@
   "https://s3.amazonaws.com/elevation-tiles-prod/skadi/N46/N46E007.hgt.gz": {
    "sha256": "cf790a87057dfdf126f9b314d9ec71d407afdedbe71c79e2b14c903d024ce0b9",
    "size": 15958095
+  },
+  "https://s3ftp.flybase.org/releases/FB2023_05/dmel_r6.54/fasta/dmel-all-chromosome-r6.54.fasta.gz": {
+   "sha256": "922164f86b9d679f4fe1fe4caa49af60c2bc22c50e3c79405af8f7efc0f93fde",
+   "size": 42393085
+  },
+  "https://s3ftp.flybase.org/releases/FB2023_05/dmel_r6.54/gtf/dmel-all-r6.54.gtf.gz": {
+   "sha256": "67e5e4df3005daa8afa5b3491b660883d854d5d84e1f6fec1932abe32c76be06",
+   "size": 4057082
   },
   "https://sipi.usc.edu/database/download.php?vol=aerials&img=2.2.01": {
    "sha256": "ca360f7fb75c310ac787eda927626bd706c6b2ba875f1f53700ac548743a4fb9",
@@ -672,6 +1172,10 @@
    "sha256": "13c4e70030a059aeec6b745e4ce2949ce67405246bb38521e6c8f4d21c133543",
    "size": 1444348
   },
+  "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/b/bc/bc_1.07.1-3_arm64.deb": {
+   "sha256": "05c76885eb988eb171087e7c41dd7d2e3da521ffd1fe88f955f8e69c81ff16fb",
+   "size": 106660
+  },
   "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/b/busybox/busybox-static_1.35.0-4+b3_arm64.deb": {
    "sha256": "0b4fb4ce2d3fd16a1cd750535f9775ba0c42d8639e13d6635246ba83a0d4bdcf",
    "size": 819452
@@ -684,6 +1188,10 @@
    "sha256": "61038f857e346e8500adf53a2a0a20859f4d3a3b51570cc876b153a2d51a3091",
    "size": 2896560
   },
+  "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/c/cpio/cpio_2.13+dfsg-7.1_armhf.deb": {
+   "sha256": "a699c1fc7f3dd18fa26260f68d72caa84d5d42e567751be8e99dad833ff30c6f",
+   "size": 236324
+  },
   "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/c/curl/curl_7.88.1-10+deb12u5_s390x.deb": {
    "sha256": "b0e59b29d44388e4ef4d9d5603d808c99b782e7672e6ff623005ff8c3e588e93",
    "size": 308944
@@ -692,6 +1200,10 @@
    "sha256": "c1358e2a8054eb93efd460adf480224a16ea9e0b4d7b4c6cbcf8c8c91902a1d7",
    "size": 88808
   },
+  "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/e/emacs/emacs-nox_28.2+1-15_amd64.deb": {
+   "sha256": "55751422dee9af470a18b140161fa808fda639e6a5f22bfb8c688ab98ae1794e",
+   "size": 5593468
+  },
   "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/f/ffmpeg/libavcodec59_5.1.4-0+deb12u1_amd64.deb": {
    "sha256": "cfc17b457468dde181dee9c7a9e7e836c10efb48650e6dc2bda26a828acdb02b",
    "size": 5218760
@@ -699,6 +1211,14 @@
   "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/f/file/file_5.44-3_amd64.deb": {
    "sha256": "2c57221bf8cc0ff5d2295ececb9215cc1b9ff9040dacb152c385bba3087ab1df",
    "size": 42472
+  },
+  "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/f/firefox-esr/firefox-esr_115.6.0esr-1~deb12u1_amd64.deb": {
+   "sha256": "c6b32f4919e90dd81e0cd3db46ecdf8593647c239d2a2f2ebde197bfe561f480",
+   "size": 63103700
+  },
+  "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/f/fish/fish_3.6.0-3.1%2Bdeb12u1_arm64.deb": {
+   "sha256": "d55844785d95a3ba9f128c87ad319ae4f4fe4a10d4463f3555cbc3293995840a",
+   "size": 910928
   },
   "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/g/gawk/gawk_5.2.1-2_armhf.deb": {
    "sha256": "3ce667b1f4cf29051fd97994e672ff386b635bdf491a0ad972bbbd6d15ab3dfd",
@@ -712,6 +1232,10 @@
    "sha256": "8e195d360db0634c4048b48797f0aba9dc2abb759669acd08b2415b62c92cf4d",
    "size": 3675136
   },
+  "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/g/geoip-database/geoip-database_20231212-1_all.deb": {
+   "sha256": "c8bc9ab5b97325cfdf3824e001a4431dad63adf777da608596889589fc157cf2",
+   "size": 2460796
+  },
   "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/g/git/git_2.39.2-1.1_amd64.deb": {
    "sha256": "fa5cd07754d9a4f93e2a6f54a5b1fa160230e312121d62c0c609b6701f9b93a3",
    "size": 7171272
@@ -720,9 +1244,17 @@
    "sha256": "3264acea728df3c48a54f20e9291b965130e306b9d00adac76647049da7196df",
    "size": 421444
   },
+  "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/g/gzip/gzip_1.12-1_amd64.deb": {
+   "sha256": "eabec1dde2834f72540d7b93fc5df2625f52611c06d93d61f5cdb12480e0e6a3",
+   "size": 140364
+  },
   "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/h/hostname/hostname_3.23+nmu1_arm64.deb": {
    "sha256": "bca52b7f2e41ce01e28036be755442f04b6795885c361ed4f8d28648622c399e",
    "size": 10404
+  },
+  "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/i/iproute2/iproute2_6.1.0-3_arm64.deb": {
+   "sha256": "58fad55c5a29be6c1e6301d0c572f2ac5e5962ff244e7da3784c1b29ffc6c6bf",
+   "size": 1008124
   },
   "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/l/lapack/liblapack3_3.11.0-2_amd64.deb": {
    "sha256": "4cb4ba9c36ee0242d91c8bcd69286db59a6a0c86f8c522b72f5eb0053e127d7d",
@@ -732,6 +1264,10 @@
    "sha256": "45403a9d495cd41997f1358352d386cf0076c1c57790a44df10b0529393cd728",
    "size": 131348
   },
+  "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/l/lsof/lsof_4.95.0-1_riscv64.deb": {
+   "sha256": "ec0e9dd91e95d1a8fdd0086a599a843753f697bddd9c8bc60866508e6840b4ef",
+   "size": 321688
+  },
   "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/liba/libarchive/libarchive13_3.6.2-1_amd64.deb": {
    "sha256": "82cc6d094f9b7c872e5bc5c4613151a7a8c20ac1a3d7d6c128dca64da618857b",
    "size": 343196
@@ -739,6 +1275,22 @@
   "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/libp/libpod/podman_4.3.1+ds1-8+b1_arm64.deb": {
    "sha256": "30f6521e8be32804a066351b999c760dea391f0da06d5621d58e91ba17476628",
    "size": 9197136
+  },
+  "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/m/make-dfsg/make_4.3-4.1_amd64.deb": {
+   "sha256": "a1a83af8cbd854af887b72ad196b1f4af58387815e21ced1000253a116a46e2a",
+   "size": 395632
+  },
+  "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/m/mariadb/mariadb-server-core_10.11.4-1~deb12u1_arm64.deb": {
+   "sha256": "85ebcb23f9d15d03a6d01407b90a7154724f956bc5cda8ce80c20af0338753b3",
+   "size": 6671312
+  },
+  "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/m/mawk/mawk_1.3.4.20200120-3.1_armel.deb": {
+   "sha256": "2b4a67466be939e6ae712261b2ab3c60edc7c4f923755b570d174bcfb8dbc7d7",
+   "size": 109532
+  },
+  "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/m/memtest86+/memtest86%2B_6.10-4_amd64.deb": {
+   "sha256": "76a2939452a8b7dba642c97a63e42b985b76eba51ea1330038957239d4a47154",
+   "size": 122832
   },
   "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/n/nano/nano_7.2-1+b1_riscv64.deb": {
    "sha256": "30015b8247406698e7d9f4ec4dcf0a7dd67fea3c700e436a16babf9391f55c2a",
@@ -756,6 +1308,10 @@
    "sha256": "18728969bc79d5cc25db572b164ebeb0f29e12ec1389750f05d648f8bdb43af5",
    "size": 21278916
   },
+  "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/p/patch/patch_2.7.6-7_arm64.deb": {
+   "sha256": "11e5e56f3cb4b306c9589bb37f9c701bf23bb37c410bac12e6a50d6461e71bd6",
+   "size": 120712
+  },
   "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/p/perl/libperl5.36_5.36.0-7+deb12u1_amd64.deb": {
    "sha256": "4b48b8f0b06c2c667d52117edcef69af6896bcfe69a4f4bde47b89590b83875e",
    "size": 4217504
@@ -768,9 +1324,21 @@
    "sha256": "a72247ba64bcd1d0ace2ea8eefd7bcfaca84204def9495269526c25dd9fddc0c",
    "size": 2064032
   },
+  "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/q/qemu/qemu-system-x86_7.2%2Bdfsg-7%2Bdeb12u3_amd64.deb": {
+   "sha256": "9cb2a3a2e64679bb634f251e68f25a30995bdb89f68d949f69e5930a1e761f3e",
+   "size": 9268728
+  },
+  "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/q/qtbase-opensource-src/libqt5core5a_5.15.8%2Bdfsg-11_arm64.deb": {
+   "sha256": "198dba496127d9743f9a59eda65c8f123dbf0ab1e5893a91534bd4c9f1892de1",
+   "size": 1660672
+  },
   "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/r/restic/restic_0.14.0-1+b5_amd64.deb": {
    "sha256": "9d7e8c210736f3f15ed7cf425ab56aa5259b07d8422b958494bfd4359b5024d1",
    "size": 7486864
+  },
+  "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/r/rsync/rsync_3.2.7-1_arm64.deb": {
+   "sha256": "5c2bd527a5ba0d6d58bf17e9ff28587dfdd8332a54d434b5a53d6b41fcbfd210",
+   "size": 398932
   },
   "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/r/rust-fd-find/fd-find_8.6.0-3_amd64.deb": {
    "sha256": "1c0af4b1c6727ee8a8cc3a674cce7919aeb070d7017620d8fdc528739cefb333",
@@ -780,6 +1348,10 @@
    "sha256": "feba1aea6022d84c67293686fe82132f7283d3c485a2cbd5af5c0e210615ecc2",
    "size": 1252716
   },
+  "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/s/screen/screen_4.9.0-4_mips64el.deb": {
+   "sha256": "f2ee70ac7f77c759e9ff06c1ccf011f30a356f2ae469f55499bb5000e5a83776",
+   "size": 569772
+  },
   "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/s/sed/sed_4.9-1_arm64.deb": {
    "sha256": "daf0ece735fc64cf37afce9f987c59cbb1011f2a774ff4b2e1d9b34b0726631d",
    "size": 323532
@@ -788,9 +1360,21 @@
    "sha256": "dd026add873483566faefebbd8779a1e5e14ab2e44682ebfe238c3828a2b936b",
    "size": 728896
   },
+  "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/s/socat/socat_1.7.4.4-2_amd64.deb": {
+   "sha256": "2bf3094e16ce0aab245193eb6b7cb6b6e086f68d321b757e2090901b4cd7f826",
+   "size": 375188
+  },
   "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/s/sqlite3/libsqlite3-0_3.40.1-2_amd64.deb": {
    "sha256": "a8b11a1664a998cc2499fb04327d1f6c4e8f77b78ea8b6f8418d96fc54e3731f",
    "size": 837376
+  },
+  "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/s/strace/strace_6.1-0.1_amd64.deb": {
+   "sha256": "1942d086a6244a1a9643489d3b0aa604ac44b88991d6c69217a63a193671bd4f",
+   "size": 1313880
+  },
+  "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/t/time/time_1.9-0.2_amd64.deb": {
+   "sha256": "10257c6fe888e6578550b1f20705d282dd630b76f8df0c006aec3031fefe5e23",
+   "size": 50776
   },
   "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/t/tmux/tmux_3.3a-3_arm64.deb": {
    "sha256": "bbf91233312841253fb0c79c28d28d08680d23056674b4499aac14bd4831ac28",
@@ -804,9 +1388,25 @@
    "sha256": "ee9a65ed1df2a3ee69c23294a897e3561c1d18a1b6455a0d75c1af390fec37a5",
    "size": 1648552
   },
+  "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/w/webkit2gtk/libwebkit2gtk-4.0-37_2.42.2-1~deb12u1_amd64.deb": {
+   "sha256": "c967e0c1b2d606aaca40e98700ab088d76922dd764d9d496d5d7f63aa1e60a13",
+   "size": 20305664
+  },
+  "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/w/wget/wget_1.21.3-1+b1_arm64.deb": {
+   "sha256": "a9604023cdaed8e8c955eeb275e241bf68e92ffc4e97e6c58a94d9d913394b2b",
+   "size": 966720
+  },
   "https://snapshot.debian.org/archive/debian/20240101T000000Z/pool/main/z/zsh/zsh_5.9-4+b2_arm64.deb": {
    "sha256": "a86846e0079389879bb33df7b4ef7abb587580c7ed9a44a75f3d0d8b0b0f2a3f",
    "size": 834292
+  },
+  "https://solgenomics.net/ftp/tomato_genome/annotation/ITAG4.0_release/ITAG4.0_CDS.fasta": {
+   "sha256": "8ad9a0f858a940f78d0ff74eab11244a6718ab51d739bf6be1d53fb07ae23248",
+   "size": 36274531
+  },
+  "https://solgenomics.net/ftp/tomato_genome/annotation/ITAG4.0_release/ITAG4.0_gene_models.gff": {
+   "sha256": "61bdf7c0a607c723fa75c3b3139690489aedf23c0dcc230e15050b6edfc9f820",
+   "size": 53605921
   },
   "https://storage.googleapis.com/cvdf-datasets/mnist/t10k-images-idx3-ubyte.gz": {
    "sha256": "8d422c7b0a1c1c79245a5bcf07fe86e33eeafee792b84584aec276f5a2dbc4e6",
@@ -831,6 +1431,14 @@
   "https://wordnetcode.princeton.edu/wn3.1.dict.tar.gz": {
    "sha256": "3f7d8be8ef6ecc7167d39b10d66954ec734280b5bdcd57f7d9eafe429d11c22a",
    "size": 16358468
+  },
+  "https://wsr.imagej.net/images/t1-head.zip": {
+   "sha256": "642bb5df4a2ee10e9cce7584bd642df66eee014eb25df1a5a1050c6611eaa156",
+   "size": 2556794
+  },
+  "https://www.eia.gov/electricity/data/eia861/archive/zip/f86110.zip": {
+   "sha256": "1eb3b3c1a279ab995ee138ffd6cd5539ac04dacd620f36cf5973dab05692b26c",
+   "size": 2220956
   },
   "https://www.geopackage.org/data/gdal_sample.gpkg": {
    "sha256": "aa889c39253dab7f4ce8de2ede6a41a726eea006d6b00ac978541eb30d81633c",
@@ -864,6 +1472,18 @@
    "sha256": "b5e88b71a1cda068e9ab1d94344c9d932338ba6da1a66def97a1aecd9cfcc87d",
    "size": 1276315
   },
+  "https://www.irs.gov/pub/irs-soi/08in54cm.xls": {
+   "sha256": "6d3774e7f0f86b264cce94badeda3d827153e5492fa7b871e726beebf71558e5",
+   "size": 732160
+  },
+  "https://www.irs.gov/pub/irs-soi/county0910.zip": {
+   "sha256": "f890fe8c479e9cc5eac200d2ff27422bdbcc25c342c158c0d226db4aa0534a0d",
+   "size": 12744701
+  },
+  "https://www.irs.gov/pub/irs-soi/zipcode08.zip": {
+   "sha256": "2aa2c7698ff1f09012d5fe240934728adf21cf40930c4a3d6e12141a80370cb0",
+   "size": 23473440
+  },
   "https://www.lua.org/ftp/lua-5.4.6.tar.gz": {
    "sha256": "7d5ea1b9cb6aa0b59ca3dde1c6adcb57ef83a1ba8e5432c0ecd06bf439b3ad88",
    "size": 363329
@@ -880,9 +1500,17 @@
    "sha256": "10211d2885196b97b1c78e1672f3f68ae97c294596ef2b7fd890cbd30a3427bf",
    "size": 422279
   },
+  "https://www.sqlite.org/2023/sqlite-doc-3440200.zip": {
+   "sha256": "62e51962552fb204ef0a541d51f8f721499d1a3fffae6e86558d251c96084fcf",
+   "size": 10704552
+  },
   "https://www.statmt.org/europarl/v7/bg-en.tgz": {
    "sha256": "3606078ac3e9ce4113f3932b5dd78b678dba2642693651396f98f09753ddfdd1",
    "size": 42586077
+  },
+  "https://www.unicode.org/Public/15.1.0/ucdxml/ucd.nounihan.flat.zip": {
+   "sha256": "48d7165829782833a619db2c06146f2790cafd6061336382175b5d8bc145a9eb",
+   "size": 1033870
   },
   "https://www.w3.org/TR/2014/REC-html5-20141028/single-page.html": {
    "sha256": "c31880c9bf3b94a13ee8338e3e87f05d585a3c87a9dcfa3f4cacc9d58588bdcc",
@@ -891,6 +1519,10 @@
   "https://www2.census.gov/geo/tiger/GENZ2018/shp/cb_2018_us_county_500k.zip": {
    "sha256": "aaa866af327754e1b80aa87bfb97b04a7209f4f871075aef84affb8f0b3afe67",
    "size": 11530479
+  },
+  "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2015/DataFiles/DRXFCD_I.xpt": {
+   "sha256": "3ea8b5d3fff62e86633f83cd7721345fc38e556072b75a5672052b36a2dfb282",
+   "size": 2191120
   },
   "local:antt": {
    "sha256": "57ff70b21a9400f49b8425523b78f909bb61eda54bc38c8eabd048d52cbfafff",
@@ -997,6 +1629,14 @@
   "development/json/update-center.json": {
    "sha256": "e7b6a037bfdb5abdf122fa3445ddfacea78522a23df31c4799884c4ebf4c01fa",
    "size": 533178
+  },
+  "development/large/freedoom2.wad": {
+   "sha256": "729f100448d0b48e12ecc8004e096a9ea6df024467d962f002bb286805be3a8e",
+   "size": 28544132
+  },
+  "development/large/glibc.tar": {
+   "sha256": "5aeb37e9a64704a121f89a12cf7600e81d8089f1a9a5a7c9e70286a78066b0b2",
+   "size": 32000000
   },
   "development/logs/android.log": {
    "sha256": "47641549915e662ff590291df266a45f635eedca7c5f1b41a4fa853fe5d2f409",
@@ -1125,6 +1765,26 @@
   "development/source/rattle-text.8m": {
    "sha256": "a21eeaa7e024a67aeb25cf5fa599228ec2ef2b87d55d461dd0034746f9371d40",
    "size": 8000000
+  },
+  "development/table/country-risk.xls": {
+   "sha256": "1ee1caa8211ce21331f5015cfdcdf0ccdbd0c894a3e996568b2fac829946c358",
+   "size": 635904
+  },
+  "development/table/flight.ulg": {
+   "sha256": "81952e6059bc095717e7911c010e07f85749d6b04d332a5ffc51575a3fd0a558",
+   "size": 4053364
+  },
+  "development/table/income-by-state.xls": {
+   "sha256": "6d3774e7f0f86b264cce94badeda3d827153e5492fa7b871e726beebf71558e5",
+   "size": 732160
+  },
+  "development/table/migration-texas.xls": {
+   "sha256": "07a2eaae4ba5c22344bc15309064916a40ba2db27b01a0a9fa2fb8d52b972200",
+   "size": 1141248
+  },
+  "development/table/zipcodes.sas7bdat": {
+   "sha256": "0579e869c2bd30d0e378810a49d8bb7fec97559011a414577346e0cff9f2134e",
+   "size": 6000000
   },
   "development/x86/antt.3m": {
    "sha256": "57ff70b21a9400f49b8425523b78f909bb61eda54bc38c8eabd048d52cbfafff",
@@ -2021,6 +2681,638 @@
   "validation3/x86/vim.i386": {
    "sha256": "68feaa6c3f1c8cd3e40806aa6d3d7cf548092cef82786b851c3a40d498d0ccae",
    "size": 4084644
+  },
+  "validation4/arm64/bc.arm64": {
+   "sha256": "d83c892b35dcfe0dfa3a6b41e7f73f83e987658830facabbd3e56394ef1c4756",
+   "size": 92760
+  },
+  "validation4/arm64/cpio.armhf": {
+   "sha256": "3ac251c0a1c70a9001f6938e844ee65d10aa85f170833a36d2c638a36a3ef1f0",
+   "size": 135324
+  },
+  "validation4/arm64/mariadbd.arm64": {
+   "sha256": "a3fd7b56a317cdb28f4bd85406046841588e433057669a15374d3544af16b455",
+   "size": 5000000
+  },
+  "validation4/arm64/patch.arm64": {
+   "sha256": "f8829b451b6212cca6a94905a007f5d6fa409159cf8eb1ad7114180eadd1dbe5",
+   "size": 187760
+  },
+  "validation4/arm64/screen.mips64el": {
+   "sha256": "76b3618bc2eab650c6261193aafc08500fd16942fc4b5641230e1b5aac91eeb6",
+   "size": 569296
+  },
+  "validation4/arm64/wget.arm64": {
+   "sha256": "188b4942758c9f6774d2b0ed7dcd8a52ee90ddc7e441b07b407acd6731a1a5ac",
+   "size": 531544
+  },
+  "validation4/compressed/icons.woff2": {
+   "sha256": "5b2dd4d4f81cd1f52a50b0833ea12c8f63f2c4ae4d2c5a799fcc741feb2ea40f",
+   "size": 130648
+  },
+  "validation4/compressed/junit.jar": {
+   "sha256": "60d5c398c32dc7039b99282514ad6064061d8417cf959a1f6bd2038cc907c913",
+   "size": 210958
+  },
+  "validation4/compressed/nginx.tar.gz": {
+   "sha256": "77a2541637b92a621e3ee76776c8b7b40cf6d707e69ba53a940283e30ff2f55d",
+   "size": 1112471
+  },
+  "validation4/compressed/soundtrack.mp3": {
+   "sha256": "53ebdbaa8164cb2156544e63bdf54ab31a72bb7d690b20a29a8bf633109af97b",
+   "size": 1000000
+  },
+  "validation4/csv/drought.csv": {
+   "sha256": "bb9042ef940f011c9674bf152e241b9473a354391de5d2b618e2175983a14a8d",
+   "size": 4000000
+  },
+  "validation4/csv/gdp.csv": {
+   "sha256": "44a6bea0b15491552abbe08b502f007622e6be9e22fbb9122614cdee31a7074b",
+   "size": 580377
+  },
+  "validation4/csv/houses.csv": {
+   "sha256": "dcd1d3d019f3a29dd4d3906334e05bc9080d9f2f52f10d302e9f6c258592a53d",
+   "size": 550903
+  },
+  "validation4/csv/quarrels.csv": {
+   "sha256": "990576f1ad54b395620c1fbc32a65ef45d875ae71e18598da81d801c4f78c604",
+   "size": 145287
+  },
+  "validation4/csv/top-economies.csv": {
+   "sha256": "0084ec3f8da61f950bbdeea883ac84862864384ebff611cb3e7e8295a9d46288",
+   "size": 5595
+  },
+  "validation4/database/dictionary.rdb": {
+   "sha256": "9f10ff4dd9b3de272728df6032b4f7bca853d6eaeeccc7bd2026c85a6bffecff",
+   "size": 102032
+  },
+  "validation4/database/index-codes.mdb": {
+   "sha256": "75c7b039f339e0cf364320ee988002811fd6c4e37e91033356fd16c7eb6a82b1",
+   "size": 462848
+  },
+  "validation4/database/murder-mystery.sqlite": {
+   "sha256": "b8a9e0ff65c73fb790544240805309dd938ff2bd6993ec0e671e4a4c228e740b",
+   "size": 3661824
+  },
+  "validation4/database/spatialite.sqlite": {
+   "sha256": "c10c0ee9050e48bab6b4ad31d76d13f23c2aeff768a61a9ae0141b5fa72daecd",
+   "size": 221184
+  },
+  "validation4/database/test2.mdb": {
+   "sha256": "ac96a660d650cd61a23f93bee804523cce7db70daabe932a5bbfc99c5c92b668",
+   "size": 137216
+  },
+  "validation4/genomic/fly.gtf": {
+   "sha256": "2812074e246765236e7ccb7549aee1c1522cb59414dea32dc4fa57311771505e",
+   "size": 4000000
+  },
+  "validation4/genomic/kinase.hmm": {
+   "sha256": "17754c407138f16a68dc208418fe9cacc00b9d3833dbf756e1cf0610db76bb0a",
+   "size": 122014
+  },
+  "validation4/genomic/transcript.gff": {
+   "sha256": "54769d47d83e4ddd22b29723c1f4b1e2392763a01442fe5943185ec28174a69b",
+   "size": 72019
+  },
+  "validation4/genomic/zika.fa": {
+   "sha256": "e1739c4f4d1000d9c626e57559395045c834a520bb1f4d6e6312d36c2a3910e9",
+   "size": 361297
+  },
+  "validation4/genomic/zika.gb": {
+   "sha256": "65b4923dc3f2927fd0ae3f916743604f1b0eacf614951b699b1c83d2d399fea8",
+   "size": 21603
+  },
+  "validation4/image/bacteria.tif": {
+   "sha256": "f0a479d9987e9f7092954cd8be5848fbe52a4cbb260ad8d537c204750711b401",
+   "size": 4659967
+  },
+  "validation4/image/fashion.idx": {
+   "sha256": "5bdc17c460e67ce871ebf308cc857d73a07fc1521e32c1403b209efd42d51cdc",
+   "size": 2000000
+  },
+  "validation4/image/hopper.bmp": {
+   "sha256": "f1a94f3add0a2e54365dc94b51da099bd0de8289b955fc8304a8627b7b0d6aea",
+   "size": 49290
+  },
+  "validation4/image/mni152.nii": {
+   "sha256": "371da5cdf0bcdc99ab1f05beb77af143c1aa7768b591fe05f85617e5977e632e",
+   "size": 4000000
+  },
+  "validation4/image/tv16.sgi": {
+   "sha256": "b36788e06d995ff50d7ae441ac50f12bae1701ae10775ab50d699c60cc8dd711",
+   "size": 978376
+  },
+  "validation4/json/package-lock.json": {
+   "sha256": "87171b3c43a73fe677dc275b0ed08b07726a038bc17f9dcced7e0e39473c8af7",
+   "size": 428621
+  },
+  "validation4/json/pivot-tables.ipynb": {
+   "sha256": "ca4361b5e0b5d29f695bd537c41e2fc3eaec0d1149893e35db159bc17c357bb9",
+   "size": 158748
+  },
+  "validation4/json/stripe.json": {
+   "sha256": "48db434b2d2826c69b89ab401f663cd0997e7b8e4eda060638348a1ad98683ae",
+   "size": 4000000
+  },
+  "validation4/json/wikidata-p633.json": {
+   "sha256": "cfd72ade4cc36132663e060bf34b800b217df6f2a2739a15deda799f54c40918",
+   "size": 89184
+  },
+  "validation4/large/fly.fa": {
+   "sha256": "f4efc713a5d89c5a87ff42d985f2863a851cff2eb6a6f67bcb0e1c7bb72b3c45",
+   "size": 16000000
+  },
+  "validation4/large/libwebkit2gtk.so": {
+   "sha256": "a160f2071c68fbed3f5e78414155dd28b1e93fb8b7c7391b43108a4d828616f1",
+   "size": 40000000
+  },
+  "validation4/large/planets.bsp": {
+   "sha256": "363f32e14f5255359ac32c4d38080cf28ab55564a5e16696a75f63394b666e9b",
+   "size": 10895360
+  },
+  "validation4/large/ruby.tar": {
+   "sha256": "e559112585ef42dcfa2bbd31cfff1133990e7e443629a50d8dd1ee2818375907",
+   "size": 32000000
+  },
+  "validation4/large/search.sqlite": {
+   "sha256": "741729734b24e89174e66ee23f0b56e73fd0fab0dc26689dcc04e92dcb6d7638",
+   "size": 9719808
+  },
+  "validation4/large/stars.csv": {
+   "sha256": "d9f69fd86bbf90a4e4d52b4c5c53eacfa6dfc0bfdef85bfd94f095e0bebe4ebd",
+   "size": 33932548
+  },
+  "validation4/large/unicode.xml": {
+   "sha256": "f0a62803dda2f6747beae7636f2a8ed87c313a8a49ba8e74237bae69182daaa2",
+   "size": 63423973
+  },
+  "validation4/logs/build-gsl.log": {
+   "sha256": "741dd1d79788cecd83beed841a9ca04634e0a1c3debfc6ecc810f2d6a5fa7bd7",
+   "size": 1489035
+  },
+  "validation4/logs/dmesg.log": {
+   "sha256": "79633245ea4cfd0e4817fa856bd327450d80ea20ebd695b1bd1f84b7cd71be91",
+   "size": 48747
+  },
+  "validation4/logs/sysmon.evtx": {
+   "sha256": "6903dff9f218fa027c704c8c445b74e08b952c8d71be79bd0327f1e792d4aa01",
+   "size": 1118208
+  },
+  "validation4/logs/sysmon.json": {
+   "sha256": "21f1ef5d31a9b9e52a29d83f203e74e0daa42ed64c02e8fff0e0d6780f954ad7",
+   "size": 4000000
+  },
+  "validation4/logs/xorg.log": {
+   "sha256": "2a3509f19e1f5fa7cd4bf501e7985cf5bf78461a773fc6186a65dc6195dfa6bf",
+   "size": 22403
+  },
+  "validation4/markup/char-utils.html": {
+   "sha256": "fff97687fc0f23905f19052bac783f50100ef817c3120444d00012dc620470d6",
+   "size": 56030
+  },
+  "validation4/markup/lang-createtable.html": {
+   "sha256": "af79abddde8ef77d275cca0c7a64d193ceb9f1a79e23fdaebfeaf1ada409775a",
+   "size": 588521
+  },
+  "validation4/markup/lang-vacuum.html": {
+   "sha256": "10e4495e984a582b73b9e3007c593c7e338d8a2d5ed8ff3316cc8b03c51c65a3",
+   "size": 14223
+  },
+  "validation4/markup/linear-algebra.xhtml": {
+   "sha256": "793659ff04006b3d3847c2e4c3ce0e13ea0a4ceedc293ab5276d276e62aab48c",
+   "size": 2020786
+  },
+  "validation4/markup/string-utils.html": {
+   "sha256": "8eb88e3ee1806cdd616f6635b458de349d12e8e4aa447826dff7748b21271825",
+   "size": 731389
+  },
+  "validation4/numeric/speech.wav": {
+   "sha256": "2594562568c97203d6c3c2c2ff87b9a7c62389100a014934ab0ad39d15af0384",
+   "size": 103566
+  },
+  "validation4/numeric/stories260k.gguf": {
+   "sha256": "270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d",
+   "size": 1185376
+  },
+  "validation4/numeric/traces.sgy": {
+   "sha256": "57cd19a9807beefafb1729b56faccc71c1ed936a8b80a54aa6113761af000119",
+   "size": 227160
+  },
+  "validation4/numeric/whisper.float32": {
+   "sha256": "a69808e5173c3bdb722974c162123739bb78f68ae85d3ae3535ee8023bba2d6d",
+   "size": 3000000
+  },
+  "validation4/prose/command-line.zh.md": {
+   "sha256": "3cb351a7e3c4b70d666612a74a930f459374982c42ad697bca22167814a12e66",
+   "size": 40555
+  },
+  "validation4/prose/globalvoices.150k.sw.txt": {
+   "sha256": "375c2ab36e47297da6a568446644251816d726dee5129a33b9ecbe878694593b",
+   "size": 150000
+  },
+  "validation4/prose/globalvoices.ar.txt": {
+   "sha256": "9a97fd1e62c0f8f787205b9c90a4236481aaa530930a78f7b8e647048f4a4513",
+   "size": 4000000
+  },
+  "validation4/prose/lifetimes.md": {
+   "sha256": "8660fe043e6ca70645f6734f357dc61224ecd4e3454ebde7b696f89d6a0d6e91",
+   "size": 30935
+  },
+  "validation4/source/lodash.min.js": {
+   "sha256": "a9705dfc47c0763380d851ab1801be6f76019f6b67e40e9b873f8b4a0603f7a9",
+   "size": 73015
+  },
+  "validation4/source/models.py": {
+   "sha256": "a3351c3c12a86bf5ed211533875350bc4791e9327a685f8c19ba54343e471e26",
+   "size": 41462
+  },
+  "validation4/source/nginx.tar": {
+   "sha256": "3bc979fac7b6e21e5cb9cfbb0ea73b7f202b970672f3bb0d79d1fa4bd0236d52",
+   "size": 6000000
+  },
+  "validation4/source/sort.jl": {
+   "sha256": "61401ef95f46f60bf94f1d27b572159f5ccaa4db9f3e6dd79203266dd2b5e1b8",
+   "size": 72437
+  },
+  "validation4/source/vue.js": {
+   "sha256": "c2db9469bd72c8173a9db4c180dd1c53137c515e9d0788b27bf8e12693c14d8a",
+   "size": 478292
+  },
+  "validation4/table/arp.pcap": {
+   "sha256": "4c9453bbe0083c06c567a889549fc9f483cd50b54dc47355c7714acc7836e09e",
+   "size": 172916
+  },
+  "validation4/table/bright-stars.bin": {
+   "sha256": "e471d02eaf4eecb61c12f879a1cb6432ba9d7b68a9a8c5654a1eb42a0c8cc340",
+   "size": 291548
+  },
+  "validation4/table/colleges.xls": {
+   "sha256": "43723f916acd62457bfa169d8541a7e7842cceeb6c7e3159953fa63e306c142f",
+   "size": 73216
+  },
+  "validation4/table/counter.stl": {
+   "sha256": "770c966cd97988375f8429fe9dea5c0aef7bc0ffaa3db0cf3a0ea4749ab90774",
+   "size": 4187584
+  },
+  "validation4/table/demand.xls": {
+   "sha256": "53620e392a99aa9ff078ea0597f5cf61e8987062217c69e7acf8bb4814926dcb",
+   "size": 317952
+  },
+  "validation4/table/enrollment.xls": {
+   "sha256": "067358c9221df27a092b909f52ac21ee4c1651cdb896f13d643285030e6494ee",
+   "size": 54784
+  },
+  "validation4/table/plate.stl": {
+   "sha256": "318f92206dd20b2cede5b70eb5e686d3627c6b157b91e9ed383314329dcff209",
+   "size": 62684
+  },
+  "validation4/table/utilities-6.xls": {
+   "sha256": "b0ef656bda686e8713d58b97ef254fe9e53e0d0f84b1e76a7659fdf40cff4f04",
+   "size": 108032
+  },
+  "validation4/table/utilities.xls": {
+   "sha256": "0e1dff37474d1b2a5ccfcb517730de6e4e1d773442f90890bba84840c8617b43",
+   "size": 1128448
+  },
+  "validation4/x86/emacs": {
+   "sha256": "d2673e95fdfba86f2549cf173dccdfeae332ad62c9d7bc517f3056d10b84251d",
+   "size": 5000000
+  },
+  "validation4/x86/gzip": {
+   "sha256": "953d326212574b5ad3cbe5f87034b0c142b6e6d71bb619c51eaa3d2ce47f7e24",
+   "size": 98136
+  },
+  "validation4/x86/make": {
+   "sha256": "00b2c2071bf57aa52559a91bf8a4ddcd0fcfd4718da2f83100593a45896c1fec",
+   "size": 240280
+  },
+  "validation4/x86/skia.dll": {
+   "sha256": "1a537aad44544eb905b09ef31d4e88e8ff1d7a2e5e684a12a25bd08120d295bd",
+   "size": 4000000
+  },
+  "validation4/x86/time": {
+   "sha256": "efc0d1112e36ec76c14bf7508e287935cf1631d9d0d91fb532802d07aef51cea",
+   "size": 27384
+  },
+  "validation5/arm64/fish.arm64": {
+   "sha256": "e16271f6e612f93d8431323a20ead241e780669eb70880b5f7a1efc0f52b914e",
+   "size": 1772320
+  },
+  "validation5/arm64/libqt5core.so": {
+   "sha256": "5f74ab5a751bd55443e97271ac1b710258a52a50afee302fe7a99df184ff8bd7",
+   "size": 5000000
+  },
+  "validation5/arm64/lsof.riscv64": {
+   "sha256": "7e3cd7c435c13216136cae5ab7ba08ae77c17a51ee6224dc68c5d7096a63af60",
+   "size": 177808
+  },
+  "validation5/arm64/mawk.armel": {
+   "sha256": "585d65ed04a9076e7ffa7259a0f453f8620d254d725d0d3e20fa27c6da0ed17d",
+   "size": 198520
+  },
+  "validation5/arm64/rsync.arm64": {
+   "sha256": "2cefffd6f8fc863ed650d66403df77a0b9a310c7e2dfea72d9497314edf4d084",
+   "size": 542712
+  },
+  "validation5/arm64/tc.arm64": {
+   "sha256": "a8c21058fa01dfa7054d70ce9d41b56ce439d1b010ae09105d28a7ee32bf41f4",
+   "size": 615592
+  },
+  "validation5/compressed/font-awesome.woff2": {
+   "sha256": "2bccecf0bc7e96cd5ce4003abeb3ae9ee4a3d19158c4e6edfd2df32d2f0d5721",
+   "size": 25452
+  },
+  "validation5/compressed/images.docx": {
+   "sha256": "72f40baa1b89e4849e817121dbbf148ed78e51be9bf04d8e6f4bc1494aa517b7",
+   "size": 132875
+  },
+  "validation5/compressed/tomcat.tar.gz": {
+   "sha256": "f36d2cc91a9ed9c435d88a23994bad1b667fe894075ddffc00b83bb6c078f1c2",
+   "size": 1000000
+  },
+  "validation5/compressed/tonemap.jpg": {
+   "sha256": "bbe94d5b13d7b527be10ed01bd53d01cba7a5f65d6c0afd3478cb14043539d35",
+   "size": 100198
+  },
+  "validation5/compressed/zero-trust.pdf": {
+   "sha256": "0290d6ece24874287316f4bf430fef770aa4ec08a2227c8f2c1e5b2ff975e03d",
+   "size": 966908
+  },
+  "validation5/csv/gapminder.tsv": {
+   "sha256": "f74275b4a2f4a7c8e3a09a752f9d6e43d1759d78d5cbfdebaaa3e1a6efc68f78",
+   "size": 81932
+  },
+  "validation5/csv/macrodata.csv": {
+   "sha256": "d93c0d3a7a77ef83c3af14e46032bb1d02ae3a512b22ab94159a8ca226fcf708",
+   "size": 17829
+  },
+  "validation5/csv/penguins.csv": {
+   "sha256": "144f623143c9360fd77322a4f86acb06dc198814dbd2669724c63e6457b907bd",
+   "size": 53098
+  },
+  "validation5/csv/power-plants.csv": {
+   "sha256": "1b0d3023adad342c35fcc712d466f88fa4ea8ab022bd9f6bfb122d93c751ae16",
+   "size": 1257718
+  },
+  "validation5/csv/runways.csv": {
+   "sha256": "50c4c25d27943fe3fd6dfa03ce5dfd66833c704e48e1d7eea2f4d5159e875784",
+   "size": 4000000
+  },
+  "validation5/database/block-groups.dbf": {
+   "sha256": "40150e699817abdd5753e562ddec8cacc4f16cfd5ed45eca844aadb9a9fb3043",
+   "size": 236775
+  },
+  "validation5/database/geoip.dat": {
+   "sha256": "4f9f084eb9f884148185f1f293258e2f45026a10cd814ef01d08922407820734",
+   "size": 2771399
+  },
+  "validation5/database/r-datasets.sqlite": {
+   "sha256": "a9f771f719f5d16f76bd11861b8403922ed2c7a44cac5c4b0b7dcb2c50ea92ca",
+   "size": 193536
+  },
+  "validation5/database/tiles.mbtiles": {
+   "sha256": "1f8dd5a068579005500967066213421144d6e1aef6673624cfe439b68f162c95",
+   "size": 561152
+  },
+  "validation5/database/us-counties.sqlite": {
+   "sha256": "7742ebdd9354ea147ea2bb76e0e00e0662a103bedd035004e5dbc216c3981107",
+   "size": 4000000
+  },
+  "validation5/genomic/bacterium.embl": {
+   "sha256": "7e6ea21039d76a4d6f1b03b6af2a6b9eb6bcd987433fda145457bac40d3e837a",
+   "size": 246524
+  },
+  "validation5/genomic/genes.gff3": {
+   "sha256": "c20e892bd8cbeea624307d7d3deb0a4dcffb3e63c82317c0daef6c5d8d5cdfba",
+   "size": 81280
+  },
+  "validation5/genomic/plant-mitochondrion.gb": {
+   "sha256": "f1aa6bacfb1034c1a75514337117f00ba7fad73cde5b93d8e03ddcd7e8eb4212",
+   "size": 604326
+  },
+  "validation5/genomic/reads.fastq": {
+   "sha256": "b0c7a62db761527278c68d4e533eeff7babb329bf91b7fb0767799812f2fb95c",
+   "size": 2285692
+  },
+  "validation5/genomic/tomato.gff": {
+   "sha256": "ca2e757164c877b6afbf93951a40645b7b472503edbc70ce4158c4dc60a3b91c",
+   "size": 4000000
+  },
+  "validation5/genomic/tree-of-life.nhx": {
+   "sha256": "384edeb1296d470ddd1a8b986c77493d2a1a0e875f585daa727d87667f115e8b",
+   "size": 3096303
+  },
+  "validation5/image/head.tif": {
+   "sha256": "7af023bcc1f5811030a89b42de65f98a50cfa3b9b2b86495fae5d97c8bff3e44",
+   "size": 4000000
+  },
+  "validation5/image/horsehead.fits": {
+   "sha256": "c4bcc0bccbadf1488e4e361c0d8f04255dc344ff401fd4827139b3354eafe863",
+   "size": 1650240
+  },
+  "validation5/image/marbles.bmp": {
+   "sha256": "e469f2e38602c1a53350e929ca6e5794abc6bd83e93c1d9409eee7a791df0ccc",
+   "size": 4264316
+  },
+  "validation5/image/navmesh.ppm": {
+   "sha256": "fa499b10272daec234994ab5b683d0440d394e7e7731448a594db2dffffe791c",
+   "size": 1448319
+  },
+  "validation5/image/scan.dcm": {
+   "sha256": "716b87fd350b234a3e1a119654897eeb91ffc86cafe98414de5b1fdeccfdd3c9",
+   "size": 135424
+  },
+  "validation5/json/animation.json": {
+   "sha256": "3128162d63a6ee62aa5b5f30d97b09a80c2af55789225cc5fa9cb81e3715e70d",
+   "size": 126899
+  },
+  "validation5/json/compute-api.json": {
+   "sha256": "405570bf25103f5bf92f88bfb4e2a12478f0a25ba5531b68a00fdb86d15a694a",
+   "size": 4000000
+  },
+  "validation5/json/elements.json": {
+   "sha256": "e34d5ea4c20c3fd5c51cef52360d1527e4fbdcaebc141f3b74f4dabd3d910638",
+   "size": 340342
+  },
+  "validation5/json/messages.hi.json": {
+   "sha256": "abe7669267231ad148f93518f5241028b40c10e4d5dbb040e7ef40ce043a5098",
+   "size": 38846
+  },
+  "validation5/json/node-exporter.json": {
+   "sha256": "c2e79a5ead15537e0ebe276a2878c95d6286ca1ab8db2cd7f69d4ba8c079de7e",
+   "size": 468229
+  },
+  "validation5/large/city-lots.json": {
+   "sha256": "78d134458969396cc68c06eefd1a69c4f3bd9918be77f8ab5e3dbb97e883eb2c",
+   "size": 24000000
+  },
+  "validation5/large/electricity.csv": {
+   "sha256": "efe56018eeff6fbf963ac9005b57ddb3b8f6a669711c40ec918157599cd7eac6",
+   "size": 24000000
+  },
+  "validation5/large/geoid.pgm": {
+   "sha256": "c4b25a03ec5845cec4778a54b580aeda676363f2205a89137e8677b2337af3ec",
+   "size": 18671448
+  },
+  "validation5/large/libxul.so": {
+   "sha256": "138158e9af34750c0b110e47dd0fda7b05cebdc7af504f3898230a3ae9df490c",
+   "size": 40000000
+  },
+  "validation5/large/openwrt.ext4": {
+   "sha256": "fe0b5f610336c30b2b38a9b20316d7b825129fd4c0964ab9ceda79b414c49aab",
+   "size": 32000000
+  },
+  "validation5/large/r.tar": {
+   "sha256": "631cc8c4054baf5942dba4e249490230006f04390314bb33f717ffecf5ac5677",
+   "size": 32000000
+  },
+  "validation5/large/tomato-genes.fa": {
+   "sha256": "9b59cf128f7c448f938b0dbd1321aa41cd200660ff2a12c06cbfc83a316140c2",
+   "size": 20000000
+  },
+  "validation5/logs/elasticsearch.log": {
+   "sha256": "810158e3ea1ee48e55c8eebe84d53e31fd9f2a5ff06cdb8940424219648c5837",
+   "size": 13553
+  },
+  "validation5/logs/gc.log": {
+   "sha256": "6f272b5e540cf65de385d3e014d93eb2a318c255bd00787047416a35b65770b7",
+   "size": 4000000
+  },
+  "validation5/logs/mongod-shard.log": {
+   "sha256": "75e8499ca9b58906ebfb9449e871631bb5add43017137c80c85f6db812fe7c65",
+   "size": 104418
+  },
+  "validation5/logs/mongod.log": {
+   "sha256": "87e436e329744da8730335fc2702cdcefb7d243fdb8d99e6868a4b4ea08aca93",
+   "size": 399243
+  },
+  "validation5/logs/redis.log": {
+   "sha256": "0bad98efc620d3991521bfe8631c17ea878709fa217619c72eba5d6be2d8202b",
+   "size": 702383
+  },
+  "validation5/markup/data-map.html": {
+   "sha256": "ab53bffa7cc7f07d5c88bd5af8dc67fbaeff04d2860ff4723d06e9a0311e852c",
+   "size": 427886
+  },
+  "validation5/markup/mavlink.xml": {
+   "sha256": "28d957c45b9a47590d9d223cd6f49abbad5e65924965c9f7f307f711b4a229d5",
+   "size": 693073
+  },
+  "validation5/markup/mexico.svg": {
+   "sha256": "a69c2cc882900cde5fdb04b6baa89bcb365580d33152d4d00d572c79ebdb535e",
+   "size": 84737
+  },
+  "validation5/markup/open.2": {
+   "sha256": "ebe19149231b1ad5a99f32e1bdabdf1a796d7383192e91fecd41b2d6968fd558",
+   "size": 49483
+  },
+  "validation5/markup/reals.tex": {
+   "sha256": "f5e4803e17abdb2fbb75a6ebd30022a9587a914711f3ca77dc8fcce50fda39e7",
+   "size": 190590
+  },
+  "validation5/markup/schemaorg.rdf": {
+   "sha256": "07bd001b3888b9ee0666f1f0e0c2af8574a79ab6a8576704371f3c97e456401f",
+   "size": 1443933
+  },
+  "validation5/numeric/jfk.wav": {
+   "sha256": "59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e",
+   "size": 352078
+  },
+  "validation5/numeric/protein.dcd": {
+   "sha256": "859a5bd9e7de45a0f2401f7971c5ffc296168e7c23f6f65382bde7c1686c19f1",
+   "size": 3931724
+  },
+  "validation5/numeric/resnet-18.float32": {
+   "sha256": "b84174cb961bc14d18d42229fd822e04bafd28b6990eb275ba323a42674bbf55",
+   "size": 3000000
+  },
+  "validation5/numeric/tremor.sac": {
+   "sha256": "c9011fd76050172e06ec067da99e06b40abad173dcdf2f80e3e343b64639127a",
+   "size": 131704
+  },
+  "validation5/prose/commonmark-spec.txt": {
+   "sha256": "695b4b2137292a32ab2bf1f009fc0ff2097687c7a8ce0b1b2ffebbd87caaccad",
+   "size": 206234
+  },
+  "validation5/prose/containers.md": {
+   "sha256": "f51b36d72245726691e471051fa47a33c723322a8974ba660754749cf68eae06",
+   "size": 37635
+  },
+  "validation5/prose/infopankki.ru.txt": {
+   "sha256": "7ce8f51d752c09f257e7078e829dd44e79e99ccce007dfb69706a013bf1e03dc",
+   "size": 4000000
+  },
+  "validation5/prose/medicines.150k.el.txt": {
+   "sha256": "a23e9c07670c986936e8b39b3023e472399166abbd9e18ddacec33f95e5f8f8a",
+   "size": 150000
+  },
+  "validation5/source/array-list.zig": {
+   "sha256": "bfeb81e41df90eef7c9471c0a28806c5a810eea65314faa74b180a5f4c576c9c",
+   "size": 70842
+  },
+  "validation5/source/echarts.min.js": {
+   "sha256": "1156429a16a38cb8604dcc6518c19406d4226142d908f8edd2e3531443c54d19",
+   "size": 1024740
+  },
+  "validation5/source/set.clj": {
+   "sha256": "ac2e6d7f3fa0140a35e5d8c7f8ccf9870035e97889c8c89a3d445851178eb08f",
+   "size": 5339
+  },
+  "validation5/source/tomcat.tar": {
+   "sha256": "4032979836802e5447a45dddf4419728c32bb65ad3f56511fa751b283dfe12d0",
+   "size": 6000000
+  },
+  "validation5/source/typecore.ml": {
+   "sha256": "5c3c4dc0f549b7c8eb749b75453b85232f3155853d473c04e9ecb169ed6b8c5c",
+   "size": 239525
+  },
+  "validation5/table/drone.bin": {
+   "sha256": "a51f040b2ad7f55185c1da5705f226f51469b86562c4ff76d05c99e0e52c2bf4",
+   "size": 65536
+  },
+  "validation5/table/foods.xpt": {
+   "sha256": "3ea8b5d3fff62e86633f83cd7721345fc38e556072b75a5672052b36a2dfb282",
+   "size": 2191120
+  },
+  "validation5/table/formatting.xls": {
+   "sha256": "d1942d857ffbd4d10ebca1745cd5d70c14af9d9f1388c91ed0a0800e31ad5ce7",
+   "size": 1402368
+  },
+  "validation5/table/gases.xls": {
+   "sha256": "215a67aff2a81eb285055505053618948643b05fc6b81bd9bed7344711191a9c",
+   "size": 2322432
+  },
+  "validation5/table/nvme.pcapng": {
+   "sha256": "b47b124cafb22a843f15be5f5a89730b76c1bade4e5feaa9deaef5ef5b31d548",
+   "size": 191252
+  },
+  "validation5/table/printer-part.stl": {
+   "sha256": "9615664efdfa23fffb4cfd886e639bbad77579c469614fcf4121a79e387c34b1",
+   "size": 1073284
+  },
+  "validation5/table/wuson.stl": {
+   "sha256": "32bed7d4aa97a5d7b05a8adf0955e15e7da0685ef676b11a99ab599844b8316e",
+   "size": 186684
+  },
+  "validation5/x86/libgit2.dylib": {
+   "sha256": "9dc84237ca835b189636697cbe1439b0894303798efd95b55a3353ca4f12b1bb",
+   "size": 1221872
+  },
+  "validation5/x86/memtest": {
+   "sha256": "8be4248923a3d57e5cd88c147136f4c643ce246cb7ae4e6884be007e2ecac933",
+   "size": 144312
+  },
+  "validation5/x86/qemu": {
+   "sha256": "f3fa86296c2b83f4e38fc83f6c076730a59b00dd446a1b98fb0ea0baf43095e4",
+   "size": 5000000
+  },
+  "validation5/x86/socat": {
+   "sha256": "efe928182e5dd32834c1d93440d813551c4451df47b1f7ed6fb88a840f3b55de",
+   "size": 411624
+  },
+  "validation5/x86/strace": {
+   "sha256": "aebaf212ce84a12208c5fa25f08c892029e6f6949b778da55e071ac145404a1e",
+   "size": 2034104
   }
  }
 }

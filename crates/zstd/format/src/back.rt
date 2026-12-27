@@ -10,9 +10,10 @@ use core::marker::Model;
 use core::slice::copy_chunk_at;
 
 ghost { use Rattle.format.specs.Back as twin };
+ghost { use Rattle.format.specs.Words as twin_words };
 ghost { from Rattle.format.specs.Parser use next, ◌leaving◌ };
 ghost { from Rattle.core.specs.Numbers.Bits use little_endian };
-ghost { from native.List use get_or, take };
+ghost { from native.List use drop, get_or, take };
 
 /// The bits that haven't been read.
 #[derive(Clone, Copy)]
@@ -21,6 +22,7 @@ pub struct BackBits<'a> {
     /// How many are left: the lowest bits of `bytes`, of which the highest comes next
     left: usize,
     ghost within: { left ≤ 8 * length bytes.now },
+    ghost short: { length bytes.now < 2 ^ 32 },
 }
 
 impl<'a> Model for BackBits<'a> {
@@ -43,6 +45,25 @@ impl<'a> BackBits<'a> {
         ensures { result ≡ length self.now }
     {
         self.left
+    }
+
+    /// The next 57 bits or more, from the word's highest down
+    #[inline(always)]
+    pub fn window(&self) -> u64
+        requires { 64 ≤ length self.now }
+        ensures { twin_words.Shows 57 result self.now }
+    {
+        let end = (self.left + 7) / 8;
+        u64::from_le_bytes(copy_chunk_at(self.bytes, end - 8)) << ((end * 8 - self.left) as u32)
+    }
+
+    /// Takes `k` bits, which are there.
+    #[inline(always)]
+    pub fn drop(&mut self, k: usize)
+        requires { k ≤ length self.old }
+        ensures { self.new ≡ drop k self.old }
+    {
+        self.left -= k;
     }
 
     pub fn next(&mut self) -> Option<usize>

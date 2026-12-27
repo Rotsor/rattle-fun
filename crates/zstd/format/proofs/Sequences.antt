@@ -5,6 +5,13 @@ from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌
 from RattleGenerated.Prelude use pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌, inl, inr, ◌⊎◌
 use Rattle.format.crate.needs {𝓁} as needs
 from Rattle.format.crate.proofs.Lists use all-at, all-weaken, at-get_or, copy_back-apart, points-nonempty
+from Rattle.format.crate.proofs.Fused use
+    finished, fused-last, fused-more, fused-not_run, fused-stuck, fused-undecoded, run-far, run-full, run-gives, run-lost, run-short,
+    whole-is, whole-unread, whole-unstarted
+from Rattle.format.crate.proofs.Lists use all-get_or
+from Rattle.format.crate.proofs.Steps use nexts-updates, values-sequence
+from Rattle.format.specs.Words use Coded, offset_bases, offset_bits
+from Rattle.format.specs.Fused use Now, fused
 from Rattle.format.crate.proofs.Distributions use description-length
 from Rattle.format.crate.proofs.Appends use require-sets
 from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
@@ -19,7 +26,7 @@ from Rattle.format.specs.Tables use
 from Rattle.format.types use tables-LITERALS_LENGTH_DEFAULT, tables-MATCH_LENGTH_DEFAULT, tables-OFFSET_DEFAULT
 from RattleIntegers.Integer use leb_ℤ, negative_part, positive_part
 from native.Bits use bit_and-two-pow-sub-one
-from native.List use drop, drop-take, length-drop, take
+from native.List use drop, drop-drop, drop-take, length-drop, length-take_of_le, take, take_of_length-le
 from Rattle.format.crate.proofs.Fse {𝓁} use spread-below
 from Rattle.format.specs.Back use number as back_number, stream as bits_of
 from Rattle.format.specs.Tables use
@@ -41,6 +48,9 @@ from std.Bool use Bool, false, true
 from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+same-value : {A : Type 0} {a b : A} → some a ≡ some b → a ≡ b
+same-value h = cc
 
 -- ---- Number_of_Sequences
 
@@ -119,52 +129,6 @@ unfolding map
 sequences-values-returns known =
     let empty = (rw known.in-None.is at known.next.ensures.value.lower).0 in
     rw (empty, append-nil) at known.loop-probability.invariant.0
-
--- ---- copies back
-
-pub sequences-copy_back-copies-preserved : needs.sequences-copy_back-copies-preserved-goal
-unfolding copy_back
-sequences-copy_back-copies-preserved known =
-    let inv = known.copies.invariant in
-    let c = known.copies.copies-counter in
-    let next : (c + 1) % address_space known.target ≡ suc c =
-      rw known.wide_words.address_space (omega (known.copies-test.is,
-        rw known.wide_words.address_space at known.ranges.count)) in
-    let k : known.args.count - c ≡ suc (known.args.count - suc c) = omega known.copies-test.is in
-    let at = at-get_or known.copies.out (known.len-2.result - known.args.offset) 0
-      (rw known.deref.ensures.value at known.element-value.is) in
-    let byte = rw known.len-2.ensures.value at at in
-    (rw (next, known.push.ensures.value, ← byte) (sym (ap (λ n. copy_back n known.args.offset known.copies.out) k) ∙ inv.0),
-      rw (known.push.ensures.value, length-append) (omega inv.1))
-
-pub sequences-copy_back-overflow_sub-len : needs.sequences-copy_back-overflow_sub-len-goal
-sequences-copy_back-overflow_sub-len known =
-    rw known.len-2.ensures.value known.copies.invariant.1
-
-pub sequences-copy_back-in_bounds-value : needs.sequences-copy_back-in_bounds-value-goal
-sequences-copy_back-in_bounds-value known =
-    rw (known.len-2.ensures.value, known.deref.ensures.value)
-      (omega (known.copies.invariant.1, known.requires.0))
-
-pub sequences-copy_back-returns : needs.sequences-copy_back-returns-goal
-unfolding copy_back
-sequences-copy_back-returns known =
-    let k : known.args.count - known.copies.copies-counter ≡ 0 =
-      omega (known.copies-test.is, known.copies.is-between) in
-    rw known.end-out (rw k at known.copies.invariant.0)
-
-pub sequences-copy_back-returns-then-count-offset :
-    needs.sequences-copy_back-returns-then-count-offset-goal
-sequences-copy_back-returns-then-count-offset known =
-    let old = known.args.out.old in
-    let f = known.from.result in
-    let picks = known.extend_from_within.ensures.value in
-    let added = equal_appends (rw (picks.2, picks.3) at picks.6) in
-    let from : f ≡ length old - known.args.offset = rw known.len.ensures.value at known.from.is in
-    let part : drop f (take (f + known.args.count) old) ≡ take known.args.count (drop f old) =
-      drop-take f (f + known.args.count) old ∙ ap (λ n. take n (drop f old)) omega in
-    added ∙ ap (λ p. old ++ p) part ∙ ap (λ g. old ++ take known.args.count (drop g old)) from
-    ∙ sym (copy_back-apart _ _ _ known.if-count-offset.is known.requires.1)
 
 -- ---- repeat offsets
 
@@ -480,1008 +444,972 @@ mod _ where
   unfolding decoding
   decoding-done ll of ml s acc bits = refl
 
+-- ---- decoding and executing
+
 mod _ where
-  unfolding DK if◌then◌else◌ with and_then match_length_bits literals_length_bits match_length_baselines literals_length_baselines
+  unfolding pair
 
-  pub sequences-decode-returns-in_err-literals_lengths : needs.sequences-decode-returns-in_err-literals_lengths-goal
-  sequences-decode-returns-in_err-literals_lengths known =
-      let gone = rw known.in_err-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      rw (known.fields_of-tables.is, gone) refl
+  pub sequences-run-returns-in_err-require-clause-fails : needs.sequences-run-returns-in_err-require-clause-fails-goal
+  sequences-run-returns-in_err-require-clause-fails known _ room start begins ends =
+      let f = known.fields_of-sequence in
+      let p = known.fields_of-place in
+      let L = known.args.literals.now in
+      let no = refused known.require.ensures.value known.in_err-require.is in
+      let short : length (drop p.literal L) < f.literals_length = rw (length-drop p.literal L, ← known.len.ensures.value) (grind no) in
+      rw (f.is, p.is) (run-short room start f.literals_length f.offset_value f.match_length _ _ _ short)
 
-  pub sequences-decode-returns-in_err-offsets : needs.sequences-decode-returns-in_err-offsets-goal
-  sequences-decode-returns-in_err-offsets known =
-      let some_ll = rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let gone = rw known.in_err-offsets.is at known.as_ref-offsets.ensures.value in
-      rw (known.fields_of-tables.is, some_ll, gone) refl
+  pub sequences-run-returns-in_err-require-2-clause-fails : needs.sequences-run-returns-in_err-require-2-clause-fails-goal
+  sequences-run-returns-in_err-require-2-clause-fails known _ room start begins ends =
+      let f = known.fields_of-sequence in
+      let p = known.fields_of-place in
+      let L = known.args.literals.now in
+      let r = rw p.is at known.requires in
+      let yes-there = held known.require.ensures.value known.in_ok-require.is in
+      let there : f.literals_length ≤ length (drop p.literal L) = rw (length-drop p.literal L, ← known.len.ensures.value) (grind yes-there) in
+      let no = refused known.require-2.ensures.value known.in_err-require-2.is in
+      let over : known.args.end - p.at < f.literals_length = grind no in
+      let front : length (take p.at known.args.out.old) ≡ p.at = length-take_of_le p.at known.args.out.old (omega (r.1, r.2)) in
+      let b : start ≤ p.at = rw p.is at begins in
+      rw (f.is, p.is) (run-full room start f.literals_length f.offset_value f.match_length _ _ _ there (omega (front, over, ends, b, r.1)))
 
-  pub sequences-decode-returns-in_err-match_lengths : needs.sequences-decode-returns-in_err-match_lengths-goal
-  sequences-decode-returns-in_err-match_lengths known =
-      let some_ll = rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of = rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let gone = rw known.in_err-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      rw (known.fields_of-tables.is, some_ll, some_of, gone) refl
+  pub sequences-run-returns-in_err-offset-clause-fails : needs.sequences-run-returns-in_err-offset-clause-fails-goal
+  sequences-run-returns-in_err-offset-clause-fails known _ room start begins ends =
+      let f = known.fields_of-sequence in
+      let p = known.fields_of-place in
+      let no = sym (rw known.in_err-offset.is at known.offset-offset.ensures.twin) in
+      rw (f.is, p.is) (run-lost room start f.literals_length f.offset_value f.match_length _ _ _ no)
 
-  pub sequences-decode-returns-in_err-bits : needs.sequences-decode-returns-in_err-bits-goal
-  sequences-decode-returns-in_err-bits known =
-      let ll = known.in_ok-literals_lengths.field-0.now in
-      let of = known.in_ok-offsets.field-0.now in
-      let ml = known.in_ok-match_lengths.field-0.now in
-      let some_ll : known.fields_of-tables.literals_lengths ≡ some ll =
-        rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of : known.fields_of-tables.offsets ≡ some of =
-        rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let some_ml : known.fields_of-tables.match_lengths ≡ some ml =
-        rw known.in_ok-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      let gone = sym (rw known.in_err-bits.is at known.back_bits-bits.ensures.value) in
-      rw (known.fields_of-tables.is, some_ll, some_of, some_ml, gone) refl
+  pub sequences-run-returns-in_err-require-3-clause-fails : needs.sequences-run-returns-in_err-require-3-clause-fails-goal
+  sequences-run-returns-in_err-require-3-clause-fails known _ room start begins ends =
+      let f = known.fields_of-sequence in
+      let p = known.fields_of-place in
+      let L = known.args.literals.now in
+      let r = rw p.is at known.requires in
+      let yes-there = held known.require.ensures.value known.in_ok-require.is in
+      let there : f.literals_length ≤ length (drop p.literal L) = rw (length-drop p.literal L, ← known.len.ensures.value) (grind yes-there) in
+      let off = sym (rw known.in_ok-offset.is at known.offset-offset.ensures.twin) in
+      let no = refused known.require-3.ensures.value known.in_err-require-3.is in
+      let front : length (take p.at known.args.out.old) ≡ p.at = length-take_of_le p.at known.args.out.old (omega (r.1, r.2)) in
+      let far : p.at + f.literals_length < known.in_ok-offset.field-0 = grind (no, known.match_at.is) in
+      rw (f.is, p.is) (run-far room start f.literals_length f.offset_value f.match_length _ _ _ _ _ there off (omega (front, far)))
 
-  pub sequences-decode-returns-in_err-literals_length_state : needs.sequences-decode-returns-in_err-literals_length_state-goal
-  sequences-decode-returns-in_err-literals_length_state known =
-      let ll = known.in_ok-literals_lengths.field-0.now in
-      let of = known.in_ok-offsets.field-0.now in
-      let ml = known.in_ok-match_lengths.field-0.now in
-      let some_ll : known.fields_of-tables.literals_lengths ≡ some ll =
-        rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of : known.fields_of-tables.offsets ≡ some of =
-        rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let some_ml : known.fields_of-tables.match_lengths ≡ some ml =
-        rw known.in_ok-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      let some_bits : bits_of known.args.bytes.now ≡ some known.in_ok-bits.field-0 =
-        sym (rw known.in_ok-bits.is at known.back_bits-bits.ensures.value) in
-      let fail = failed known.first-literals_length_state.ensures.twin known.in_err-literals_length_state.is in
-      rw (known.fields_of-tables.is, some_ll, some_of, some_ml, some_bits, fail) refl
+  pub sequences-run-returns-in_err-require-4-clause-fails : needs.sequences-run-returns-in_err-require-4-clause-fails-goal
+  sequences-run-returns-in_err-require-4-clause-fails known _ room start begins ends =
+      let f = known.fields_of-sequence in
+      let p = known.fields_of-place in
+      let L = known.args.literals.now in
+      let r = rw p.is at known.requires in
+      let yes-there = held known.require.ensures.value known.in_ok-require.is in
+      let there : f.literals_length ≤ length (drop p.literal L) = rw (length-drop p.literal L, ← known.len.ensures.value) (grind yes-there) in
+      let no = refused known.require-4.ensures.value known.in_err-require-4.is in
+      let over0 : known.args.end - known.match_at.result < f.match_length = grind no in
+      let over : known.args.end - (p.at + f.literals_length) < f.match_length = rw known.match_at.is at over0 in
+      let front : length (take p.at known.args.out.old) ≡ p.at = length-take_of_le p.at known.args.out.old (omega (r.1, r.2)) in
+      let b : start ≤ p.at = rw p.is at begins in
+      let small : f.literals_length ≤ known.args.end - p.at = grind (held known.require-2.ensures.value known.in_ok-require-2.is) in
+      rw (f.is, p.is) (run-full room start f.literals_length f.offset_value f.match_length _ _ _ there (omega (front, over, ends, b, r.1, small)))
 
-  pub sequences-decode-returns-in_err-offset_state : needs.sequences-decode-returns-in_err-offset_state-goal
-  sequences-decode-returns-in_err-offset_state known =
-      let ll = known.in_ok-literals_lengths.field-0.now in
-      let of = known.in_ok-offsets.field-0.now in
-      let ml = known.in_ok-match_lengths.field-0.now in
-      let some_ll : known.fields_of-tables.literals_lengths ≡ some ll =
-        rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of : known.fields_of-tables.offsets ≡ some of =
-        rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let some_ml : known.fields_of-tables.match_lengths ≡ some ml =
-        rw known.in_ok-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      let some_bits : bits_of known.args.bytes.now ≡ some known.in_ok-bits.field-0 =
-        sym (rw known.in_ok-bits.is at known.back_bits-bits.ensures.value) in
-      let f1 = gave known.first-literals_length_state.ensures.twin known.in_ok-literals_length_state.is in
-      let fail = failed known.first-offset_state.ensures.twin known.in_err-offset_state.is in
-      rw (known.fields_of-tables.is, some_ll, some_of, some_ml, some_bits, f1, fail) refl
+  pub sequences-run-returns-clause-done : needs.sequences-run-returns-clause-done-goal
+  sequences-run-returns-clause-done known it is =
+      let f = known.fields_of-sequence in
+      let p = known.fields_of-place in
+      let L = known.args.literals.now in
+      let r = rw p.is at known.requires in
+      let there0 : f.literals_length ≤ length L - p.literal = grind (rw known.len.ensures.value at (held known.require.ensures.value known.in_ok-require.is)) in
+      let there : f.literals_length ≤ length (drop p.literal L) = rw (length-drop p.literal L) there0 in
+      let off = sym (rw known.in_ok-offset.is at known.offset-offset.ensures.twin) in
+      let back : known.in_ok-offset.field-0 ≤ p.at + f.literals_length =
+        grind (held known.require-3.ensures.value known.in_ok-require-3.is, known.match_at.is) in
+      let small : f.literals_length ≤ known.args.end - p.at = grind (held known.require-2.ensures.value known.in_ok-require-2.is) in
+      let fits : f.match_length ≤ known.args.end - (p.at + f.literals_length) =
+        (let fits0 : f.match_length ≤ known.args.end - known.match_at.result =
+           grind (held known.require-4.ensures.value known.in_ok-require-4.is) in
+         rw known.match_at.is at fits0) in
+      let front : length (take p.at known.args.out.old) ≡ p.at = length-take_of_le p.at known.args.out.old (omega (r.1, r.2)) in
+      let wrote : take (p.at + f.literals_length + f.match_length) known.args.out.new
+          ≡ copy_back f.match_length known.in_ok-offset.field-0
+              (take p.at known.args.out.old ++ take f.literals_length (drop p.literal L)) =
+        rw (known.end-out) (rw (known.match_at.is, known.copy.ensures.value) at known.repeat.ensures.value) in
+      let here : (p.literal + f.literals_length, p.at + f.literals_length + f.match_length) ≡ it = rw known.match_at.is at (same-value is) in
+      rw (← here, p.is, f.is)
+        (omega (there0, r.0), omega, omega (fits, small, r.1),
+          λ room start begins ends.
+            run-gives room start f.literals_length f.offset_value f.match_length known.in_ok-offset.field-0 _ _ _ _ there off
+              (omega (front, back)) (omega (front, fits, ends, small, r.1))
+            ∙ rw (drop-drop f.literals_length p.literal L, wrote) refl)
 
-  pub sequences-decode-returns-in_err-match_length_state : needs.sequences-decode-returns-in_err-match_length_state-goal
-  sequences-decode-returns-in_err-match_length_state known =
-      let ll = known.in_ok-literals_lengths.field-0.now in
-      let of = known.in_ok-offsets.field-0.now in
-      let ml = known.in_ok-match_lengths.field-0.now in
-      let some_ll : known.fields_of-tables.literals_lengths ≡ some ll =
-        rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of : known.fields_of-tables.offsets ≡ some of =
-        rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let some_ml : known.fields_of-tables.match_lengths ≡ some ml =
-        rw known.in_ok-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      let some_bits : bits_of known.args.bytes.now ≡ some known.in_ok-bits.field-0 =
-        sym (rw known.in_ok-bits.is at known.back_bits-bits.ensures.value) in
-      let f1 = gave known.first-literals_length_state.ensures.twin known.in_ok-literals_length_state.is in
-      let f2 = gave known.first-offset_state.ensures.twin known.in_ok-offset_state.is in
-      let fail = failed known.first-match_length_state.ensures.twin known.in_err-match_length_state.is in
-      rw (known.fields_of-tables.is, some_ll, some_of, some_ml, some_bits, f1, f2, fail) refl
+pub sequences-run-overflow_add-match_at : needs.sequences-run-overflow_add-match_at-goal
+sequences-run-overflow_add-match_at known =
+    let r = rw known.fields_of-place.is at known.requires in
+    let small : known.fields_of-sequence.literals_length ≤ known.args.end - known.fields_of-place.at =
+      grind (held known.require-2.ensures.value known.in_ok-require-2.is) in
+    rw known.wide_words.address_space (omega (r, small, rw known.wide_words.address_space at known.ranges.out-length))
 
-  pub sequences-decode-returns-in_err-number : needs.sequences-decode-returns-in_err-number-goal
-  sequences-decode-returns-in_err-number known =
-      let ll = known.in_ok-literals_lengths.field-0.now in
-      let of = known.in_ok-offsets.field-0.now in
-      let ml = known.in_ok-match_lengths.field-0.now in
-      let some_ll : known.fields_of-tables.literals_lengths ≡ some ll =
-        rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of : known.fields_of-tables.offsets ≡ some of =
-        rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let some_ml : known.fields_of-tables.match_lengths ≡ some ml =
-        rw known.in_ok-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      let some_bits : bits_of known.args.bytes.now ≡ some known.in_ok-bits.field-0 =
-        sym (rw known.in_ok-bits.is at known.back_bits-bits.ensures.value) in
-      let f1 = gave known.first-literals_length_state.ensures.twin known.in_ok-literals_length_state.is in
-      let f2 = gave known.first-offset_state.ensures.twin known.in_ok-offset_state.is in
-      let f3 = gave known.first-match_length_state.ensures.twin known.in_ok-match_length_state.is in
-      let pre : decode known.args.count known.args.tables.now known.args.bytes.now
-          ≡ and_then (decoding ll of ml known.args.count
-              (known.in_ok-literals_length_state.field-0, known.in_ok-offset_state.field-0,
-               known.in_ok-match_length_state.field-0) [] known.borrow-first-3.new) DK =
-        rw (known.fields_of-tables.is, some_ll, some_of, some_ml, some_bits, f1, f2, f3) refl in
-      let inv = known.sequences.invariant in
-      let i = known.sequences.i in
-      let n = known.args.count - suc i in
-      let st : ℕ × ℕ × ℕ = (known.sequences.literals_length_state, known.sequences.offset_state,
-        known.sequences.match_length_state) in
-      let acc = known.sequences.sequences in
-      let bits = known.sequences.bits in
-      let left : known.args.count - i ≡ suc n = omega known.sequences-test.is in
-      let whole : decode known.args.count known.args.tables.now known.args.bytes.now
-          ≡ and_then (decoding ll of ml (suc n) st acc bits) DK =
-        pre ∙ ap (λ d. and_then d DK) (sym inv.3 ∙ ap (λ k. decoding ll of ml k st acc bits) left) in
-      let fail = rw known.symbol-offset_code.ensures.value at
-        (failed known.number.ensures.twin known.in_err-number.is) in
-      rw (whole, decoding-fails ll of ml n st acc bits (sequence-fails-1 ll of ml st bits fail)) refl
+pub sequences-run-overflow_sub-end-2 : needs.sequences-run-overflow_sub-end-2-goal
+sequences-run-overflow_sub-end-2 known =
+    let r = rw known.fields_of-place.is at known.requires in
+    let small : known.fields_of-sequence.literals_length ≤ known.args.end - known.fields_of-place.at =
+      grind (held known.require-2.ensures.value known.in_ok-require-2.is) in
+    omega (r, small, known.match_at.is)
 
-  pub sequences-decode-returns-in_err-number-2 : needs.sequences-decode-returns-in_err-number-2-goal
-  sequences-decode-returns-in_err-number-2 known =
-      let ll = known.in_ok-literals_lengths.field-0.now in
-      let of = known.in_ok-offsets.field-0.now in
-      let ml = known.in_ok-match_lengths.field-0.now in
-      let some_ll : known.fields_of-tables.literals_lengths ≡ some ll =
-        rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of : known.fields_of-tables.offsets ≡ some of =
-        rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let some_ml : known.fields_of-tables.match_lengths ≡ some ml =
-        rw known.in_ok-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      let some_bits : bits_of known.args.bytes.now ≡ some known.in_ok-bits.field-0 =
-        sym (rw known.in_ok-bits.is at known.back_bits-bits.ensures.value) in
-      let f1 = gave known.first-literals_length_state.ensures.twin known.in_ok-literals_length_state.is in
-      let f2 = gave known.first-offset_state.ensures.twin known.in_ok-offset_state.is in
-      let f3 = gave known.first-match_length_state.ensures.twin known.in_ok-match_length_state.is in
-      let pre : decode known.args.count known.args.tables.now known.args.bytes.now
-          ≡ and_then (decoding ll of ml known.args.count
-              (known.in_ok-literals_length_state.field-0, known.in_ok-offset_state.field-0,
-               known.in_ok-match_length_state.field-0) [] known.borrow-first-3.new) DK =
-        rw (known.fields_of-tables.is, some_ll, some_of, some_ml, some_bits, f1, f2, f3) refl in
-      let inv = known.sequences.invariant in
-      let i = known.sequences.i in
-      let n = known.args.count - suc i in
-      let st : ℕ × ℕ × ℕ = (known.sequences.literals_length_state, known.sequences.offset_state,
-        known.sequences.match_length_state) in
-      let acc = known.sequences.sequences in
-      let bits = known.sequences.bits in
-      let left : known.args.count - i ≡ suc n = omega known.sequences-test.is in
-      let whole : decode known.args.count known.args.tables.now known.args.bytes.now
-          ≡ and_then (decoding ll of ml (suc n) st acc bits) DK =
-        pre ∙ ap (λ d. and_then d DK) (sym inv.3 ∙ ap (λ k. decoding ll of ml k st acc bits) left) in
-      let n1 = rw known.symbol-offset_code.ensures.value at
-        (gave known.number.ensures.twin known.in_ok-number.is) in
-      let fail = rw (← at-get_or tables-MATCH_LENGTH_BITS known.symbol-match_length_code.result 0
-          known.element-value-2.is, known.symbol-match_length_code.ensures.value) at
-        (failed known.number-2.ensures.twin known.in_err-number-2.is) in
-      rw (whole, decoding-fails ll of ml n st acc bits (sequence-fails-2 ll of ml st bits _ _ n1 fail)) refl
+pub sequences-run-copy-requires : needs.sequences-run-copy-requires-goal
+sequences-run-copy-requires known =
+    let r = rw known.fields_of-place.is at known.requires in
+    let there = rw known.len.ensures.value at (held known.require.ensures.value known.in_ok-require.is) in
+    let there0 : known.fields_of-sequence.literals_length ≤ length known.args.literals.now - known.fields_of-place.literal = grind there in
+    let small : known.fields_of-sequence.literals_length ≤ known.args.end - known.fields_of-place.at =
+      grind (held known.require-2.ensures.value known.in_ok-require-2.is) in
+    (omega (r, there0), omega (r, small))
 
-  pub sequences-decode-returns-in_err-number-3 : needs.sequences-decode-returns-in_err-number-3-goal
-  sequences-decode-returns-in_err-number-3 known =
-      let ll = known.in_ok-literals_lengths.field-0.now in
-      let of = known.in_ok-offsets.field-0.now in
-      let ml = known.in_ok-match_lengths.field-0.now in
-      let some_ll : known.fields_of-tables.literals_lengths ≡ some ll =
-        rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of : known.fields_of-tables.offsets ≡ some of =
-        rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let some_ml : known.fields_of-tables.match_lengths ≡ some ml =
-        rw known.in_ok-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      let some_bits : bits_of known.args.bytes.now ≡ some known.in_ok-bits.field-0 =
-        sym (rw known.in_ok-bits.is at known.back_bits-bits.ensures.value) in
-      let f1 = gave known.first-literals_length_state.ensures.twin known.in_ok-literals_length_state.is in
-      let f2 = gave known.first-offset_state.ensures.twin known.in_ok-offset_state.is in
-      let f3 = gave known.first-match_length_state.ensures.twin known.in_ok-match_length_state.is in
-      let pre : decode known.args.count known.args.tables.now known.args.bytes.now
-          ≡ and_then (decoding ll of ml known.args.count
-              (known.in_ok-literals_length_state.field-0, known.in_ok-offset_state.field-0,
-               known.in_ok-match_length_state.field-0) [] known.borrow-first-3.new) DK =
-        rw (known.fields_of-tables.is, some_ll, some_of, some_ml, some_bits, f1, f2, f3) refl in
-      let inv = known.sequences.invariant in
-      let i = known.sequences.i in
-      let n = known.args.count - suc i in
-      let st : ℕ × ℕ × ℕ = (known.sequences.literals_length_state, known.sequences.offset_state,
-        known.sequences.match_length_state) in
-      let acc = known.sequences.sequences in
-      let bits = known.sequences.bits in
-      let left : known.args.count - i ≡ suc n = omega known.sequences-test.is in
-      let whole : decode known.args.count known.args.tables.now known.args.bytes.now
-          ≡ and_then (decoding ll of ml (suc n) st acc bits) DK =
-        pre ∙ ap (λ d. and_then d DK) (sym inv.3 ∙ ap (λ k. decoding ll of ml k st acc bits) left) in
-      let n1 = rw known.symbol-offset_code.ensures.value at
-        (gave known.number.ensures.twin known.in_ok-number.is) in
-      let n2 = rw (← at-get_or tables-MATCH_LENGTH_BITS known.symbol-match_length_code.result 0
-          known.element-value-2.is, known.symbol-match_length_code.ensures.value) at
-        (gave known.number-2.ensures.twin known.in_ok-number-2.is) in
-      let fail = rw (← at-get_or tables-LITERALS_LENGTH_BITS known.symbol-literals_length_code.result 0
-          known.element-value-4.is, known.symbol-literals_length_code.ensures.value) at
-        (failed known.number-3.ensures.twin known.in_err-number-3.is) in
-      rw (whole, decoding-fails ll of ml n st acc bits (sequence-fails-3 ll of ml st bits _ _ _ _ n1 n2 fail)) refl
+pub sequences-run-repeat-requires : needs.sequences-run-repeat-requires-goal
+sequences-run-repeat-requires known =
+    let r = rw known.fields_of-place.is at known.requires in
+    let fits : known.fields_of-sequence.match_length ≤ known.args.end - known.match_at.result =
+      grind (held known.require-4.ensures.value known.in_ok-require-4.is) in
+    let small : known.fields_of-sequence.literals_length ≤ known.args.end - known.fields_of-place.at =
+      grind (held known.require-2.ensures.value known.in_ok-require-2.is) in
+    (known.offset-offset.ensures.positive _ known.in_ok-offset.is,
+      grind (held known.require-3.ensures.value known.in_ok-require-3.is),
+      omega (r, fits, small, known.match_at.is, known.borrow-copy.length))
 
-  pub sequences-decode-returns-in_err-literals_length_state-2 : needs.sequences-decode-returns-in_err-literals_length_state-2-goal
-  sequences-decode-returns-in_err-literals_length_state-2 known =
-      let ll = known.in_ok-literals_lengths.field-0.now in
-      let of = known.in_ok-offsets.field-0.now in
-      let ml = known.in_ok-match_lengths.field-0.now in
-      let some_ll : known.fields_of-tables.literals_lengths ≡ some ll =
-        rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of : known.fields_of-tables.offsets ≡ some of =
-        rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let some_ml : known.fields_of-tables.match_lengths ≡ some ml =
-        rw known.in_ok-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      let some_bits : bits_of known.args.bytes.now ≡ some known.in_ok-bits.field-0 =
-        sym (rw known.in_ok-bits.is at known.back_bits-bits.ensures.value) in
-      let f1 = gave known.first-literals_length_state.ensures.twin known.in_ok-literals_length_state.is in
-      let f2 = gave known.first-offset_state.ensures.twin known.in_ok-offset_state.is in
-      let f3 = gave known.first-match_length_state.ensures.twin known.in_ok-match_length_state.is in
-      let pre : decode known.args.count known.args.tables.now known.args.bytes.now
-          ≡ and_then (decoding ll of ml known.args.count
-              (known.in_ok-literals_length_state.field-0, known.in_ok-offset_state.field-0,
-               known.in_ok-match_length_state.field-0) [] known.borrow-first-3.new) DK =
-        rw (known.fields_of-tables.is, some_ll, some_of, some_ml, some_bits, f1, f2, f3) refl in
-      let inv = known.sequences.invariant in
-      let i = known.sequences.i in
-      let n = known.args.count - suc i in
-      let st : ℕ × ℕ × ℕ = (known.sequences.literals_length_state, known.sequences.offset_state,
-        known.sequences.match_length_state) in
-      let acc = known.sequences.sequences in
-      let bits = known.sequences.bits in
-      let left : known.args.count - i ≡ suc n = omega known.sequences-test.is in
-      let whole : decode known.args.count known.args.tables.now known.args.bytes.now
-          ≡ and_then (decoding ll of ml (suc n) st acc bits) DK =
-        pre ∙ ap (λ d. and_then d DK) (sym inv.3 ∙ ap (λ k. decoding ll of ml k st acc bits) left) in
-      let n1 = rw known.symbol-offset_code.ensures.value at
-        (gave known.number.ensures.twin known.in_ok-number.is) in
-      let n2 = rw (← at-get_or tables-MATCH_LENGTH_BITS known.symbol-match_length_code.result 0
-          known.element-value-2.is, known.symbol-match_length_code.ensures.value) at
-        (gave known.number-2.ensures.twin known.in_ok-number-2.is) in
-      let n3 = rw (← at-get_or tables-LITERALS_LENGTH_BITS known.symbol-literals_length_code.result 0
-          known.element-value-4.is, known.symbol-literals_length_code.ensures.value) at
-        (gave known.number-3.ensures.twin known.in_ok-number-3.is) in
-      let ll = known.in_ok-literals_lengths.field-0.now in
-      let of = known.in_ok-offsets.field-0.now in
-      let ml = known.in_ok-match_lengths.field-0.now in
-      let some_ll : known.fields_of-tables.literals_lengths ≡ some ll =
-        rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of : known.fields_of-tables.offsets ≡ some of =
-        rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let some_ml : known.fields_of-tables.match_lengths ≡ some ml =
-        rw known.in_ok-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      let oc_le : known.symbol-offset_code.result ≤ 31 =
-        rw known.symbol-offset_code.ensures.value
-          (symbols-get 31 of.1 known.sequences.offset_state (rw some_of at known.invariant_of-tables.fits.1)) in
-      let mc_le : known.symbol-match_length_code.result ≤ 52 =
-        rw known.symbol-match_length_code.ensures.value
-          (symbols-get 52 ml.1 known.sequences.match_length_state (rw some_ml at known.invariant_of-tables.fits.2)) in
-      let lc_le : known.symbol-literals_length_code.result ≤ 35 =
-        rw known.symbol-literals_length_code.ensures.value
-          (symbols-get 35 ll.1 known.sequences.literals_length_state (rw some_ll at known.invariant_of-tables.fits.0)) in
-      let pw : 1 * 2 ^ known.symbol-offset_code.result % address_space known.target
-          ≡ 2 ^ known.symbol-offset_code.result =
-        rw known.wide_words.address_space (omega (two-pow-le-two-pow known.symbol-offset_code.result 31 oc_le)) in
-      let ov_eq : 2 ^ (entry of st.1).0 + known.in_ok-number.field-0 ≡ known.offset_value.result =
-        rw (known.offset_value.is, pw, known.symbol-offset_code.ensures.value) refl in
-      let ml_eq : get_or match_length_baselines (entry ml st.2).0 0 + known.in_ok-number-2.field-0
-          ≡ known.match_length.result =
-        rw (known.match_length.is, ← at-get_or tables-MATCH_LENGTH_BASELINES known.symbol-match_length_code.result 0
-            known.element-value.is, known.symbol-match_length_code.ensures.value) refl in
-      let ll_eq : get_or literals_length_baselines (entry ll st.0).0 0 + known.in_ok-number-3.field-0
-          ≡ known.literals_length.result =
-        rw (known.literals_length.is, ← at-get_or tables-LITERALS_LENGTH_BASELINES
-            known.symbol-literals_length_code.result 0 known.element-value-3.is,
-            known.symbol-literals_length_code.ensures.value) refl in
-      let seq : Sequence = (known.literals_length.result, known.offset_value.result, known.match_length.result) in
-      let seq_eq : sequence ll of ml st bits ≡ some (seq, known.borrow-number-3.new) =
-        sequence-gave ll of ml st bits _ _ _ _ _ _ n1 n2 n3 ∙ rw (ll_eq, ov_eq, ml_eq) refl in
-      let step = decoding-step ll of ml n st acc bits _ seq seq_eq in
-      let c : (n == 0) ≡ false = grind known.if-i-count.is in
-      let fail = failed known.update-literals_length_state.ensures.twin known.in_err-literals_length_state-2.is in
-      rw (whole, step, c, fail) refl
+pub sequences-run-overflow_add-result : needs.sequences-run-overflow_add-result-goal
+sequences-run-overflow_add-result known =
+    let r = rw known.fields_of-place.is at known.requires in
+    let there0 : known.fields_of-sequence.literals_length ≤ length known.args.literals.now - known.fields_of-place.literal =
+      grind (rw known.len.ensures.value at (held known.require.ensures.value known.in_ok-require.is)) in
+    rw known.wide_words.address_space (omega (r, there0, rw known.wide_words.address_space at known.ranges.literals-length))
 
-  pub sequences-decode-returns-in_err-match_length_state-2 : needs.sequences-decode-returns-in_err-match_length_state-2-goal
-  sequences-decode-returns-in_err-match_length_state-2 known =
-      let ll = known.in_ok-literals_lengths.field-0.now in
-      let of = known.in_ok-offsets.field-0.now in
-      let ml = known.in_ok-match_lengths.field-0.now in
-      let some_ll : known.fields_of-tables.literals_lengths ≡ some ll =
-        rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of : known.fields_of-tables.offsets ≡ some of =
-        rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let some_ml : known.fields_of-tables.match_lengths ≡ some ml =
-        rw known.in_ok-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      let some_bits : bits_of known.args.bytes.now ≡ some known.in_ok-bits.field-0 =
-        sym (rw known.in_ok-bits.is at known.back_bits-bits.ensures.value) in
-      let f1 = gave known.first-literals_length_state.ensures.twin known.in_ok-literals_length_state.is in
-      let f2 = gave known.first-offset_state.ensures.twin known.in_ok-offset_state.is in
-      let f3 = gave known.first-match_length_state.ensures.twin known.in_ok-match_length_state.is in
-      let pre : decode known.args.count known.args.tables.now known.args.bytes.now
-          ≡ and_then (decoding ll of ml known.args.count
-              (known.in_ok-literals_length_state.field-0, known.in_ok-offset_state.field-0,
-               known.in_ok-match_length_state.field-0) [] known.borrow-first-3.new) DK =
-        rw (known.fields_of-tables.is, some_ll, some_of, some_ml, some_bits, f1, f2, f3) refl in
-      let inv = known.sequences.invariant in
-      let i = known.sequences.i in
-      let n = known.args.count - suc i in
-      let st : ℕ × ℕ × ℕ = (known.sequences.literals_length_state, known.sequences.offset_state,
-        known.sequences.match_length_state) in
-      let acc = known.sequences.sequences in
-      let bits = known.sequences.bits in
-      let left : known.args.count - i ≡ suc n = omega known.sequences-test.is in
-      let whole : decode known.args.count known.args.tables.now known.args.bytes.now
-          ≡ and_then (decoding ll of ml (suc n) st acc bits) DK =
-        pre ∙ ap (λ d. and_then d DK) (sym inv.3 ∙ ap (λ k. decoding ll of ml k st acc bits) left) in
-      let n1 = rw known.symbol-offset_code.ensures.value at
-        (gave known.number.ensures.twin known.in_ok-number.is) in
-      let n2 = rw (← at-get_or tables-MATCH_LENGTH_BITS known.symbol-match_length_code.result 0
-          known.element-value-2.is, known.symbol-match_length_code.ensures.value) at
-        (gave known.number-2.ensures.twin known.in_ok-number-2.is) in
-      let n3 = rw (← at-get_or tables-LITERALS_LENGTH_BITS known.symbol-literals_length_code.result 0
-          known.element-value-4.is, known.symbol-literals_length_code.ensures.value) at
-        (gave known.number-3.ensures.twin known.in_ok-number-3.is) in
-      let ll = known.in_ok-literals_lengths.field-0.now in
-      let of = known.in_ok-offsets.field-0.now in
-      let ml = known.in_ok-match_lengths.field-0.now in
-      let some_ll : known.fields_of-tables.literals_lengths ≡ some ll =
-        rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of : known.fields_of-tables.offsets ≡ some of =
-        rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let some_ml : known.fields_of-tables.match_lengths ≡ some ml =
-        rw known.in_ok-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      let oc_le : known.symbol-offset_code.result ≤ 31 =
-        rw known.symbol-offset_code.ensures.value
-          (symbols-get 31 of.1 known.sequences.offset_state (rw some_of at known.invariant_of-tables.fits.1)) in
-      let mc_le : known.symbol-match_length_code.result ≤ 52 =
-        rw known.symbol-match_length_code.ensures.value
-          (symbols-get 52 ml.1 known.sequences.match_length_state (rw some_ml at known.invariant_of-tables.fits.2)) in
-      let lc_le : known.symbol-literals_length_code.result ≤ 35 =
-        rw known.symbol-literals_length_code.ensures.value
-          (symbols-get 35 ll.1 known.sequences.literals_length_state (rw some_ll at known.invariant_of-tables.fits.0)) in
-      let pw : 1 * 2 ^ known.symbol-offset_code.result % address_space known.target
-          ≡ 2 ^ known.symbol-offset_code.result =
-        rw known.wide_words.address_space (omega (two-pow-le-two-pow known.symbol-offset_code.result 31 oc_le)) in
-      let ov_eq : 2 ^ (entry of st.1).0 + known.in_ok-number.field-0 ≡ known.offset_value.result =
-        rw (known.offset_value.is, pw, known.symbol-offset_code.ensures.value) refl in
-      let ml_eq : get_or match_length_baselines (entry ml st.2).0 0 + known.in_ok-number-2.field-0
-          ≡ known.match_length.result =
-        rw (known.match_length.is, ← at-get_or tables-MATCH_LENGTH_BASELINES known.symbol-match_length_code.result 0
-            known.element-value.is, known.symbol-match_length_code.ensures.value) refl in
-      let ll_eq : get_or literals_length_baselines (entry ll st.0).0 0 + known.in_ok-number-3.field-0
-          ≡ known.literals_length.result =
-        rw (known.literals_length.is, ← at-get_or tables-LITERALS_LENGTH_BASELINES
-            known.symbol-literals_length_code.result 0 known.element-value-3.is,
-            known.symbol-literals_length_code.ensures.value) refl in
-      let seq : Sequence = (known.literals_length.result, known.offset_value.result, known.match_length.result) in
-      let seq_eq : sequence ll of ml st bits ≡ some (seq, known.borrow-number-3.new) =
-        sequence-gave ll of ml st bits _ _ _ _ _ _ n1 n2 n3 ∙ rw (ll_eq, ov_eq, ml_eq) refl in
-      let step = decoding-step ll of ml n st acc bits _ seq seq_eq in
-      let c : (n == 0) ≡ false = grind known.if-i-count.is in
-      let u1 = gave known.update-literals_length_state.ensures.twin known.in_ok-literals_length_state-2.is in
-      let fail = failed known.update-match_length_state.ensures.twin known.in_err-match_length_state-2.is in
-      rw (whole, step, c, u1, fail) refl
+pub sequences-run-overflow_add-result-2 : needs.sequences-run-overflow_add-result-2-goal
+sequences-run-overflow_add-result-2 known =
+    let r = rw known.fields_of-place.is at known.requires in
+    let fits : known.fields_of-sequence.match_length ≤ known.args.end - known.match_at.result =
+      grind (held known.require-4.ensures.value known.in_ok-require-4.is) in
+    let small : known.fields_of-sequence.literals_length ≤ known.args.end - known.fields_of-place.at =
+      grind (held known.require-2.ensures.value known.in_ok-require-2.is) in
+    rw known.wide_words.address_space
+      (omega (r, fits, small, known.match_at.is, rw known.wide_words.address_space at known.ranges.out-length))
 
-  pub sequences-decode-returns-in_err-offset_state-2 : needs.sequences-decode-returns-in_err-offset_state-2-goal
-  sequences-decode-returns-in_err-offset_state-2 known =
-      let ll = known.in_ok-literals_lengths.field-0.now in
-      let of = known.in_ok-offsets.field-0.now in
-      let ml = known.in_ok-match_lengths.field-0.now in
-      let some_ll : known.fields_of-tables.literals_lengths ≡ some ll =
-        rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of : known.fields_of-tables.offsets ≡ some of =
-        rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let some_ml : known.fields_of-tables.match_lengths ≡ some ml =
-        rw known.in_ok-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      let some_bits : bits_of known.args.bytes.now ≡ some known.in_ok-bits.field-0 =
-        sym (rw known.in_ok-bits.is at known.back_bits-bits.ensures.value) in
-      let f1 = gave known.first-literals_length_state.ensures.twin known.in_ok-literals_length_state.is in
-      let f2 = gave known.first-offset_state.ensures.twin known.in_ok-offset_state.is in
-      let f3 = gave known.first-match_length_state.ensures.twin known.in_ok-match_length_state.is in
-      let pre : decode known.args.count known.args.tables.now known.args.bytes.now
-          ≡ and_then (decoding ll of ml known.args.count
-              (known.in_ok-literals_length_state.field-0, known.in_ok-offset_state.field-0,
-               known.in_ok-match_length_state.field-0) [] known.borrow-first-3.new) DK =
-        rw (known.fields_of-tables.is, some_ll, some_of, some_ml, some_bits, f1, f2, f3) refl in
-      let inv = known.sequences.invariant in
-      let i = known.sequences.i in
-      let n = known.args.count - suc i in
-      let st : ℕ × ℕ × ℕ = (known.sequences.literals_length_state, known.sequences.offset_state,
-        known.sequences.match_length_state) in
-      let acc = known.sequences.sequences in
-      let bits = known.sequences.bits in
-      let left : known.args.count - i ≡ suc n = omega known.sequences-test.is in
-      let whole : decode known.args.count known.args.tables.now known.args.bytes.now
-          ≡ and_then (decoding ll of ml (suc n) st acc bits) DK =
-        pre ∙ ap (λ d. and_then d DK) (sym inv.3 ∙ ap (λ k. decoding ll of ml k st acc bits) left) in
-      let n1 = rw known.symbol-offset_code.ensures.value at
-        (gave known.number.ensures.twin known.in_ok-number.is) in
-      let n2 = rw (← at-get_or tables-MATCH_LENGTH_BITS known.symbol-match_length_code.result 0
-          known.element-value-2.is, known.symbol-match_length_code.ensures.value) at
-        (gave known.number-2.ensures.twin known.in_ok-number-2.is) in
-      let n3 = rw (← at-get_or tables-LITERALS_LENGTH_BITS known.symbol-literals_length_code.result 0
-          known.element-value-4.is, known.symbol-literals_length_code.ensures.value) at
-        (gave known.number-3.ensures.twin known.in_ok-number-3.is) in
-      let ll = known.in_ok-literals_lengths.field-0.now in
-      let of = known.in_ok-offsets.field-0.now in
-      let ml = known.in_ok-match_lengths.field-0.now in
-      let some_ll : known.fields_of-tables.literals_lengths ≡ some ll =
-        rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of : known.fields_of-tables.offsets ≡ some of =
-        rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let some_ml : known.fields_of-tables.match_lengths ≡ some ml =
-        rw known.in_ok-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      let oc_le : known.symbol-offset_code.result ≤ 31 =
-        rw known.symbol-offset_code.ensures.value
-          (symbols-get 31 of.1 known.sequences.offset_state (rw some_of at known.invariant_of-tables.fits.1)) in
-      let mc_le : known.symbol-match_length_code.result ≤ 52 =
-        rw known.symbol-match_length_code.ensures.value
-          (symbols-get 52 ml.1 known.sequences.match_length_state (rw some_ml at known.invariant_of-tables.fits.2)) in
-      let lc_le : known.symbol-literals_length_code.result ≤ 35 =
-        rw known.symbol-literals_length_code.ensures.value
-          (symbols-get 35 ll.1 known.sequences.literals_length_state (rw some_ll at known.invariant_of-tables.fits.0)) in
-      let pw : 1 * 2 ^ known.symbol-offset_code.result % address_space known.target
-          ≡ 2 ^ known.symbol-offset_code.result =
-        rw known.wide_words.address_space (omega (two-pow-le-two-pow known.symbol-offset_code.result 31 oc_le)) in
-      let ov_eq : 2 ^ (entry of st.1).0 + known.in_ok-number.field-0 ≡ known.offset_value.result =
-        rw (known.offset_value.is, pw, known.symbol-offset_code.ensures.value) refl in
-      let ml_eq : get_or match_length_baselines (entry ml st.2).0 0 + known.in_ok-number-2.field-0
-          ≡ known.match_length.result =
-        rw (known.match_length.is, ← at-get_or tables-MATCH_LENGTH_BASELINES known.symbol-match_length_code.result 0
-            known.element-value.is, known.symbol-match_length_code.ensures.value) refl in
-      let ll_eq : get_or literals_length_baselines (entry ll st.0).0 0 + known.in_ok-number-3.field-0
-          ≡ known.literals_length.result =
-        rw (known.literals_length.is, ← at-get_or tables-LITERALS_LENGTH_BASELINES
-            known.symbol-literals_length_code.result 0 known.element-value-3.is,
-            known.symbol-literals_length_code.ensures.value) refl in
-      let seq : Sequence = (known.literals_length.result, known.offset_value.result, known.match_length.result) in
-      let seq_eq : sequence ll of ml st bits ≡ some (seq, known.borrow-number-3.new) =
-        sequence-gave ll of ml st bits _ _ _ _ _ _ n1 n2 n3 ∙ rw (ll_eq, ov_eq, ml_eq) refl in
-      let step = decoding-step ll of ml n st acc bits _ seq seq_eq in
-      let c : (n == 0) ≡ false = grind known.if-i-count.is in
-      let u1 = gave known.update-literals_length_state.ensures.twin known.in_ok-literals_length_state-2.is in
-      let u2 = gave known.update-match_length_state.ensures.twin known.in_ok-match_length_state-2.is in
-      let fail = failed known.update-offset_state.ensures.twin known.in_err-offset_state-2.is in
-      rw (whole, step, c, u1, u2, fail) refl
+mod _ where
+  unfolding ◌leaving◌ match_length_bits literals_length_bits match_length_baselines literals_length_baselines
 
-  pub sequences-decode-sequences-preserved : needs.sequences-decode-sequences-preserved-goal
-  sequences-decode-sequences-preserved known =
-      let ll = known.in_ok-literals_lengths.field-0.now in
-      let of = known.in_ok-offsets.field-0.now in
-      let ml = known.in_ok-match_lengths.field-0.now in
-      let some_ll : known.fields_of-tables.literals_lengths ≡ some ll =
-        rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of : known.fields_of-tables.offsets ≡ some of =
-        rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let some_ml : known.fields_of-tables.match_lengths ≡ some ml =
-        rw known.in_ok-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      let some_bits : bits_of known.args.bytes.now ≡ some known.in_ok-bits.field-0 =
-        sym (rw known.in_ok-bits.is at known.back_bits-bits.ensures.value) in
-      let f1 = gave known.first-literals_length_state.ensures.twin known.in_ok-literals_length_state.is in
-      let f2 = gave known.first-offset_state.ensures.twin known.in_ok-offset_state.is in
-      let f3 = gave known.first-match_length_state.ensures.twin known.in_ok-match_length_state.is in
-      let pre : decode known.args.count known.args.tables.now known.args.bytes.now
-          ≡ and_then (decoding ll of ml known.args.count
-              (known.in_ok-literals_length_state.field-0, known.in_ok-offset_state.field-0,
-               known.in_ok-match_length_state.field-0) [] known.borrow-first-3.new) DK =
-        rw (known.fields_of-tables.is, some_ll, some_of, some_ml, some_bits, f1, f2, f3) refl in
-      let inv = known.sequences.invariant in
-      let i = known.sequences.i in
-      let n = known.args.count - suc i in
-      let st : ℕ × ℕ × ℕ = (known.sequences.literals_length_state, known.sequences.offset_state,
-        known.sequences.match_length_state) in
-      let acc = known.sequences.sequences in
-      let bits = known.sequences.bits in
-      let left : known.args.count - i ≡ suc n = omega known.sequences-test.is in
-      let whole : decode known.args.count known.args.tables.now known.args.bytes.now
-          ≡ and_then (decoding ll of ml (suc n) st acc bits) DK =
-        pre ∙ ap (λ d. and_then d DK) (sym inv.3 ∙ ap (λ k. decoding ll of ml k st acc bits) left) in
-      let n1 = rw known.symbol-offset_code.ensures.value at
-        (gave known.number.ensures.twin known.in_ok-number.is) in
-      let n2 = rw (← at-get_or tables-MATCH_LENGTH_BITS known.symbol-match_length_code.result 0
-          known.element-value-2.is, known.symbol-match_length_code.ensures.value) at
-        (gave known.number-2.ensures.twin known.in_ok-number-2.is) in
-      let n3 = rw (← at-get_or tables-LITERALS_LENGTH_BITS known.symbol-literals_length_code.result 0
-          known.element-value-4.is, known.symbol-literals_length_code.ensures.value) at
-        (gave known.number-3.ensures.twin known.in_ok-number-3.is) in
-      let ll = known.in_ok-literals_lengths.field-0.now in
-      let of = known.in_ok-offsets.field-0.now in
-      let ml = known.in_ok-match_lengths.field-0.now in
-      let some_ll : known.fields_of-tables.literals_lengths ≡ some ll =
-        rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of : known.fields_of-tables.offsets ≡ some of =
-        rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let some_ml : known.fields_of-tables.match_lengths ≡ some ml =
-        rw known.in_ok-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      let oc_le : known.symbol-offset_code.result ≤ 31 =
-        rw known.symbol-offset_code.ensures.value
-          (symbols-get 31 of.1 known.sequences.offset_state (rw some_of at known.invariant_of-tables.fits.1)) in
-      let mc_le : known.symbol-match_length_code.result ≤ 52 =
-        rw known.symbol-match_length_code.ensures.value
-          (symbols-get 52 ml.1 known.sequences.match_length_state (rw some_ml at known.invariant_of-tables.fits.2)) in
-      let lc_le : known.symbol-literals_length_code.result ≤ 35 =
-        rw known.symbol-literals_length_code.ensures.value
-          (symbols-get 35 ll.1 known.sequences.literals_length_state (rw some_ll at known.invariant_of-tables.fits.0)) in
-      let pw : 1 * 2 ^ known.symbol-offset_code.result % address_space known.target
-          ≡ 2 ^ known.symbol-offset_code.result =
-        rw known.wide_words.address_space (omega (two-pow-le-two-pow known.symbol-offset_code.result 31 oc_le)) in
-      let ov_eq : 2 ^ (entry of st.1).0 + known.in_ok-number.field-0 ≡ known.offset_value.result =
-        rw (known.offset_value.is, pw, known.symbol-offset_code.ensures.value) refl in
-      let ml_eq : get_or match_length_baselines (entry ml st.2).0 0 + known.in_ok-number-2.field-0
-          ≡ known.match_length.result =
-        rw (known.match_length.is, ← at-get_or tables-MATCH_LENGTH_BASELINES known.symbol-match_length_code.result 0
-            known.element-value.is, known.symbol-match_length_code.ensures.value) refl in
-      let ll_eq : get_or literals_length_baselines (entry ll st.0).0 0 + known.in_ok-number-3.field-0
-          ≡ known.literals_length.result =
-        rw (known.literals_length.is, ← at-get_or tables-LITERALS_LENGTH_BASELINES
-            known.symbol-literals_length_code.result 0 known.element-value-3.is,
-            known.symbol-literals_length_code.ensures.value) refl in
-      let seq : Sequence = (known.literals_length.result, known.offset_value.result, known.match_length.result) in
-      let seq_eq : sequence ll of ml st bits ≡ some (seq, known.borrow-number-3.new) =
-        sequence-gave ll of ml st bits _ _ _ _ _ _ n1 n2 n3 ∙ rw (ll_eq, ov_eq, ml_eq) refl in
-      let step = decoding-step ll of ml n st acc bits _ seq seq_eq in
-      let next : (i + 1) % address_space known.target ≡ suc i =
-        rw known.wide_words.address_space (omega (known.sequences-test.is,
-          rw known.wide_words.address_space at known.ranges.count)) in
-      let back : decoding ll of ml (suc n) st acc bits
-          ≡ decoding ll of ml known.args.count
-            (known.in_ok-literals_length_state.field-0, known.in_ok-offset_state.field-0,
-             known.in_ok-match_length_state.field-0) [] known.borrow-first-3.new =
-        ap (λ k. decoding ll of ml k st acc bits) (sym left) ∙ inv.3 in
-      elim known.if-i-count.branch [
-        | inl way ↦
-            let c : (n == 0) ≡ false = grind way.if-i-count.is in
-            let u1 = gave way.update-literals_length_state.ensures.twin way.in_ok-literals_length_state-2.is in
-            let u2 = gave way.update-match_length_state.ensures.twin way.in_ok-match_length_state-2.is in
-            let u3 = gave way.update-offset_state.ensures.twin way.in_ok-offset_state-2.is in
-            let eq = step ∙ rw (c, u1, u2, u3) refl in
-            rw (next, known.push.ensures.value, way.bits-is, way.literals_length_state-is, way.offset_state-is,
-                way.match_length_state-is)
-              (way.update-literals_length_state.ensures.fits _ way.in_ok-literals_length_state-2.is,
-               way.update-offset_state.ensures.fits _ way.in_ok-offset_state-2.is,
-               way.update-match_length_state.ensures.fits _ way.in_ok-match_length_state-2.is,
-               sym eq ∙ back)
-        | inr way ↦
-            let c : (n == 0) ≡ true = grind (way.if-i-count.is, known.sequences-test.is) in
-            let n_zero : n ≡ 0 = omega (way.if-i-count.is, known.sequences-test.is) in
-            let eq = step ∙ rw c refl in
-            rw (next, known.push.ensures.value, way.bits-is, way.literals_length_state-is, way.offset_state-is,
-                way.match_length_state-is)
-              (inv.0, inv.1, inv.2,
-               ap (λ k. decoding ll of ml k st (acc ++ [ seq ]) known.borrow-number-3.new) n_zero
-                 ∙ decoding-done ll of ml st (acc ++ [ seq ]) known.borrow-number-3.new ∙ sym eq ∙ back)
-      ]
+  pub sequences-sequence-symbol-offset_code-requires : needs.sequences-sequence-symbol-offset_code-requires-goal
+  sequences-sequence-symbol-offset_code-requires known =
+      let ll = known.args.ll.now in
+      let of = known.args.of.now in
+      let ml = known.args.ml.now in
+      let f = known.fields_of-states in
+      let r = rw f.is at known.requires in
+      let st : ℕ × ℕ × ℕ = (f.literals_length, f.offset, f.match_length) in
+      r.0.1
 
-  pub sequences-decode-returns-in_err-require : needs.sequences-decode-returns-in_err-require-goal
-  sequences-decode-returns-in_err-require known =
-      let ll = known.in_ok-literals_lengths.field-0.now in
-      let of = known.in_ok-offsets.field-0.now in
-      let ml = known.in_ok-match_lengths.field-0.now in
-      let some_ll : known.fields_of-tables.literals_lengths ≡ some ll =
-        rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of : known.fields_of-tables.offsets ≡ some of =
-        rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let some_ml : known.fields_of-tables.match_lengths ≡ some ml =
-        rw known.in_ok-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      let some_bits : bits_of known.args.bytes.now ≡ some known.in_ok-bits.field-0 =
-        sym (rw known.in_ok-bits.is at known.back_bits-bits.ensures.value) in
-      let f1 = gave known.first-literals_length_state.ensures.twin known.in_ok-literals_length_state.is in
-      let f2 = gave known.first-offset_state.ensures.twin known.in_ok-offset_state.is in
-      let f3 = gave known.first-match_length_state.ensures.twin known.in_ok-match_length_state.is in
-      let pre : decode known.args.count known.args.tables.now known.args.bytes.now
-          ≡ and_then (decoding ll of ml known.args.count
-              (known.in_ok-literals_length_state.field-0, known.in_ok-offset_state.field-0,
-               known.in_ok-match_length_state.field-0) [] known.borrow-first-3.new) DK =
-        rw (known.fields_of-tables.is, some_ll, some_of, some_ml, some_bits, f1, f2, f3) refl in
-      let inv = known.sequences.invariant in
-      let st : ℕ × ℕ × ℕ = (known.sequences.literals_length_state, known.sequences.offset_state,
-        known.sequences.match_length_state) in
-      let left : known.args.count - known.sequences.i ≡ 0 =
-        omega (known.sequences-test.is, known.sequences.is-between) in
-      let whole : decode known.args.count known.args.tables.now known.args.bytes.now
-          ≡ DK known.sequences.sequences known.sequences.bits =
-        pre ∙ ap (λ d. and_then d DK)
-          (sym inv.3 ∙ ap (λ k. decoding ll of ml k st known.sequences.sequences known.sequences.bits) left
-           ∙ decoding-done ll of ml st known.sequences.sequences known.sequences.bits) in
-      let c = rw known.left.ensures.value at (refused known.require.ensures.value known.in_err-require.is) in
-      rw (whole, c) refl
+  pub sequences-sequence-symbol-match_length_code-requires : needs.sequences-sequence-symbol-match_length_code-requires-goal
+  sequences-sequence-symbol-match_length_code-requires known =
+      let ll = known.args.ll.now in
+      let of = known.args.of.now in
+      let ml = known.args.ml.now in
+      let f = known.fields_of-states in
+      let r = rw f.is at known.requires in
+      let st : ℕ × ℕ × ℕ = (f.literals_length, f.offset, f.match_length) in
+      r.0.2
 
-  pub sequences-decode-returns : needs.sequences-decode-returns-goal
-  sequences-decode-returns known =
-      let ll = known.in_ok-literals_lengths.field-0.now in
-      let of = known.in_ok-offsets.field-0.now in
-      let ml = known.in_ok-match_lengths.field-0.now in
-      let some_ll : known.fields_of-tables.literals_lengths ≡ some ll =
-        rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of : known.fields_of-tables.offsets ≡ some of =
-        rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let some_ml : known.fields_of-tables.match_lengths ≡ some ml =
-        rw known.in_ok-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      let some_bits : bits_of known.args.bytes.now ≡ some known.in_ok-bits.field-0 =
-        sym (rw known.in_ok-bits.is at known.back_bits-bits.ensures.value) in
-      let f1 = gave known.first-literals_length_state.ensures.twin known.in_ok-literals_length_state.is in
-      let f2 = gave known.first-offset_state.ensures.twin known.in_ok-offset_state.is in
-      let f3 = gave known.first-match_length_state.ensures.twin known.in_ok-match_length_state.is in
-      let pre : decode known.args.count known.args.tables.now known.args.bytes.now
-          ≡ and_then (decoding ll of ml known.args.count
-              (known.in_ok-literals_length_state.field-0, known.in_ok-offset_state.field-0,
-               known.in_ok-match_length_state.field-0) [] known.borrow-first-3.new) DK =
-        rw (known.fields_of-tables.is, some_ll, some_of, some_ml, some_bits, f1, f2, f3) refl in
-      let inv = known.sequences.invariant in
-      let st : ℕ × ℕ × ℕ = (known.sequences.literals_length_state, known.sequences.offset_state,
-        known.sequences.match_length_state) in
-      let left : known.args.count - known.sequences.i ≡ 0 =
-        omega (known.sequences-test.is, known.sequences.is-between) in
-      let whole : decode known.args.count known.args.tables.now known.args.bytes.now
-          ≡ DK known.sequences.sequences known.sequences.bits =
-        pre ∙ ap (λ d. and_then d DK)
-          (sym inv.3 ∙ ap (λ k. decoding ll of ml k st known.sequences.sequences known.sequences.bits) left
-           ∙ decoding-done ll of ml st known.sequences.sequences known.sequences.bits) in
-      let c = rw known.left.ensures.value at (held known.require.ensures.value known.in_ok-require.is) in
-      rw (whole, c) refl
+  pub sequences-sequence-symbol-literals_length_code-requires : needs.sequences-sequence-symbol-literals_length_code-requires-goal
+  sequences-sequence-symbol-literals_length_code-requires known =
+      let ll = known.args.ll.now in
+      let of = known.args.of.now in
+      let ml = known.args.ml.now in
+      let f = known.fields_of-states in
+      let r = rw f.is at known.requires in
+      let st : ℕ × ℕ × ℕ = (f.literals_length, f.offset, f.match_length) in
+      r.0.0
 
-  pub sequences-decode-overflow_shl-offset_value : needs.sequences-decode-overflow_shl-offset_value-goal
-  sequences-decode-overflow_shl-offset_value known =
-      let ll = known.in_ok-literals_lengths.field-0.now in
-      let of = known.in_ok-offsets.field-0.now in
-      let ml = known.in_ok-match_lengths.field-0.now in
-      let some_ll : known.fields_of-tables.literals_lengths ≡ some ll =
-        rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of : known.fields_of-tables.offsets ≡ some of =
-        rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let some_ml : known.fields_of-tables.match_lengths ≡ some ml =
-        rw known.in_ok-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      let oc_le : known.symbol-offset_code.result ≤ 31 =
-        rw known.symbol-offset_code.ensures.value
-          (symbols-get 31 of.1 known.sequences.offset_state (rw some_of at known.invariant_of-tables.fits.1)) in
-      let mc_le : known.symbol-match_length_code.result ≤ 52 =
-        rw known.symbol-match_length_code.ensures.value
-          (symbols-get 52 ml.1 known.sequences.match_length_state (rw some_ml at known.invariant_of-tables.fits.2)) in
-      let lc_le : known.symbol-literals_length_code.result ≤ 35 =
-        rw known.symbol-literals_length_code.ensures.value
-          (symbols-get 35 ll.1 known.sequences.literals_length_state (rw some_ll at known.invariant_of-tables.fits.0)) in
+  pub sequences-sequence-overflow_shl-offset_value : needs.sequences-sequence-overflow_shl-offset_value-goal
+  sequences-sequence-overflow_shl-offset_value known =
+      let ll = known.args.ll.now in
+      let of = known.args.of.now in
+      let ml = known.args.ml.now in
+      let f = known.fields_of-states in
+      let r = rw f.is at known.requires in
+      let st : ℕ × ℕ × ℕ = (f.literals_length, f.offset, f.match_length) in
+      let oc_le : known.symbol-offset_code.result ≤ 31 = rw known.symbol-offset_code.ensures.value (symbols-get 31 of.1 f.offset r.2) in
       rw known.wide_words.pointer_size (omega oc_le)
 
-  pub sequences-decode-number-requires : needs.sequences-decode-number-requires-goal
-  sequences-decode-number-requires known =
-      let ll = known.in_ok-literals_lengths.field-0.now in
-      let of = known.in_ok-offsets.field-0.now in
-      let ml = known.in_ok-match_lengths.field-0.now in
-      let some_ll : known.fields_of-tables.literals_lengths ≡ some ll =
-        rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of : known.fields_of-tables.offsets ≡ some of =
-        rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let some_ml : known.fields_of-tables.match_lengths ≡ some ml =
-        rw known.in_ok-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      let oc_le : known.symbol-offset_code.result ≤ 31 =
-        rw known.symbol-offset_code.ensures.value
-          (symbols-get 31 of.1 known.sequences.offset_state (rw some_of at known.invariant_of-tables.fits.1)) in
-      let mc_le : known.symbol-match_length_code.result ≤ 52 =
-        rw known.symbol-match_length_code.ensures.value
-          (symbols-get 52 ml.1 known.sequences.match_length_state (rw some_ml at known.invariant_of-tables.fits.2)) in
-      let lc_le : known.symbol-literals_length_code.result ≤ 35 =
-        rw known.symbol-literals_length_code.ensures.value
-          (symbols-get 35 ll.1 known.sequences.literals_length_state (rw some_ll at known.invariant_of-tables.fits.0)) in
+  pub sequences-sequence-number-requires : needs.sequences-sequence-number-requires-goal
+  sequences-sequence-number-requires known =
+      let ll = known.args.ll.now in
+      let of = known.args.of.now in
+      let ml = known.args.ml.now in
+      let f = known.fields_of-states in
+      let r = rw f.is at known.requires in
+      let st : ℕ × ℕ × ℕ = (f.literals_length, f.offset, f.match_length) in
+      let oc_le : known.symbol-offset_code.result ≤ 31 = rw known.symbol-offset_code.ensures.value (symbols-get 31 of.1 f.offset r.2) in
       omega oc_le
 
-  pub sequences-decode-overflow_add-offset_value : needs.sequences-decode-overflow_add-offset_value-goal
-  sequences-decode-overflow_add-offset_value known =
-      let ll = known.in_ok-literals_lengths.field-0.now in
-      let of = known.in_ok-offsets.field-0.now in
-      let ml = known.in_ok-match_lengths.field-0.now in
-      let some_ll : known.fields_of-tables.literals_lengths ≡ some ll =
-        rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of : known.fields_of-tables.offsets ≡ some of =
-        rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let some_ml : known.fields_of-tables.match_lengths ≡ some ml =
-        rw known.in_ok-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      let oc_le : known.symbol-offset_code.result ≤ 31 =
-        rw known.symbol-offset_code.ensures.value
-          (symbols-get 31 of.1 known.sequences.offset_state (rw some_of at known.invariant_of-tables.fits.1)) in
-      let mc_le : known.symbol-match_length_code.result ≤ 52 =
-        rw known.symbol-match_length_code.ensures.value
-          (symbols-get 52 ml.1 known.sequences.match_length_state (rw some_ml at known.invariant_of-tables.fits.2)) in
-      let lc_le : known.symbol-literals_length_code.result ≤ 35 =
-        rw known.symbol-literals_length_code.ensures.value
-          (symbols-get 35 ll.1 known.sequences.literals_length_state (rw some_ll at known.invariant_of-tables.fits.0)) in
+  pub sequences-sequence-overflow_add-offset_value : needs.sequences-sequence-overflow_add-offset_value-goal
+  sequences-sequence-overflow_add-offset_value known =
+      let ll = known.args.ll.now in
+      let of = known.args.of.now in
+      let ml = known.args.ml.now in
+      let f = known.fields_of-states in
+      let r = rw f.is at known.requires in
+      let st : ℕ × ℕ × ℕ = (f.literals_length, f.offset, f.match_length) in
+      let oc_le : known.symbol-offset_code.result ≤ 31 = rw known.symbol-offset_code.ensures.value (symbols-get 31 of.1 f.offset r.2) in
       let fit = known.number.ensures.fits _ known.in_ok-number.is in
       let most = two-pow-le-two-pow known.symbol-offset_code.result 31 oc_le in
       rw known.wide_words.address_space (omega (fit, most))
 
-  pub sequences-decode-in_bounds-value : needs.sequences-decode-in_bounds-value-goal
-  sequences-decode-in_bounds-value known =
-      let ll = known.in_ok-literals_lengths.field-0.now in
-      let of = known.in_ok-offsets.field-0.now in
-      let ml = known.in_ok-match_lengths.field-0.now in
-      let some_ll : known.fields_of-tables.literals_lengths ≡ some ll =
-        rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of : known.fields_of-tables.offsets ≡ some of =
-        rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let some_ml : known.fields_of-tables.match_lengths ≡ some ml =
-        rw known.in_ok-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      let oc_le : known.symbol-offset_code.result ≤ 31 =
-        rw known.symbol-offset_code.ensures.value
-          (symbols-get 31 of.1 known.sequences.offset_state (rw some_of at known.invariant_of-tables.fits.1)) in
-      let mc_le : known.symbol-match_length_code.result ≤ 52 =
-        rw known.symbol-match_length_code.ensures.value
-          (symbols-get 52 ml.1 known.sequences.match_length_state (rw some_ml at known.invariant_of-tables.fits.2)) in
-      let lc_le : known.symbol-literals_length_code.result ≤ 35 =
-        rw known.symbol-literals_length_code.ensures.value
-          (symbols-get 35 ll.1 known.sequences.literals_length_state (rw some_ll at known.invariant_of-tables.fits.0)) in
+  pub sequences-sequence-in_bounds-value : needs.sequences-sequence-in_bounds-value-goal
+  sequences-sequence-in_bounds-value known =
+      let ll = known.args.ll.now in
+      let of = known.args.of.now in
+      let ml = known.args.ml.now in
+      let f = known.fields_of-states in
+      let r = rw f.is at known.requires in
+      let st : ℕ × ℕ × ℕ = (f.literals_length, f.offset, f.match_length) in
+      let mc_le : known.symbol-match_length_code.result ≤ 52 = rw known.symbol-match_length_code.ensures.value (symbols-get 52 ml.1 f.match_length r.3) in
       omega mc_le
 
-  pub sequences-decode-in_bounds-value-2 : needs.sequences-decode-in_bounds-value-2-goal
-  sequences-decode-in_bounds-value-2 known =
-      let ll = known.in_ok-literals_lengths.field-0.now in
-      let of = known.in_ok-offsets.field-0.now in
-      let ml = known.in_ok-match_lengths.field-0.now in
-      let some_ll : known.fields_of-tables.literals_lengths ≡ some ll =
-        rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of : known.fields_of-tables.offsets ≡ some of =
-        rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let some_ml : known.fields_of-tables.match_lengths ≡ some ml =
-        rw known.in_ok-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      let oc_le : known.symbol-offset_code.result ≤ 31 =
-        rw known.symbol-offset_code.ensures.value
-          (symbols-get 31 of.1 known.sequences.offset_state (rw some_of at known.invariant_of-tables.fits.1)) in
-      let mc_le : known.symbol-match_length_code.result ≤ 52 =
-        rw known.symbol-match_length_code.ensures.value
-          (symbols-get 52 ml.1 known.sequences.match_length_state (rw some_ml at known.invariant_of-tables.fits.2)) in
-      let lc_le : known.symbol-literals_length_code.result ≤ 35 =
-        rw known.symbol-literals_length_code.ensures.value
-          (symbols-get 35 ll.1 known.sequences.literals_length_state (rw some_ll at known.invariant_of-tables.fits.0)) in
+  pub sequences-sequence-in_bounds-value-2 : needs.sequences-sequence-in_bounds-value-2-goal
+  sequences-sequence-in_bounds-value-2 known =
+      let ll = known.args.ll.now in
+      let of = known.args.of.now in
+      let ml = known.args.ml.now in
+      let f = known.fields_of-states in
+      let r = rw f.is at known.requires in
+      let st : ℕ × ℕ × ℕ = (f.literals_length, f.offset, f.match_length) in
+      let lc_le : known.symbol-literals_length_code.result ≤ 35 = rw known.symbol-literals_length_code.ensures.value (symbols-get 35 ll.1 f.literals_length r.1) in
       omega lc_le
 
-  pub sequences-decode-overflow_add-match_length : needs.sequences-decode-overflow_add-match_length-goal
-  sequences-decode-overflow_add-match_length known =
-      let ll = known.in_ok-literals_lengths.field-0.now in
-      let of = known.in_ok-offsets.field-0.now in
-      let ml = known.in_ok-match_lengths.field-0.now in
-      let some_ll : known.fields_of-tables.literals_lengths ≡ some ll =
-        rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of : known.fields_of-tables.offsets ≡ some of =
-        rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let some_ml : known.fields_of-tables.match_lengths ≡ some ml =
-        rw known.in_ok-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      let oc_le : known.symbol-offset_code.result ≤ 31 =
-        rw known.symbol-offset_code.ensures.value
-          (symbols-get 31 of.1 known.sequences.offset_state (rw some_of at known.invariant_of-tables.fits.1)) in
-      let mc_le : known.symbol-match_length_code.result ≤ 52 =
-        rw known.symbol-match_length_code.ensures.value
-          (symbols-get 52 ml.1 known.sequences.match_length_state (rw some_ml at known.invariant_of-tables.fits.2)) in
-      let lc_le : known.symbol-literals_length_code.result ≤ 35 =
-        rw known.symbol-literals_length_code.ensures.value
-          (symbols-get 35 ll.1 known.sequences.literals_length_state (rw some_ll at known.invariant_of-tables.fits.0)) in
+  pub sequences-sequence-overflow_add-match_length : needs.sequences-sequence-overflow_add-match_length-goal
+  sequences-sequence-overflow_add-match_length known =
+      let ll = known.args.ll.now in
+      let of = known.args.of.now in
+      let ml = known.args.ml.now in
+      let f = known.fields_of-states in
+      let r = rw f.is at known.requires in
+      let st : ℕ × ℕ × ℕ = (f.literals_length, f.offset, f.match_length) in
       let base = all-at (λ x. x ≤ 65539) tables-MATCH_LENGTH_BASELINES known.symbol-match_length_code.result mlb-small known.element-value.is in
       let k = all-at (λ x. x ≤ 16) tables-MATCH_LENGTH_BITS known.symbol-match_length_code.result mlbits-small known.element-value-2.is in
       let fit = known.number-2.ensures.fits _ known.in_ok-number-2.is in
       let most = two-pow-le-two-pow known.element-value-2.value 16 k in
       rw known.wide_words.address_space (omega (base, fit, most))
 
-  pub sequences-decode-overflow_add-literals_length : needs.sequences-decode-overflow_add-literals_length-goal
-  sequences-decode-overflow_add-literals_length known =
-      let ll = known.in_ok-literals_lengths.field-0.now in
-      let of = known.in_ok-offsets.field-0.now in
-      let ml = known.in_ok-match_lengths.field-0.now in
-      let some_ll : known.fields_of-tables.literals_lengths ≡ some ll =
-        rw known.in_ok-literals_lengths.is at known.as_ref-literals_lengths.ensures.value in
-      let some_of : known.fields_of-tables.offsets ≡ some of =
-        rw known.in_ok-offsets.is at known.as_ref-offsets.ensures.value in
-      let some_ml : known.fields_of-tables.match_lengths ≡ some ml =
-        rw known.in_ok-match_lengths.is at known.as_ref-match_lengths.ensures.value in
-      let oc_le : known.symbol-offset_code.result ≤ 31 =
-        rw known.symbol-offset_code.ensures.value
-          (symbols-get 31 of.1 known.sequences.offset_state (rw some_of at known.invariant_of-tables.fits.1)) in
-      let mc_le : known.symbol-match_length_code.result ≤ 52 =
-        rw known.symbol-match_length_code.ensures.value
-          (symbols-get 52 ml.1 known.sequences.match_length_state (rw some_ml at known.invariant_of-tables.fits.2)) in
-      let lc_le : known.symbol-literals_length_code.result ≤ 35 =
-        rw known.symbol-literals_length_code.ensures.value
-          (symbols-get 35 ll.1 known.sequences.literals_length_state (rw some_ll at known.invariant_of-tables.fits.0)) in
+  pub sequences-sequence-overflow_add-literals_length : needs.sequences-sequence-overflow_add-literals_length-goal
+  sequences-sequence-overflow_add-literals_length known =
+      let ll = known.args.ll.now in
+      let of = known.args.of.now in
+      let ml = known.args.ml.now in
+      let f = known.fields_of-states in
+      let r = rw f.is at known.requires in
+      let st : ℕ × ℕ × ℕ = (f.literals_length, f.offset, f.match_length) in
       let base = all-at (λ x. x ≤ 65536) tables-LITERALS_LENGTH_BASELINES known.symbol-literals_length_code.result llb-small known.element-value-3.is in
       let k = all-at (λ x. x ≤ 16) tables-LITERALS_LENGTH_BITS known.symbol-literals_length_code.result llbits-small known.element-value-4.is in
       let fit = known.number-3.ensures.fits _ known.in_ok-number-3.is in
       let most = two-pow-le-two-pow known.element-value-4.value 16 k in
       rw known.wide_words.address_space (omega (base, fit, most))
 
--- ---- Sequence Execution
+  pub sequences-sequence-returns-in_err-number : needs.sequences-sequence-returns-in_err-number-goal
+  sequences-sequence-returns-in_err-number known =
+      let ll = known.args.ll.now in
+      let of = known.args.of.now in
+      let ml = known.args.ml.now in
+      let f = known.fields_of-states in
+      let r = rw f.is at known.requires in
+      let st : ℕ × ℕ × ℕ = (f.literals_length, f.offset, f.match_length) in
+      let fail = rw known.symbol-offset_code.ensures.value at (failed known.number.ensures.twin known.in_err-number.is) in
+      rw (f.is, sequence-fails-1 ll of ml st known.args.bits.old fail) refl
 
-copy_back-longer : (n o : ℕ) (out : List ℕ) → length out ≤ length (copy_back n o out)
-unfolding copy_back
-copy_back-longer zero o out = omega
-copy_back-longer (suc n) o out =
-    omega (copy_back-longer n o (out ++ [ get_or out (length out - o) 0 ]), length-append out [ get_or out (length out - o) 0 ])
+  pub sequences-sequence-returns-in_err-number-2 : needs.sequences-sequence-returns-in_err-number-2-goal
+  sequences-sequence-returns-in_err-number-2 known =
+      let ll = known.args.ll.now in
+      let of = known.args.of.now in
+      let ml = known.args.ml.now in
+      let f = known.fields_of-states in
+      let r = rw f.is at known.requires in
+      let st : ℕ × ℕ × ℕ = (f.literals_length, f.offset, f.match_length) in
+      let n1 = rw known.symbol-offset_code.ensures.value at (gave known.number.ensures.twin known.in_ok-number.is) in
+      let fail = rw (← at-get_or tables-MATCH_LENGTH_BITS known.symbol-match_length_code.result 0
+          known.element-value-2.is, known.symbol-match_length_code.ensures.value) at
+        (failed known.number-2.ensures.twin known.in_err-number-2.is) in
+      rw (f.is, sequence-fails-2 ll of ml st known.args.bits.old _ _ n1 fail) refl
+
+  pub sequences-sequence-returns-in_err-number-3 : needs.sequences-sequence-returns-in_err-number-3-goal
+  sequences-sequence-returns-in_err-number-3 known =
+      let ll = known.args.ll.now in
+      let of = known.args.of.now in
+      let ml = known.args.ml.now in
+      let f = known.fields_of-states in
+      let r = rw f.is at known.requires in
+      let st : ℕ × ℕ × ℕ = (f.literals_length, f.offset, f.match_length) in
+      let n1 = rw known.symbol-offset_code.ensures.value at (gave known.number.ensures.twin known.in_ok-number.is) in
+      let n2 = rw (← at-get_or tables-MATCH_LENGTH_BITS known.symbol-match_length_code.result 0
+          known.element-value-2.is, known.symbol-match_length_code.ensures.value) at
+        (gave known.number-2.ensures.twin known.in_ok-number-2.is) in
+      let fail = rw (← at-get_or tables-LITERALS_LENGTH_BITS known.symbol-literals_length_code.result 0
+          known.element-value-4.is, known.symbol-literals_length_code.ensures.value) at
+        (failed known.number-3.ensures.twin known.in_err-number-3.is) in
+      rw (f.is, sequence-fails-3 ll of ml st known.args.bits.old _ _ _ _ n1 n2 fail) refl
+
+  pub sequences-sequence-returns : needs.sequences-sequence-returns-goal
+  sequences-sequence-returns known =
+      let ll = known.args.ll.now in
+      let of = known.args.of.now in
+      let ml = known.args.ml.now in
+      let f = known.fields_of-states in
+      let r = rw f.is at known.requires in
+      let st : ℕ × ℕ × ℕ = (f.literals_length, f.offset, f.match_length) in
+      let n1 = rw known.symbol-offset_code.ensures.value at (gave known.number.ensures.twin known.in_ok-number.is) in
+      let n2 = rw (← at-get_or tables-MATCH_LENGTH_BITS known.symbol-match_length_code.result 0
+          known.element-value-2.is, known.symbol-match_length_code.ensures.value) at
+        (gave known.number-2.ensures.twin known.in_ok-number-2.is) in
+      let n3 = rw (← at-get_or tables-LITERALS_LENGTH_BITS known.symbol-literals_length_code.result 0
+          known.element-value-4.is, known.symbol-literals_length_code.ensures.value) at
+        (gave known.number-3.ensures.twin known.in_ok-number-3.is) in
+      let oc_le : known.symbol-offset_code.result ≤ 31 = rw known.symbol-offset_code.ensures.value (symbols-get 31 of.1 f.offset r.2) in
+      let pw : 1 * 2 ^ known.symbol-offset_code.result % address_space known.target
+          ≡ 2 ^ known.symbol-offset_code.result =
+        rw known.wide_words.address_space (omega (two-pow-le-two-pow known.symbol-offset_code.result 31 oc_le)) in
+      let ov_eq : 2 ^ (entry of st.1).0 + known.in_ok-number.field-0 ≡ known.offset_value.result =
+        rw (known.offset_value.is, pw, known.symbol-offset_code.ensures.value) refl in
+      let ml_eq : get_or match_length_baselines (entry ml st.2).0 0 + known.in_ok-number-2.field-0
+          ≡ known.match_length.result =
+        rw (known.match_length.is, ← at-get_or tables-MATCH_LENGTH_BASELINES known.symbol-match_length_code.result 0
+            known.element-value.is, known.symbol-match_length_code.ensures.value) refl in
+      let ll_eq : get_or literals_length_baselines (entry ll st.0).0 0 + known.in_ok-number-3.field-0
+          ≡ known.literals_length.result =
+        rw (known.literals_length.is, ← at-get_or tables-LITERALS_LENGTH_BASELINES
+            known.symbol-literals_length_code.result 0 known.element-value-3.is,
+            known.symbol-literals_length_code.ensures.value) refl in
+      rw (f.is, sequence-gave ll of ml st known.args.bits.old _ _ _ _ _ _ n1 n2 n3, ov_eq, ml_eq, ll_eq) refl
 
 mod _ where
-  unfolding runs with
+  unfolding ◌leaving◌ and_then
 
-  runs-step : (room start : ℕ) (s : Sequence) (ss : List Sequence) (now next : List ℕ × List ℕ × List ℕ)
-      → run room start s now ≡ some next → runs room start (s ∷ ss) now ≡ runs room start ss next
-  runs-step room start s ss now next e = rw e refl
+  pub sequences-first-returns-in_err-literals_length-clause-twin : needs.sequences-first-returns-in_err-literals_length-clause-twin-goal
+  sequences-first-returns-in_err-literals_length-clause-twin known =
+      let fail = failed known.first-literals_length.ensures.twin known.in_err-literals_length.is in
+      rw (fail) refl
 
-  runs-fail : (room start : ℕ) (s : Sequence) (ss : List Sequence) (now : List ℕ × List ℕ × List ℕ)
-      → run room start s now ≡ none → runs room start (s ∷ ss) now ≡ none
-  runs-fail room start s ss now e = rw e refl
+  pub sequences-first-returns-in_err-offset-clause-twin : needs.sequences-first-returns-in_err-offset-clause-twin-goal
+  sequences-first-returns-in_err-offset-clause-twin known =
+      let g0 = gave known.first-literals_length.ensures.twin known.in_ok-literals_length.is in
+      let fail = failed known.first-offset.ensures.twin known.in_err-offset.is in
+      rw (g0, fail) refl
 
-  runs-done : (room start : ℕ) (now : List ℕ × List ℕ × List ℕ) → runs room start [] now ≡ some now
-  runs-done room start now = refl
+  pub sequences-first-returns-in_err-match_length-clause-twin : needs.sequences-first-returns-in_err-match_length-clause-twin-goal
+  sequences-first-returns-in_err-match_length-clause-twin known =
+      let g0 = gave known.first-literals_length.ensures.twin known.in_ok-literals_length.is in
+      let g1 = gave known.first-offset.ensures.twin known.in_ok-offset.is in
+      let fail = failed known.first-match_length.ensures.twin known.in_err-match_length.is in
+      rw (g0, g1, fail) refl
+
+  pub sequences-first-returns-clause-twin : needs.sequences-first-returns-clause-twin-goal
+  sequences-first-returns-clause-twin known =
+      let g0 = gave known.first-literals_length.ensures.twin known.in_ok-literals_length.is in
+      let g1 = gave known.first-offset.ensures.twin known.in_ok-offset.is in
+      let g2 = gave known.first-match_length.ensures.twin known.in_ok-match_length.is in
+      rw (g0, g1, g2) refl
 
 mod _ where
-  unfolding ◌sets◌ with and_then if◌then◌else◌ pair
+  unfolding ◌leaving◌ and_then
 
-  pub sequences-execute-returns-in_err-take : needs.sequences-execute-returns-in_err-take-goal
-  sequences-execute-returns-in_err-take known =
-      let rest = rw known.in-Some.is at known.next.ensures.value.lower in
-      let inv = rw rest at known.loop-sequence.invariant in
-      let x = known.in-Some.field-0.now in
-      let f = known.fields_of-sequence in
-      let start = length known.args.out.old in
-      let now : List ℕ × List ℕ × List ℕ = (known.loop-sequence.literals.now, known.loop-sequence.recent,
-        known.loop-sequence.out) in
-      let spec : execute known.args.literals.now known.args.sequences.now known.args.recent.old known.args.room
-          known.args.out.old
-          ≡ with (runs known.args.room start (x ∷ known.borrow-next.new) now) (λ now.
-              if length (now.2 ++ now.0) - start ≤? known.args.room then some (now.2 ++ now.0, now.1) else none) =
-        rw (← inv.0) refl in
-      let fail = failed known.take.ensures.value (ap seen known.in_err-take.is) in
-      let r : run known.args.room start x now ≡ none = rw (known.fields_of-sequence.is, fail) refl in
-      rw (spec, runs-fail _ _ x known.borrow-next.new now r) refl
+  pub sequences-update-returns-in_err-literals_length-clause-twin : needs.sequences-update-returns-in_err-literals_length-clause-twin-goal
+  sequences-update-returns-in_err-literals_length-clause-twin known =
+      let f = known.fields_of-states in
+      let fail = failed known.update-literals_length.ensures.twin known.in_err-literals_length.is in
+      rw (f.is, fail) refl
 
-  pub sequences-execute-returns-in_err-offset : needs.sequences-execute-returns-in_err-offset-goal
-  sequences-execute-returns-in_err-offset known =
-      let rest = rw known.in-Some.is at known.next.ensures.value.lower in
-      let inv = rw rest at known.loop-sequence.invariant in
-      let x = known.in-Some.field-0.now in
-      let f = known.fields_of-sequence in
-      let start = length known.args.out.old in
-      let now : List ℕ × List ℕ × List ℕ = (known.loop-sequence.literals.now, known.loop-sequence.recent,
-        known.loop-sequence.out) in
-      let spec : execute known.args.literals.now known.args.sequences.now known.args.recent.old known.args.room
-          known.args.out.old
-          ≡ with (runs known.args.room start (x ∷ known.borrow-next.new) now) (λ now.
-              if length (now.2 ++ now.0) - start ≤? known.args.room then some (now.2 ++ now.0, now.1) else none) =
-        rw (← inv.0) refl in
-      let took = gave known.take.ensures.value (ap seen known.in_ok-take.is) in
-      let out1 : known.borrow-extend_from_slice.new ≡ known.loop-sequence.out ++ known.in_ok-take.field-0.now =
-        equal_appends known.extend_from_slice.ensures.value in
-      let fail : offset f.offset_value f.literals_length known.loop-sequence.recent ≡ none =
-        sym (rw known.in_err-offset.is at known.offset-offset.ensures.twin) in
-      let r : run known.args.room start x now ≡ none = rw (known.fields_of-sequence.is, took, fail) refl in
-      rw (spec, runs-fail _ _ x known.borrow-next.new now r) refl
+  pub sequences-update-returns-in_err-match_length-clause-twin : needs.sequences-update-returns-in_err-match_length-clause-twin-goal
+  sequences-update-returns-in_err-match_length-clause-twin known =
+      let f = known.fields_of-states in
+      let g0 = gave known.update-literals_length.ensures.twin known.in_ok-literals_length.is in
+      let fail = failed known.update-match_length.ensures.twin known.in_err-match_length.is in
+      rw (f.is, g0, fail) refl
 
-  pub sequences-execute-returns-in_err-require : needs.sequences-execute-returns-in_err-require-goal
-  sequences-execute-returns-in_err-require known =
-      let rest = rw known.in-Some.is at known.next.ensures.value.lower in
-      let inv = rw rest at known.loop-sequence.invariant in
-      let x = known.in-Some.field-0.now in
-      let f = known.fields_of-sequence in
-      let start = length known.args.out.old in
-      let now : List ℕ × List ℕ × List ℕ = (known.loop-sequence.literals.now, known.loop-sequence.recent,
-        known.loop-sequence.out) in
-      let spec : execute known.args.literals.now known.args.sequences.now known.args.recent.old known.args.room
-          known.args.out.old
-          ≡ with (runs known.args.room start (x ∷ known.borrow-next.new) now) (λ now.
-              if length (now.2 ++ now.0) - start ≤? known.args.room then some (now.2 ++ now.0, now.1) else none) =
-        rw (← inv.0) refl in
-      let took = gave known.take.ensures.value (ap seen known.in_ok-take.is) in
-      let out1 : known.borrow-extend_from_slice.new ≡ known.loop-sequence.out ++ known.in_ok-take.field-0.now =
-        equal_appends known.extend_from_slice.ensures.value in
-      let off : offset f.offset_value f.literals_length known.loop-sequence.recent
-          ≡ some (known.in_ok-offset.field-0, known.borrow-offset.new) =
-        sym (rw known.in_ok-offset.is at known.offset-offset.ensures.twin) in
-      let c = rw (known.len.ensures.value, out1) at (refused known.require.ensures.value known.in_err-require.is) in
-      let r : run known.args.room start x now ≡ none = rw (known.fields_of-sequence.is, took, off, c) refl in
-      rw (spec, runs-fail _ _ x known.borrow-next.new now r) refl
+  pub sequences-update-returns-in_err-offset-clause-twin : needs.sequences-update-returns-in_err-offset-clause-twin-goal
+  sequences-update-returns-in_err-offset-clause-twin known =
+      let f = known.fields_of-states in
+      let g0 = gave known.update-literals_length.ensures.twin known.in_ok-literals_length.is in
+      let g1 = gave known.update-match_length.ensures.twin known.in_ok-match_length.is in
+      let fail = failed known.update-offset.ensures.twin known.in_err-offset.is in
+      rw (f.is, g0, g1, fail) refl
 
-  pub sequences-execute-returns-in_err-require-2 : needs.sequences-execute-returns-in_err-require-2-goal
-  sequences-execute-returns-in_err-require-2 known =
-      let rest = rw known.in-Some.is at known.next.ensures.value.lower in
-      let inv = rw rest at known.loop-sequence.invariant in
-      let x = known.in-Some.field-0.now in
-      let f = known.fields_of-sequence in
-      let start = length known.args.out.old in
-      let now : List ℕ × List ℕ × List ℕ = (known.loop-sequence.literals.now, known.loop-sequence.recent,
-        known.loop-sequence.out) in
-      let spec : execute known.args.literals.now known.args.sequences.now known.args.recent.old known.args.room
-          known.args.out.old
-          ≡ with (runs known.args.room start (x ∷ known.borrow-next.new) now) (λ now.
-              if length (now.2 ++ now.0) - start ≤? known.args.room then some (now.2 ++ now.0, now.1) else none) =
-        rw (← inv.0) refl in
-      let took = gave known.take.ensures.value (ap seen known.in_ok-take.is) in
-      let out1 : known.borrow-extend_from_slice.new ≡ known.loop-sequence.out ++ known.in_ok-take.field-0.now =
-        equal_appends known.extend_from_slice.ensures.value in
-      let off : offset f.offset_value f.literals_length known.loop-sequence.recent
-          ≡ some (known.in_ok-offset.field-0, known.borrow-offset.new) =
-        sym (rw known.in_ok-offset.is at known.offset-offset.ensures.twin) in
-      let c1 = rw (known.len.ensures.value, out1) at (held known.require.ensures.value known.in_ok-require.is) in
-      let big = refused known.require-2.ensures.value known.in_err-require-2.is in
-      let c2 : (length (known.loop-sequence.out ++ known.in_ok-take.field-0.now) - start + f.match_length
-          ≤? known.args.room) ≡ false = grind big in
-      let r : run known.args.room start x now ≡ none = rw (known.fields_of-sequence.is, took, off, c1, c2) refl in
-      rw (spec, runs-fail _ _ x known.borrow-next.new now r) refl
+  pub sequences-update-returns-clause-twin : needs.sequences-update-returns-clause-twin-goal
+  sequences-update-returns-clause-twin known =
+      let f = known.fields_of-states in
+      let g0 = gave known.update-literals_length.ensures.twin known.in_ok-literals_length.is in
+      let g1 = gave known.update-match_length.ensures.twin known.in_ok-match_length.is in
+      let g2 = gave known.update-offset.ensures.twin known.in_ok-offset.is in
+      rw (f.is, g0, g1, g2) refl
 
-  pub sequences-execute-returns-in_err-require-3 : needs.sequences-execute-returns-in_err-require-3-goal
-  sequences-execute-returns-in_err-require-3 known =
-      let rest = rw known.in-Some.is at known.next.ensures.value.lower in
-      let inv = rw rest at known.loop-sequence.invariant in
-      let x = known.in-Some.field-0.now in
-      let f = known.fields_of-sequence in
-      let start = length known.args.out.old in
-      let now : List ℕ × List ℕ × List ℕ = (known.loop-sequence.literals.now, known.loop-sequence.recent,
-        known.loop-sequence.out) in
-      let spec : execute known.args.literals.now known.args.sequences.now known.args.recent.old known.args.room
-          known.args.out.old
-          ≡ with (runs known.args.room start (x ∷ known.borrow-next.new) now) (λ now.
-              if length (now.2 ++ now.0) - start ≤? known.args.room then some (now.2 ++ now.0, now.1) else none) =
-        rw (← inv.0) refl in
-      let took = gave known.take.ensures.value (ap seen known.in_ok-take.is) in
-      let out1 : known.borrow-extend_from_slice.new ≡ known.loop-sequence.out ++ known.in_ok-take.field-0.now =
-        equal_appends known.extend_from_slice.ensures.value in
-      let off : offset f.offset_value f.literals_length known.loop-sequence.recent
-          ≡ some (known.in_ok-offset.field-0, known.borrow-offset.new) =
-        sym (rw known.in_ok-offset.is at known.offset-offset.ensures.twin) in
-      let c1 = rw (known.len.ensures.value, out1) at (held known.require.ensures.value known.in_ok-require.is) in
-      let fits = held known.require-2.ensures.value known.in_ok-require-2.is in
-      let big = rw (known.len-2.ensures.value, out1, known.len-start.ensures.value) at
-        (refused known.require-3.ensures.value known.in_err-require-3.is) in
-      let c2 : (length (known.loop-sequence.out ++ known.in_ok-take.field-0.now) - start + f.match_length
-          ≤? known.args.room) ≡ false = grind (big, fits) in
-      let r : run known.args.room start x now ≡ none = rw (known.fields_of-sequence.is, took, off, c1, c2) refl in
-      rw (spec, runs-fail _ _ x known.borrow-next.new now r) refl
+-- ---- the quick loop
 
-  pub sequences-execute-loop-sequence-preserved : needs.sequences-execute-loop-sequence-preserved-goal
-  sequences-execute-loop-sequence-preserved known =
-      let rest = rw known.in-Some.is at known.next.ensures.value.lower in
-      let inv = rw rest at known.loop-sequence.invariant in
-      let x = known.in-Some.field-0.now in
-      let f = known.fields_of-sequence in
-      let start = length known.args.out.old in
-      let now : List ℕ × List ℕ × List ℕ = (known.loop-sequence.literals.now, known.loop-sequence.recent,
-        known.loop-sequence.out) in
-      let spec : execute known.args.literals.now known.args.sequences.now known.args.recent.old known.args.room
-          known.args.out.old
-          ≡ with (runs known.args.room start (x ∷ known.borrow-next.new) now) (λ now.
-              if length (now.2 ++ now.0) - start ≤? known.args.room then some (now.2 ++ now.0, now.1) else none) =
-        rw (← inv.0) refl in
-      let took = gave known.take.ensures.value (ap seen known.in_ok-take.is) in
-      let out1 : known.borrow-extend_from_slice.new ≡ known.loop-sequence.out ++ known.in_ok-take.field-0.now =
-        equal_appends known.extend_from_slice.ensures.value in
-      let off : offset f.offset_value f.literals_length known.loop-sequence.recent
-          ≡ some (known.in_ok-offset.field-0, known.borrow-offset.new) =
-        sym (rw known.in_ok-offset.is at known.offset-offset.ensures.twin) in
-      let c1 = rw (known.len.ensures.value, out1) at (held known.require.ensures.value known.in_ok-require.is) in
-      let fits = held known.require-2.ensures.value known.in_ok-require-2.is in
-      let small = rw (known.len-2.ensures.value, out1, known.len-start.ensures.value) at
-        (held known.require-3.ensures.value known.in_ok-require-3.is) in
-      let c2 : (length (known.loop-sequence.out ++ known.in_ok-take.field-0.now) - start + f.match_length
-          ≤? known.args.room) ≡ true = grind (small, fits, inv.1, length-append known.loop-sequence.out known.in_ok-take.field-0.now) in
-      let r : run known.args.room start x now
-          ≡ some (known.borrow-take.new.now, known.borrow-offset.new,
-              copy_back f.match_length known.in_ok-offset.field-0 (known.loop-sequence.out ++ known.in_ok-take.field-0.now)) =
-        rw (known.fields_of-sequence.is, took, off, c1, c2) refl in
-      (rw (known.copy_back.ensures.value, out1) (sym (runs-step _ _ x known.borrow-next.new now _ r) ∙ inv.0),
-        rw (known.copy_back.ensures.value, out1)
-          (omega (inv.1, length-append known.loop-sequence.out known.in_ok-take.field-0.now,
-            copy_back-longer f.match_length known.in_ok-offset.field-0
-              (known.loop-sequence.out ++ known.in_ok-take.field-0.now))))
+powers : (from count : ℕ) → List ℕ
+powers from zero = []
+powers from (suc n) = 2 ^ from ∷ powers (suc from) n
 
-pub sequences-execute-overflow_sub-len : needs.sequences-execute-overflow_sub-len-goal
-sequences-execute-overflow_sub-len known =
-    let rest = rw known.in-Some.is at known.next.ensures.value.lower in
-    let inv = rw rest at known.loop-sequence.invariant in
-    let out1 = equal_appends known.extend_from_slice.ensures.value in
-    rw (known.len-start.ensures.value, known.len-2.ensures.value, out1)
-      (omega (inv.1, length-append known.loop-sequence.out known.in_ok-take.field-0.now))
+numbers : (from count : ℕ) → List ℕ
+numbers from zero = []
+numbers from (suc n) = from ∷ numbers (suc from) n
 
-pub sequences-execute-overflow_sub-room : needs.sequences-execute-overflow_sub-room-goal
-sequences-execute-overflow_sub-room known =
-    grind (held known.require-2.ensures.value known.in_ok-require-2.is)
+powers-at : (from count i : ℕ) → i < count → get_or (powers from count) i 0 ≡ 2 ^ (from + i)
+unfolding powers
+powers-at from zero i lt = absurd omega
+powers-at from (suc n) zero lt = ap (λ k. 2 ^ k) (let e : from ≡ from + 0 = omega in e)
+powers-at from (suc n) (suc i) lt =
+    powers-at (suc from) n i omega ∙ ap (λ k. 2 ^ k) (let e : suc from + i ≡ from + suc i = omega in e)
 
-pub sequences-execute-copy_back-requires : needs.sequences-execute-copy_back-requires-goal
-sequences-execute-copy_back-requires known =
-    (known.offset-offset.ensures.positive _ known.in_ok-offset.is,
-      grind (rw known.len.ensures.value at (held known.require.ensures.value known.in_ok-require.is)))
+numbers-at : (from count i : ℕ) → i < count → get_or (numbers from count) i 0 ≡ from + i
+unfolding numbers
+numbers-at from zero i lt = absurd omega
+numbers-at from (suc n) zero lt = omega
+numbers-at from (suc n) (suc i) lt = numbers-at (suc from) n i omega ∙ omega
 
-pub sequences-execute-overflow_sub-result : needs.sequences-execute-overflow_sub-result-goal
-sequences-execute-overflow_sub-result known =
-    let empty = (rw known.in-None.is at known.next.ensures.value.lower).0 in
-    let out2 = equal_appends known.extend_from_slice-2.ensures.value in
-    rw (known.len-start.ensures.value, known.len-3.ensures.value, out2)
-      (omega (known.loop-sequence.invariant.1,
-        length-append known.loop-sequence.out known.loop-sequence.literals.now))
+offset-base : (c : ℕ) → c ≤ 31 → get_or offset_bases c 0 ≡ 2 ^ c
+offset-base c le =
+    let all : offset_bases ≡ powers 0 32 = unfold powers in refl in
+    let e : 0 + c ≡ c = omega in
+    ap (λ l. get_or l c 0) all ∙ powers-at 0 32 c omega ∙ ap (λ k. 2 ^ k) e
 
-pub sequences-execute-returns : needs.sequences-execute-returns-goal
-unfolding with
-sequences-execute-returns known =
-    let empty = (rw known.in-None.is at known.next.ensures.value.lower).0 in
-    let inv = rw empty at known.loop-sequence.invariant in
-    let out2 = equal_appends known.extend_from_slice-2.ensures.value in
-    let now : List ℕ × List ℕ × List ℕ = (known.loop-sequence.literals.now, known.loop-sequence.recent,
-      known.loop-sequence.out) in
-    rw (require-sets _ known.require-4.ensures.value, known.end-out, known.end-recent, known.len-3.ensures.value,
-        known.len-start.ensures.value, out2, ← inv.0, runs-done _ _ now) refl
+offset-width : (c : ℕ) → c ≤ 31 → get_or offset_bits c 0 ≡ c
+offset-width c le =
+    let all : offset_bits ≡ numbers 0 32 = unfold numbers in refl in
+    ap (λ l. get_or l c 0) all ∙ numbers-at 0 32 c omega ∙ omega
+
+coded : (t : Table) (max bases-most extras-most : ℕ) (bases extras : List ℕ) → Symbols max t.1
+    → max < length bases → max < length extras → All (λ x. x ≤ bases-most) bases → All (λ x. x ≤ extras-most) extras
+    → bases-most < 2 ^ 32 → extras-most ≤ 31 → Coded t bases extras
+coded t max m1 m2 bases extras symbols l1 l2 all1 all2 s1 s2 s below =
+    let e = symbols-get max t.1 s symbols in
+    let i1 : (entry t s).0 < length bases = omega (e, l1) in
+    let i2 : (entry t s).0 < length extras = omega (e, l2) in
+    let b1 = all-get_or (λ x. x ≤ m1) bases (entry t s).0 all1 i1 in
+    let b2 = all-get_or (λ x. x ≤ m2) extras (entry t s).0 all2 i2 in
+    (i1, i2, omega (b1, s1), omega (b2, s2))
+
+pub sequences-quick-rows-lls-requires : needs.sequences-quick-rows-lls-requires-goal
+sequences-quick-rows-lls-requires known =
+    (rw known.log.ensures.value at known.if-log-gt9.is,
+      coded known.args.ll.now 35 65536 16 tables-LITERALS_LENGTH_BASELINES tables-LITERALS_LENGTH_BITS known.requires.1
+        omega omega llb-small llbits-small omega omega)
+
+pub sequences-quick-rows-ofs-requires : needs.sequences-quick-rows-ofs-requires-goal
+sequences-quick-rows-ofs-requires known =
+    (omega (rw known.log-else-log-gt9.ensures.value at known.if-log-gt8.is),
+      λ s below.
+        let e = symbols-get 31 known.args.of.now.1 s known.requires.2 in
+        let c = (entry known.args.of.now s).0 in
+        (omega e, omega e,
+          rw (offset-base c e) (omega (two-pow-le-two-pow c 31 e)), rw (offset-width c e) e))
+
+pub sequences-quick-rows-mls-requires : needs.sequences-quick-rows-mls-requires-goal
+sequences-quick-rows-mls-requires known =
+    (rw known.log-else-log-gt8.ensures.value at known.if-log-gt9-else-log-gt8.is,
+      coded known.args.ml.now 52 65539 16 tables-MATCH_LENGTH_BASELINES tables-MATCH_LENGTH_BITS known.requires.3
+        omega omega mlb-small mlbits-small omega omega)
+
+-- what is left after the three numbers of a sequence
+left-over : (o m l : ℕ) (bits : List ℕ) → o ≤ 31 → m ≤ 31 → l ≤ 31 → 128 ≤ length bits → 35 ≤ length (drop l (drop m (drop o bits)))
+left-over o m l bits ho hm hl many = omega (length-drop o bits, length-drop m (drop o bits), length-drop l (drop m (drop o bits)))
+
+pub sequences-quick-values-sequence-requires : needs.sequences-quick-values-sequence-requires-goal
+sequences-quick-values-sequence-requires known =
+    let ll = known.args.ll.now in
+    let of = known.args.of.now in
+    let ml = known.args.ml.now in
+    let q = known.fast in
+    let inv = q.invariant in
+    let st = q.states in
+    let pl = known.rows-lls.ensures.value in
+    let po = known.rows-ofs.ensures.value in
+    let pm = known.rows-mls.ensures.value in
+    let f = known.fields_of-states in
+    let wl : known.element-lls.value ≡ get_or known.rows-lls.result st.0 0 =
+      rw (f.is, ← known.deref-lls.ensures.value) (sym (at-get_or _ f.literals_length 0 known.element-lls.is)) in
+    let wo : known.element-ofs.value ≡ get_or known.rows-ofs.result st.1 0 =
+      rw (f.is, ← known.deref-ofs.ensures.value) (sym (at-get_or _ f.offset 0 known.element-ofs.is)) in
+    let wm : known.element-mls.value ≡ get_or known.rows-mls.result st.2 0 =
+      rw (f.is, ← known.deref-mls.ensures.value) (sym (at-get_or _ f.match_length 0 known.element-mls.is)) in
+    let many : 128 ≤ length q.bits = rw known.left.ensures.value at known.if-left-ge128.is in
+    let lc = symbols-get 35 ll.1 st.0 known.requires.1 in
+    let mc = symbols-get 52 ml.1 st.2 known.requires.3 in
+    (many,
+      rw (wl, (pl.1 st.0 inv.0.0).0.1) (all-get_or (λ x. x ≤ 16) tables-LITERALS_LENGTH_BITS (entry ll st.0).0 llbits-small (omega lc)),
+      rw (wm, (pm.1 st.2 inv.0.2).0.1) (all-get_or (λ x. x ≤ 16) tables-MATCH_LENGTH_BITS (entry ml st.2).0 mlbits-small (omega mc)))
+
+pub sequences-quick-nexts-states-requires : needs.sequences-quick-nexts-states-requires-goal
+unfolding literals_length_baselines literals_length_bits match_length_baselines match_length_bits
+sequences-quick-nexts-states-requires known =
+    let ll = known.args.ll.now in
+    let of = known.args.of.now in
+    let ml = known.args.ml.now in
+    let q = known.fast in
+    let inv = q.invariant in
+    let st = q.states in
+    let pl = known.rows-lls.ensures.value in
+    let po = known.rows-ofs.ensures.value in
+    let pm = known.rows-mls.ensures.value in
+    let f = known.fields_of-states in
+    let wl : known.element-lls.value ≡ get_or known.rows-lls.result st.0 0 =
+      rw (f.is, ← known.deref-lls.ensures.value) (sym (at-get_or _ f.literals_length 0 known.element-lls.is)) in
+    let wo : known.element-ofs.value ≡ get_or known.rows-ofs.result st.1 0 =
+      rw (f.is, ← known.deref-ofs.ensures.value) (sym (at-get_or _ f.offset 0 known.element-ofs.is)) in
+    let wm : known.element-mls.value ≡ get_or known.rows-mls.result st.2 0 =
+      rw (f.is, ← known.deref-mls.ensures.value) (sym (at-get_or _ f.match_length 0 known.element-mls.is)) in
+    let many : 128 ≤ length q.bits = rw known.left.ensures.value at known.if-left-ge128.is in
+    let vals = rw (wl, wo, wm) at known.values-sequence.ensures.value.0 in
+    let oc = symbols-get 31 of.1 st.1 known.requires.2 in
+    let bits1 = known.borrow-values.new in
+    let sq = values-sequence ll of ml st known.rows-lls.result known.rows-ofs.result known.rows-mls.result
+      offset_bases offset_bits q.bits bits1 known.values-sequence.result.0 pl po pm inv.0
+      (offset-base _ oc) (offset-width _ oc) (omega many) vals in
+    let bits1-len : 35 ≤ length bits1 = rw vals.0 (left-over (get_or known.rows-ofs.result st.1 0 / 2 ^ 32 % 32)
+        (get_or known.rows-mls.result st.2 0 / 2 ^ 32 % 32) (get_or known.rows-lls.result st.0 0 / 2 ^ 32 % 32) q.bits omega omega omega many) in
+    let rl = pl.1 st.0 inv.0.0 in
+    let ro = po.1 st.1 inv.0.1 in
+    let rm = pm.1 st.2 inv.0.2 in
+    (omega bits1-len, known.values-sequence.ensures.value.1,
+      rw (wl, rl.0.2) (omega (rl.1, rw known.log.ensures.value at known.if-log-gt9.is)),
+      rw (wo, ro.0.2) (omega (ro.1, rw known.log-else-log-gt9.ensures.value at known.if-log-gt8.is)),
+      rw (wm, rm.0.2) (omega (rm.1, rw known.log-else-log-gt8.ensures.value at known.if-log-gt9-else-log-gt8.is)))
+
+pub sequences-quick-returns-in_err-place-clause-fails : needs.sequences-quick-returns-in_err-place-clause-fails-goal
+unfolding literals_length_baselines literals_length_bits match_length_baselines match_length_bits
+sequences-quick-returns-in_err-place-clause-fails known _ room start begins ends =
+    let ll = known.args.ll.now in
+    let of = known.args.of.now in
+    let ml = known.args.ml.now in
+    let q = known.fast in
+    let inv = q.invariant in
+    let st = q.states in
+    let pl = known.rows-lls.ensures.value in
+    let po = known.rows-ofs.ensures.value in
+    let pm = known.rows-mls.ensures.value in
+    let f = known.fields_of-states in
+    let wl : known.element-lls.value ≡ get_or known.rows-lls.result st.0 0 =
+      rw (f.is, ← known.deref-lls.ensures.value) (sym (at-get_or _ f.literals_length 0 known.element-lls.is)) in
+    let wo : known.element-ofs.value ≡ get_or known.rows-ofs.result st.1 0 =
+      rw (f.is, ← known.deref-ofs.ensures.value) (sym (at-get_or _ f.offset 0 known.element-ofs.is)) in
+    let wm : known.element-mls.value ≡ get_or known.rows-mls.result st.2 0 =
+      rw (f.is, ← known.deref-mls.ensures.value) (sym (at-get_or _ f.match_length 0 known.element-mls.is)) in
+    let many : 128 ≤ length q.bits = rw known.left.ensures.value at known.if-left-ge128.is in
+    let vals = rw (wl, wo, wm) at known.values-sequence.ensures.value.0 in
+    let oc = symbols-get 31 of.1 st.1 known.requires.2 in
+    let bits1 = known.borrow-values.new in
+    let sq = values-sequence ll of ml st known.rows-lls.result known.rows-ofs.result known.rows-mls.result
+      offset_bases offset_bits q.bits bits1 known.values-sequence.result.0 pl po pm inv.0
+      (offset-base _ oc) (offset-width _ oc) (omega many) vals in
+    let bits1-len : 35 ≤ length bits1 = rw vals.0 (left-over (get_or known.rows-ofs.result st.1 0 / 2 ^ 32 % 32)
+        (get_or known.rows-mls.result st.2 0 / 2 ^ 32 % 32) (get_or known.rows-lls.result st.0 0 / 2 ^ 32 % 32) q.bits omega omega omega many) in
+    let n = q.left - 1 in
+    let more : q.left ≡ suc n = omega known.if-left-gt1.is in
+    let now : Now = (drop q.place.0 known.args.literals.now, q.recent, take q.place.1 q.out) in
+    let so-far = rw more at (inv.5 room start begins ends) in
+    let no = known.run-place.ensures.fails known.in_err-place.is room start (omega (begins, inv.2)) ends in
+    rw (← so-far, fused-not_run ll of ml room start n st now q.bits sq no) refl
+
+pub sequences-quick-fast-preserved : needs.sequences-quick-fast-preserved-goal
+unfolding literals_length_baselines literals_length_bits match_length_baselines match_length_bits
+sequences-quick-fast-preserved known =
+    let ll = known.args.ll.now in
+    let of = known.args.of.now in
+    let ml = known.args.ml.now in
+    let q = known.fast in
+    let inv = q.invariant in
+    let st = q.states in
+    let pl = known.rows-lls.ensures.value in
+    let po = known.rows-ofs.ensures.value in
+    let pm = known.rows-mls.ensures.value in
+    let f = known.fields_of-states in
+    let wl : known.element-lls.value ≡ get_or known.rows-lls.result st.0 0 =
+      rw (f.is, ← known.deref-lls.ensures.value) (sym (at-get_or _ f.literals_length 0 known.element-lls.is)) in
+    let wo : known.element-ofs.value ≡ get_or known.rows-ofs.result st.1 0 =
+      rw (f.is, ← known.deref-ofs.ensures.value) (sym (at-get_or _ f.offset 0 known.element-ofs.is)) in
+    let wm : known.element-mls.value ≡ get_or known.rows-mls.result st.2 0 =
+      rw (f.is, ← known.deref-mls.ensures.value) (sym (at-get_or _ f.match_length 0 known.element-mls.is)) in
+    let many : 128 ≤ length q.bits = rw known.left.ensures.value at known.if-left-ge128.is in
+    let vals = rw (wl, wo, wm) at known.values-sequence.ensures.value.0 in
+    let oc = symbols-get 31 of.1 st.1 known.requires.2 in
+    let bits1 = known.borrow-values.new in
+    let sq = values-sequence ll of ml st known.rows-lls.result known.rows-ofs.result known.rows-mls.result
+      offset_bases offset_bits q.bits bits1 known.values-sequence.result.0 pl po pm inv.0
+      (offset-base _ oc) (offset-width _ oc) (omega many) vals in
+    let bits1-len : 35 ≤ length bits1 = rw vals.0 (left-over (get_or known.rows-ofs.result st.1 0 / 2 ^ 32 % 32)
+        (get_or known.rows-mls.result st.2 0 / 2 ^ 32 % 32) (get_or known.rows-lls.result st.0 0 / 2 ^ 32 % 32) q.bits omega omega omega many) in
+    let nx = nexts-updates ll of ml st known.rows-lls.result known.rows-ofs.result known.rows-mls.result
+      literals_length_baselines literals_length_bits offset_bases offset_bits match_length_baselines match_length_bits
+      bits1 known.borrow-nexts.new known.nexts-states.result pl po pm inv.0 (omega bits1-len)
+      (rw known.log.ensures.value at known.if-log-gt9.is, omega (rw known.log-else-log-gt9.ensures.value at known.if-log-gt8.is),
+        rw known.log-else-log-gt8.ensures.value at known.if-log-gt9-else-log-gt8.is)
+      (rw (wl, wo, wm) at known.nexts-states.ensures.value) in
+    let n = q.left - 1 in
+    let more : q.left ≡ suc n = omega known.if-left-gt1.is in
+    let now : Now = (drop q.place.0 known.args.literals.now, q.recent, take q.place.1 q.out) in
+    let at = known.run-place.ensures.done _ known.in_ok-place.is in
+    let onward : 0 < n = omega known.if-left-gt1.is in
+    rw known.left-2.is
+    (nx.1, at.0, omega (inv.2, at.1), at.2, known.borrow-run.length ∙ inv.4,
+      λ room start begins ends.
+        let so-far = rw more at (inv.5 room start begins ends) in
+        let ran = at.3 room start (omega (begins, inv.2)) ends in
+        sym (fused-more ll of ml room start n st now q.bits sq ran onward nx.0) ∙ so-far)
+
+mod _ where
+  unfolding with
+
+  pub sequences-decode-returns-in_err-ll-clause-fails : needs.sequences-decode-returns-in_err-ll-clause-fails-goal
+  sequences-decode-returns-in_err-ll-clause-fails known _ =
+      let T = known.fields_of-tables in
+      let none_ll : T.literals_lengths ≡ none = rw known.in_err-ll.is at known.as_ref-ll.ensures.value in
+      rw (T.is, none_ll) refl
+
+  pub sequences-decode-returns-in_err-of-clause-fails : needs.sequences-decode-returns-in_err-of-clause-fails-goal
+  sequences-decode-returns-in_err-of-clause-fails known _ =
+      let T = known.fields_of-tables in
+      let some_ll : T.literals_lengths ≡ some known.in_ok-ll.field-0.now =
+        rw known.in_ok-ll.is at known.as_ref-ll.ensures.value in
+      let none_of : T.offsets ≡ none = rw known.in_err-of.is at known.as_ref-of.ensures.value in
+      rw (T.is, some_ll, none_of) refl
+
+  pub sequences-decode-returns-in_err-ml-clause-fails : needs.sequences-decode-returns-in_err-ml-clause-fails-goal
+  sequences-decode-returns-in_err-ml-clause-fails known _ =
+      let T = known.fields_of-tables in
+      let some_ll : T.literals_lengths ≡ some known.in_ok-ll.field-0.now =
+        rw known.in_ok-ll.is at known.as_ref-ll.ensures.value in
+      let some_of : T.offsets ≡ some known.in_ok-of.field-0.now =
+        rw known.in_ok-of.is at known.as_ref-of.ensures.value in
+      let none_ml : T.match_lengths ≡ none = rw known.in_err-ml.is at known.as_ref-ml.ensures.value in
+      rw (T.is, some_ll, some_of, none_ml) refl
+
+  pub sequences-decode-returns-in_err-bits-clause-fails : needs.sequences-decode-returns-in_err-bits-clause-fails-goal
+  sequences-decode-returns-in_err-bits-clause-fails known _ =
+      let T = known.fields_of-tables in
+      let some_ll : T.literals_lengths ≡ some known.in_ok-ll.field-0.now =
+        rw known.in_ok-ll.is at known.as_ref-ll.ensures.value in
+      let some_of : T.offsets ≡ some known.in_ok-of.field-0.now =
+        rw known.in_ok-of.is at known.as_ref-of.ensures.value in
+      let some_ml : T.match_lengths ≡ some known.in_ok-ml.field-0.now =
+        rw known.in_ok-ml.is at known.as_ref-ml.ensures.value in
+      let ll = known.in_ok-ll.field-0.now in
+      let of = known.in_ok-of.field-0.now in
+      let ml = known.in_ok-ml.field-0.now in
+      let there : known.args.tables.now ≡ (some ll, some of, some ml) = rw (T.is, some_ll, some_of, some_ml) refl in
+      let L = known.args.literals.now in
+      let F = take known.args.start known.args.out.old in
+      let no : bits_of known.args.bytes.now ≡ none = sym (rw known.in_err-bits.is at known.back_bits-bits.ensures.value) in
+      whole-unread known.args.count known.args.tables.now ll of ml known.args.bytes.now L known.args.recent.old known.args.room F there no
+
+  pub sequences-decode-returns-in_err-states-clause-fails : needs.sequences-decode-returns-in_err-states-clause-fails-goal
+  sequences-decode-returns-in_err-states-clause-fails known _ =
+      let T = known.fields_of-tables in
+      let some_ll : T.literals_lengths ≡ some known.in_ok-ll.field-0.now =
+        rw known.in_ok-ll.is at known.as_ref-ll.ensures.value in
+      let some_of : T.offsets ≡ some known.in_ok-of.field-0.now =
+        rw known.in_ok-of.is at known.as_ref-of.ensures.value in
+      let some_ml : T.match_lengths ≡ some known.in_ok-ml.field-0.now =
+        rw known.in_ok-ml.is at known.as_ref-ml.ensures.value in
+      let ll = known.in_ok-ll.field-0.now in
+      let of = known.in_ok-of.field-0.now in
+      let ml = known.in_ok-ml.field-0.now in
+      let there : known.args.tables.now ≡ (some ll, some of, some ml) = rw (T.is, some_ll, some_of, some_ml) refl in
+      let L = known.args.literals.now in
+      let F = take known.args.start known.args.out.old in
+      let some_bits : bits_of known.args.bytes.now ≡ some known.in_ok-bits.field-0 =
+        sym (rw known.in_ok-bits.is at known.back_bits-bits.ensures.value) in
+      let no = failed known.first-states.ensures.twin known.in_err-states.is in
+      whole-unstarted known.args.count known.args.tables.now ll of ml known.args.bytes.now L known.args.recent.old known.args.room F there some_bits no
+
+  pub sequences-decode-returns-in_err-left-clause-fails : needs.sequences-decode-returns-in_err-left-clause-fails-goal
+  sequences-decode-returns-in_err-left-clause-fails known _ =
+      let T = known.fields_of-tables in
+      let some_ll : T.literals_lengths ≡ some known.in_ok-ll.field-0.now =
+        rw known.in_ok-ll.is at known.as_ref-ll.ensures.value in
+      let some_of : T.offsets ≡ some known.in_ok-of.field-0.now =
+        rw known.in_ok-of.is at known.as_ref-of.ensures.value in
+      let some_ml : T.match_lengths ≡ some known.in_ok-ml.field-0.now =
+        rw known.in_ok-ml.is at known.as_ref-ml.ensures.value in
+      let ll = known.in_ok-ll.field-0.now in
+      let of = known.in_ok-of.field-0.now in
+      let ml = known.in_ok-ml.field-0.now in
+      let there : known.args.tables.now ≡ (some ll, some of, some ml) = rw (T.is, some_ll, some_of, some_ml) refl in
+      let L = known.args.literals.now in
+      let F = take known.args.start known.args.out.old in
+      let some_bits : bits_of known.args.bytes.now ≡ some known.in_ok-bits.field-0 =
+        sym (rw known.in_ok-bits.is at known.back_bits-bits.ensures.value) in
+      let firsts-are = gave known.first-states.ensures.twin known.in_ok-states.is in
+      let len : length F ≡ known.args.start = length-take_of_le known.args.start known.args.out.old (omega known.requires.1) in
+      let whole = whole-is known.args.count known.args.tables.now ll of ml known.args.bytes.now L known.args.recent.old
+        known.args.room known.args.start F there some_bits firsts-are len in
+      let no = known.quick-left.ensures.fails known.in_err-left.is known.args.room known.args.start omega known.end.is in
+      rw (whole, no) refl
+
+  pub sequences-decode-returns-in_err-sequence-clause-fails : needs.sequences-decode-returns-in_err-sequence-clause-fails-goal
+  sequences-decode-returns-in_err-sequence-clause-fails known _ =
+      let T = known.fields_of-tables in
+      let some_ll : T.literals_lengths ≡ some known.in_ok-ll.field-0.now =
+        rw known.in_ok-ll.is at known.as_ref-ll.ensures.value in
+      let some_of : T.offsets ≡ some known.in_ok-of.field-0.now =
+        rw known.in_ok-of.is at known.as_ref-of.ensures.value in
+      let some_ml : T.match_lengths ≡ some known.in_ok-ml.field-0.now =
+        rw known.in_ok-ml.is at known.as_ref-ml.ensures.value in
+      let ll = known.in_ok-ll.field-0.now in
+      let of = known.in_ok-of.field-0.now in
+      let ml = known.in_ok-ml.field-0.now in
+      let there : known.args.tables.now ≡ (some ll, some of, some ml) = rw (T.is, some_ll, some_of, some_ml) refl in
+      let L = known.args.literals.now in
+      let F = take known.args.start known.args.out.old in
+      let some_bits : bits_of known.args.bytes.now ≡ some known.in_ok-bits.field-0 =
+        sym (rw known.in_ok-bits.is at known.back_bits-bits.ensures.value) in
+      let firsts-are = gave known.first-states.ensures.twin known.in_ok-states.is in
+      let len : length F ≡ known.args.start = length-take_of_le known.args.start known.args.out.old (omega known.requires.1) in
+      let whole = whole-is known.args.count known.args.tables.now ll of ml known.args.bytes.now L known.args.recent.old
+        known.args.room known.args.start F there some_bits firsts-are len in
+      let q = known.sequences in
+      let inv = q.invariant in
+      let n = q.left - 1 in
+      let more : q.left ≡ suc n = omega known.sequences-test.is in
+      let now : Now = (drop q.place.0 L, q.recent, take q.place.1 q.out) in
+      let so-far : fused ll of ml known.args.room known.args.start (suc n) q.states now q.bits
+          ≡ fused ll of ml known.args.room known.args.start known.args.count known.in_ok-states.field-0
+              (L, known.args.recent.old, F) known.borrow-first.new =
+        rw more at inv.5 ∙ (known.quick-left.ensures.done _ known.in_ok-left.is).4 known.args.room known.args.start omega known.end.is in
+      let no = failed known.sequence-sequence.ensures.value known.in_err-sequence.is in
+      rw (whole, ← so-far, fused-undecoded ll of ml known.args.room known.args.start n q.states now q.bits no) refl
+
+  pub sequences-decode-returns-in_err-place-clause-fails : needs.sequences-decode-returns-in_err-place-clause-fails-goal
+  sequences-decode-returns-in_err-place-clause-fails known _ =
+      let T = known.fields_of-tables in
+      let some_ll : T.literals_lengths ≡ some known.in_ok-ll.field-0.now =
+        rw known.in_ok-ll.is at known.as_ref-ll.ensures.value in
+      let some_of : T.offsets ≡ some known.in_ok-of.field-0.now =
+        rw known.in_ok-of.is at known.as_ref-of.ensures.value in
+      let some_ml : T.match_lengths ≡ some known.in_ok-ml.field-0.now =
+        rw known.in_ok-ml.is at known.as_ref-ml.ensures.value in
+      let ll = known.in_ok-ll.field-0.now in
+      let of = known.in_ok-of.field-0.now in
+      let ml = known.in_ok-ml.field-0.now in
+      let there : known.args.tables.now ≡ (some ll, some of, some ml) = rw (T.is, some_ll, some_of, some_ml) refl in
+      let L = known.args.literals.now in
+      let F = take known.args.start known.args.out.old in
+      let some_bits : bits_of known.args.bytes.now ≡ some known.in_ok-bits.field-0 =
+        sym (rw known.in_ok-bits.is at known.back_bits-bits.ensures.value) in
+      let firsts-are = gave known.first-states.ensures.twin known.in_ok-states.is in
+      let len : length F ≡ known.args.start = length-take_of_le known.args.start known.args.out.old (omega known.requires.1) in
+      let whole = whole-is known.args.count known.args.tables.now ll of ml known.args.bytes.now L known.args.recent.old
+        known.args.room known.args.start F there some_bits firsts-are len in
+      let q = known.sequences in
+      let inv = q.invariant in
+      let n = q.left - 1 in
+      let more : q.left ≡ suc n = omega known.sequences-test.is in
+      let now : Now = (drop q.place.0 L, q.recent, take q.place.1 q.out) in
+      let so-far : fused ll of ml known.args.room known.args.start (suc n) q.states now q.bits
+          ≡ fused ll of ml known.args.room known.args.start known.args.count known.in_ok-states.field-0
+              (L, known.args.recent.old, F) known.borrow-first.new =
+        rw more at inv.5 ∙ (known.quick-left.ensures.done _ known.in_ok-left.is).4 known.args.room known.args.start omega known.end.is in
+      let sq = gave known.sequence-sequence.ensures.value known.in_ok-sequence.is in
+      let no = known.run-place.ensures.fails known.in_err-place.is known.args.room known.args.start inv.2 known.end.is in
+      rw (whole, ← so-far, fused-not_run ll of ml known.args.room known.args.start n q.states now q.bits sq no) refl
+
+  pub sequences-decode-returns-in_err-states-2-clause-fails : needs.sequences-decode-returns-in_err-states-2-clause-fails-goal
+  sequences-decode-returns-in_err-states-2-clause-fails known _ =
+      let T = known.fields_of-tables in
+      let some_ll : T.literals_lengths ≡ some known.in_ok-ll.field-0.now =
+        rw known.in_ok-ll.is at known.as_ref-ll.ensures.value in
+      let some_of : T.offsets ≡ some known.in_ok-of.field-0.now =
+        rw known.in_ok-of.is at known.as_ref-of.ensures.value in
+      let some_ml : T.match_lengths ≡ some known.in_ok-ml.field-0.now =
+        rw known.in_ok-ml.is at known.as_ref-ml.ensures.value in
+      let ll = known.in_ok-ll.field-0.now in
+      let of = known.in_ok-of.field-0.now in
+      let ml = known.in_ok-ml.field-0.now in
+      let there : known.args.tables.now ≡ (some ll, some of, some ml) = rw (T.is, some_ll, some_of, some_ml) refl in
+      let L = known.args.literals.now in
+      let F = take known.args.start known.args.out.old in
+      let some_bits : bits_of known.args.bytes.now ≡ some known.in_ok-bits.field-0 =
+        sym (rw known.in_ok-bits.is at known.back_bits-bits.ensures.value) in
+      let firsts-are = gave known.first-states.ensures.twin known.in_ok-states.is in
+      let len : length F ≡ known.args.start = length-take_of_le known.args.start known.args.out.old (omega known.requires.1) in
+      let whole = whole-is known.args.count known.args.tables.now ll of ml known.args.bytes.now L known.args.recent.old
+        known.args.room known.args.start F there some_bits firsts-are len in
+      let q = known.sequences in
+      let inv = q.invariant in
+      let n = q.left - 1 in
+      let more : q.left ≡ suc n = omega known.sequences-test.is in
+      let now : Now = (drop q.place.0 L, q.recent, take q.place.1 q.out) in
+      let so-far : fused ll of ml known.args.room known.args.start (suc n) q.states now q.bits
+          ≡ fused ll of ml known.args.room known.args.start known.args.count known.in_ok-states.field-0
+              (L, known.args.recent.old, F) known.borrow-first.new =
+        rw more at inv.5 ∙ (known.quick-left.ensures.done _ known.in_ok-left.is).4 known.args.room known.args.start omega known.end.is in
+      let sq = gave known.sequence-sequence.ensures.value known.in_ok-sequence.is in
+      let ran = (known.run-place.ensures.done _ known.in_ok-place.is).3 known.args.room known.args.start inv.2 known.end.is in
+      let up = failed known.update-states.ensures.twin known.in_err-states-2.is in
+      let onward : 0 < n = omega (known.if-left-gt0.is, known.left.is) in
+      rw (whole, ← so-far, fused-stuck ll of ml known.args.room known.args.start n q.states now q.bits sq ran onward up) refl
+
+  pub sequences-decode-sequences-init : needs.sequences-decode-sequences-init-goal
+  sequences-decode-sequences-init known =
+      let q = known.quick-left.ensures.done _ known.in_ok-left.is in
+      (q.0, q.1, q.2, q.3, known.borrow-quick-2.length, refl)
+
+  pub sequences-decode-sequences-preserved : needs.sequences-decode-sequences-preserved-goal
+  sequences-decode-sequences-preserved known =
+      let ll = known.in_ok-ll.field-0.now in
+      let of = known.in_ok-of.field-0.now in
+      let ml = known.in_ok-ml.field-0.now in
+      let L = known.args.literals.now in
+      let q = known.sequences in
+      let inv = q.invariant in
+      let n = q.left - 1 in
+      let more : q.left ≡ suc n = omega known.sequences-test.is in
+      let now : Now = (drop q.place.0 L, q.recent, take q.place.1 q.out) in
+      let sq = gave known.sequence-sequence.ensures.value known.in_ok-sequence.is in
+      let ran = (known.run-place.ensures.done _ known.in_ok-place.is).3 known.args.room known.args.start inv.2 known.end.is in
+      let at = known.run-place.ensures.done _ known.in_ok-place.is in
+      let so-far = rw more at inv.5 in
+      let len = known.borrow-run.length ∙ inv.4 in
+      elim known.if-left-gt0.branch [
+        | inl way ↦
+            let up = gave way.update-states.ensures.twin way.in_ok-states-2.is in
+            let onward : 0 < n = omega (way.if-left-gt0.is, known.left.is) in
+            rw (way.states-is, way.bits-is, known.left.is)
+              (way.update-states.ensures.fits _ way.in_ok-states-2.is, at.0, omega (inv.2, at.1), at.2, len,
+                sym (fused-more ll of ml known.args.room known.args.start n q.states now q.bits sq ran onward up) ∙ so-far)
+        | inr way ↦
+            let last : n ≡ 0 = omega (way.if-left-gt0.is, known.left.is) in
+            rw (way.states-is, way.bits-is, known.left.is)
+              (inv.0, at.0, omega (inv.2, at.1), at.2, len,
+                sym (fused-last ll of ml known.args.room known.args.start n q.states now q.bits q.states sq ran last) ∙ so-far)
+      ]
+
+mod _ where
+  unfolding with fused if◌then◌else◌
+
+  pub sequences-decode-returns-in_err-require-clause-fails : needs.sequences-decode-returns-in_err-require-clause-fails-goal
+  sequences-decode-returns-in_err-require-clause-fails known _ =
+      let T = known.fields_of-tables in
+      let some_ll : T.literals_lengths ≡ some known.in_ok-ll.field-0.now =
+        rw known.in_ok-ll.is at known.as_ref-ll.ensures.value in
+      let some_of : T.offsets ≡ some known.in_ok-of.field-0.now =
+        rw known.in_ok-of.is at known.as_ref-of.ensures.value in
+      let some_ml : T.match_lengths ≡ some known.in_ok-ml.field-0.now =
+        rw known.in_ok-ml.is at known.as_ref-ml.ensures.value in
+      let ll = known.in_ok-ll.field-0.now in
+      let of = known.in_ok-of.field-0.now in
+      let ml = known.in_ok-ml.field-0.now in
+      let there : known.args.tables.now ≡ (some ll, some of, some ml) = rw (T.is, some_ll, some_of, some_ml) refl in
+      let L = known.args.literals.now in
+      let F = take known.args.start known.args.out.old in
+      let some_bits : bits_of known.args.bytes.now ≡ some known.in_ok-bits.field-0 =
+        sym (rw known.in_ok-bits.is at known.back_bits-bits.ensures.value) in
+      let firsts-are = gave known.first-states.ensures.twin known.in_ok-states.is in
+      let len : length F ≡ known.args.start = length-take_of_le known.args.start known.args.out.old (omega known.requires.1) in
+      let whole = whole-is known.args.count known.args.tables.now ll of ml known.args.bytes.now L known.args.recent.old
+        known.args.room known.args.start F there some_bits firsts-are len in
+      let q = known.sequences in
+      let inv = q.invariant in
+      let none-left : q.left ≡ 0 = omega known.sequences-test.is in
+      let now : Now = (drop q.place.0 L, q.recent, take q.place.1 q.out) in
+      let so-far : fused ll of ml known.args.room known.args.start 0 q.states now q.bits
+          ≡ fused ll of ml known.args.room known.args.start known.args.count known.in_ok-states.field-0
+              (L, known.args.recent.old, F) known.borrow-first.new =
+        rw none-left at inv.5 ∙ (known.quick-left.ensures.done _ known.in_ok-left.is).4 known.args.room known.args.start omega known.end.is in
+      let no = rw known.left.ensures.value at (refused known.require.ensures.value known.in_err-require.is) in
+      rw (whole, ← so-far, no) refl
+
+  pub sequences-decode-returns-in_err-require-2-clause-fails : needs.sequences-decode-returns-in_err-require-2-clause-fails-goal
+  sequences-decode-returns-in_err-require-2-clause-fails known _ =
+      let T = known.fields_of-tables in
+      let some_ll : T.literals_lengths ≡ some known.in_ok-ll.field-0.now =
+        rw known.in_ok-ll.is at known.as_ref-ll.ensures.value in
+      let some_of : T.offsets ≡ some known.in_ok-of.field-0.now =
+        rw known.in_ok-of.is at known.as_ref-of.ensures.value in
+      let some_ml : T.match_lengths ≡ some known.in_ok-ml.field-0.now =
+        rw known.in_ok-ml.is at known.as_ref-ml.ensures.value in
+      let ll = known.in_ok-ll.field-0.now in
+      let of = known.in_ok-of.field-0.now in
+      let ml = known.in_ok-ml.field-0.now in
+      let there : known.args.tables.now ≡ (some ll, some of, some ml) = rw (T.is, some_ll, some_of, some_ml) refl in
+      let L = known.args.literals.now in
+      let F = take known.args.start known.args.out.old in
+      let some_bits : bits_of known.args.bytes.now ≡ some known.in_ok-bits.field-0 =
+        sym (rw known.in_ok-bits.is at known.back_bits-bits.ensures.value) in
+      let firsts-are = gave known.first-states.ensures.twin known.in_ok-states.is in
+      let len : length F ≡ known.args.start = length-take_of_le known.args.start known.args.out.old (omega known.requires.1) in
+      let whole = whole-is known.args.count known.args.tables.now ll of ml known.args.bytes.now L known.args.recent.old
+        known.args.room known.args.start F there some_bits firsts-are len in
+      let q = known.sequences in
+      let inv = q.invariant in
+      let none-left : q.left ≡ 0 = omega known.sequences-test.is in
+      let now : Now = (drop q.place.0 L, q.recent, take q.place.1 q.out) in
+      let so-far : fused ll of ml known.args.room known.args.start 0 q.states now q.bits
+          ≡ fused ll of ml known.args.room known.args.start known.args.count known.in_ok-states.field-0
+              (L, known.args.recent.old, F) known.borrow-first.new =
+        rw none-left at inv.5 ∙ (known.quick-left.ensures.done _ known.in_ok-left.is).4 known.args.room known.args.start omega known.end.is in
+      let empty = rw known.left.ensures.value at (held known.require.ensures.value known.in_ok-require.is) in
+      let front : length now.2 ≡ q.place.1 = length-take_of_le q.place.1 q.out (omega (inv.3, inv.4, known.end.is, known.requires.1)) in
+      let behind : length now.0 ≡ length L - q.place.0 = length-drop q.place.0 L in
+      let whole-length : length (now.2 ++ now.0) ≡ q.place.1 + (length L - q.place.0) = length-append now.2 now.0 ∙ omega (front, behind) in
+      let more-is : known.more.result ≡ length L - q.place.0 = rw (known.more.is, known.len.ensures.value, known.fields_of-place.is) refl in
+      let no = refused known.require-2.ensures.value known.in_err-require-2.is in
+      let c : (length (now.2 ++ now.0) - known.args.start ≤? known.args.room) ≡ false =
+        grind (no, more-is, whole-length, known.end.is, inv.2, inv.3, known.fields_of-place.is) in
+      rw (whole, ← so-far, empty, c) refl
+
+  pub sequences-decode-returns-clause-done : needs.sequences-decode-returns-clause-done-goal
+  sequences-decode-returns-clause-done known at is =
+      let T = known.fields_of-tables in
+      let some_ll : T.literals_lengths ≡ some known.in_ok-ll.field-0.now =
+        rw known.in_ok-ll.is at known.as_ref-ll.ensures.value in
+      let some_of : T.offsets ≡ some known.in_ok-of.field-0.now =
+        rw known.in_ok-of.is at known.as_ref-of.ensures.value in
+      let some_ml : T.match_lengths ≡ some known.in_ok-ml.field-0.now =
+        rw known.in_ok-ml.is at known.as_ref-ml.ensures.value in
+      let ll = known.in_ok-ll.field-0.now in
+      let of = known.in_ok-of.field-0.now in
+      let ml = known.in_ok-ml.field-0.now in
+      let there : known.args.tables.now ≡ (some ll, some of, some ml) = rw (T.is, some_ll, some_of, some_ml) refl in
+      let L = known.args.literals.now in
+      let F = take known.args.start known.args.out.old in
+      let some_bits : bits_of known.args.bytes.now ≡ some known.in_ok-bits.field-0 =
+        sym (rw known.in_ok-bits.is at known.back_bits-bits.ensures.value) in
+      let firsts-are = gave known.first-states.ensures.twin known.in_ok-states.is in
+      let len : length F ≡ known.args.start = length-take_of_le known.args.start known.args.out.old (omega known.requires.1) in
+      let whole = whole-is known.args.count known.args.tables.now ll of ml known.args.bytes.now L known.args.recent.old
+        known.args.room known.args.start F there some_bits firsts-are len in
+      let q = known.sequences in
+      let inv = q.invariant in
+      let none-left : q.left ≡ 0 = omega known.sequences-test.is in
+      let now : Now = (drop q.place.0 L, q.recent, take q.place.1 q.out) in
+      let so-far : fused ll of ml known.args.room known.args.start 0 q.states now q.bits
+          ≡ fused ll of ml known.args.room known.args.start known.args.count known.in_ok-states.field-0
+              (L, known.args.recent.old, F) known.borrow-first.new =
+        rw none-left at inv.5 ∙ (known.quick-left.ensures.done _ known.in_ok-left.is).4 known.args.room known.args.start omega known.end.is in
+      let empty = rw known.left.ensures.value at (held known.require.ensures.value known.in_ok-require.is) in
+      let front : length now.2 ≡ q.place.1 = length-take_of_le q.place.1 q.out (omega (inv.3, inv.4, known.end.is, known.requires.1)) in
+      let behind : length now.0 ≡ length L - q.place.0 = length-drop q.place.0 L in
+      let whole-length : length (now.2 ++ now.0) ≡ q.place.1 + (length L - q.place.0) = length-append now.2 now.0 ∙ omega (front, behind) in
+      let more-is : known.more.result ≡ length L - q.place.0 = rw (known.more.is, known.len.ensures.value, known.fields_of-place.is) refl in
+      let yes-le : known.more.result ≤ known.end.result - q.place.1 = grind (held known.require-2.ensures.value known.in_ok-require-2.is) in
+      let yes-fits = held known.require-2.ensures.value known.in_ok-require-2.is in
+      let c : (length (now.2 ++ now.0) - known.args.start ≤? known.args.room) ≡ true =
+        grind (yes-fits, more-is, whole-length, known.end.is, inv.2, inv.3, known.fields_of-place.is) in
+      let here : q.place.1 + known.more.result ≡ at = rw known.fields_of-place.is (same-value is) in
+      let all : take known.more.result (drop q.place.0 L) ≡ drop q.place.0 L = take_of_length-le _ (omega (more-is, behind)) in
+      let copied : take (q.place.1 + known.more.result) known.borrow-copy.new
+          ≡ take q.place.1 q.out ++ take known.more.result (drop q.place.0 L) =
+        rw known.fields_of-place.is known.copy.ensures.value in
+      let wrote : take at known.args.out.new ≡ now.2 ++ now.0 =
+        rw (← here, known.end-out) (rw all at copied) in
+      (omega (here, yes-le, known.end.is, inv.4, known.requires.1, known.borrow-copy.length, ap length known.end-out),
+        rw (whole, ← so-far, empty, c, wrote, known.end-recent) refl)
+
+pub sequences-decode-copy-requires : needs.sequences-decode-copy-requires-goal
+sequences-decode-copy-requires known =
+    let inv = known.sequences.invariant in
+    let there = known.fields_of-place.is in
+    let p : (known.fields_of-place.literal ≤ length known.args.literals.now) × (known.fields_of-place.at ≤ known.end.result) =
+      (rw there at inv.1, rw there at inv.3) in
+    let fits : known.more.result ≤ known.end.result - known.fields_of-place.at = grind (held known.require-2.ensures.value known.in_ok-require-2.is) in
+    (omega (known.more.is, known.len.ensures.value, p.0), omega (fits, p.1, inv.4, known.end.is, known.requires.1))
 
 -- ---- The section
 
@@ -1598,6 +1526,13 @@ pair-with (some a) b = refl
 mask-4 : (x : ℕ) → bit_and x 3 ≡ x % 4
 mask-4 x = bit_and-two-pow-sub-one 2 x
 
+sections-joined : {A B C T : Type 0} (x : Option A) (F : A → Option B) (G : T → B → C) {new : T}
+    → with (with x λ found. let both : A × T = (found, new) in some both) (λ found. with (F found.0) λ done. some (G found.1 done))
+      ≡ with (with x F) (λ done. some (G new done))
+unfolding with
+sections-joined none F G = refl
+sections-joined (some a) F G = refl
+
 pub sequences-sequences-choose-requires : needs.sequences-sequences-choose-requires-goal
 sequences-sequences-choose-requires known =
     (omega, omega ll-default-length, omega ll-default-length, ll-default-ok,
@@ -1627,8 +1562,8 @@ pub sequences-sequences-invariant_of-tables-in_err-choose-2 :
 sequences-sequences-invariant_of-tables-in_err-choose-2 known =
     record { fits = (known.choose.ensures.below, known.choose-2.ensures.below, known.choose-3.ensures.below) }
 
-pub sequences-sequences-decode-requires : needs.sequences-sequences-decode-requires-goal
-sequences-sequences-decode-requires known =
+pub sequences-sequences-decode-end-requires : needs.sequences-sequences-decode-end-requires-goal
+sequences-sequences-decode-end-requires known =
     let c = no_longer takes-count (gave known.count-count.ensures.value known.in_ok-count.is) in
     let nx = no_longer (takes-less takes-next) (gave known.next.ensures.value known.in_ok-next.is) in
     let c1 = no_longer (takes-choose (known.modes.result / 2 ^ 6) 9 35 tables-LITERALS_LENGTH_DEFAULT 6
@@ -1637,10 +1572,17 @@ sequences-sequences-decode-requires known =
       known.fields_of-tables.offsets) (sets-gave known.choose-2.ensures.twin known.in_ok-choose-2.is) in
     let c3 = no_longer (takes-choose (bit_and (known.modes.result / 2 ^ 2) 3) 9 52 tables-MATCH_LENGTH_DEFAULT 6
       known.fields_of-tables.match_lengths) (sets-gave known.choose-3.ensures.twin known.in_ok-choose-3.is) in
-    omega (known.requires, c, nx, c1, c2, c3)
+    let room = known.reserve.ensures.value in
+    (omega (known.requires.0, c, nx, c1, c2, c3), rw known.deref_mut.ensures.before (omega room.1))
+
+pub sequences-sequences-extend-requires : needs.sequences-sequences-extend-requires-goal
+sequences-sequences-extend-requires known =
+    let fits = rw known.len.ensures.value at (held known.require-then-count-eq0.ensures.value known.in_ok-require-2.is) in
+    let le : length known.args.literals.now ≤ known.args.room = grind fits in
+    omega (le, known.requires.1)
 
 mod _ where
-  unfolding pair and_then with if◌then◌else◌ literals_length_default match_length_default offset_default
+  unfolding pair and_then with runs if◌then◌else◌ literals_length_default match_length_default offset_default
 
   pub sequences-sequences-returns-in_err-count : needs.sequences-sequences-returns-in_err-count-goal
   sequences-sequences-returns-in_err-count known =
@@ -1652,11 +1594,25 @@ mod _ where
       let e = rw known.is_empty.ensures.value at (refused known.require.ensures.value known.in_err-require.is) in
       rw (c, known.if-count-eq0.is, e) refl
 
+  pub sequences-sequences-returns-in_err-require-2 : needs.sequences-sequences-returns-in_err-require-2-goal
+  sequences-sequences-returns-in_err-require-2 known =
+      let c = gave known.count-count.ensures.value known.in_ok-count.is in
+      let e = rw known.is_empty.ensures.value at (held known.require.ensures.value known.in_ok-require.is) in
+      let L = known.args.literals.now in
+      let F = known.args.out.old in
+      let len : length (F ++ L) - length F ≡ length L = omega (length-append F L) in
+      let no = rw known.len.ensures.value at (refused known.require-then-count-eq0.ensures.value known.in_err-require-2.is) in
+      rw (c, known.if-count-eq0.is, e, len, no) refl
+
   pub sequences-sequences-returns-then-count-eq0 : needs.sequences-sequences-returns-then-count-eq0-goal
   sequences-sequences-returns-then-count-eq0 known =
       let c = gave known.count-count.ensures.value known.in_ok-count.is in
       let e = rw known.is_empty.ensures.value at (held known.require.ensures.value known.in_ok-require.is) in
-      rw (known.end-tables, known.new.ensures.value, c, known.if-count-eq0.is, e) refl
+      let L = known.args.literals.now in
+      let F = known.args.out.old in
+      let len : length (F ++ L) - length F ≡ length L = omega (length-append F L) in
+      let yes-fits = rw known.len.ensures.value at (held known.require-then-count-eq0.ensures.value known.in_ok-require-2.is) in
+      rw (known.end-tables, known.end-recent, known.extend.ensures.value, c, known.if-count-eq0.is, e, len, yes-fits) refl
 
   pub sequences-sequences-returns-in_err-next : needs.sequences-sequences-returns-in_err-next-goal
   sequences-sequences-returns-in_err-next known =
@@ -1664,13 +1620,13 @@ mod _ where
       let nz : (known.in_ok-count.field-0 == 0) ≡ false = grind known.if-count-eq0.is in
       rw (c, nz, failed known.next.ensures.value known.in_err-next.is) refl
 
-  pub sequences-sequences-returns-in_err-require-2 : needs.sequences-sequences-returns-in_err-require-2-goal
-  sequences-sequences-returns-in_err-require-2 known =
+  pub sequences-sequences-returns-in_err-require-3 : needs.sequences-sequences-returns-in_err-require-3-goal
+  sequences-sequences-returns-in_err-require-3 known =
       let c = gave known.count-count.ensures.value known.in_ok-count.is in
       let nz : (known.in_ok-count.field-0 == 0) ≡ false = grind known.if-count-eq0.is in
       let nx = gave known.next.ensures.value known.in_ok-next.is in
       let r = rw (mask-4 known.modes.result, known.modes.is) at
-        (refused known.require-2.ensures.value known.in_err-require-2.is) in
+        (refused known.require-2.ensures.value known.in_err-require-3.is) in
       rw (c, nz, nx, r) refl
 
   pub sequences-sequences-returns-in_err-choose : needs.sequences-sequences-returns-in_err-choose-goal
@@ -1679,7 +1635,7 @@ mod _ where
       let nz : (known.in_ok-count.field-0 == 0) ≡ false = grind known.if-count-eq0.is in
       let nx = gave known.next.ensures.value known.in_ok-next.is in
       let r = rw (mask-4 known.modes.result, known.modes.is) at
-        (held known.require-2.ensures.value known.in_ok-require-2.is) in
+        (held known.require-2.ensures.value known.in_ok-require-3.is) in
       let f1 = rw known.modes.is at (sets-failed known.choose.ensures.twin known.in_err-choose.is) in
       rw (c, nz, nx, r, known.fields_of-tables.is, f1) refl
 
@@ -1689,7 +1645,7 @@ mod _ where
       let nz : (known.in_ok-count.field-0 == 0) ≡ false = grind known.if-count-eq0.is in
       let nx = gave known.next.ensures.value known.in_ok-next.is in
       let r = rw (mask-4 known.modes.result, known.modes.is) at
-        (held known.require-2.ensures.value known.in_ok-require-2.is) in
+        (held known.require-2.ensures.value known.in_ok-require-3.is) in
       let g1 = rw known.modes.is at (sets-gave known.choose.ensures.twin known.in_ok-choose.is) in
       let f2 = rw (mask-4 (known.modes.result / 2 ^ 4), known.modes.is) at
         (sets-failed known.choose-2.ensures.twin known.in_err-choose-2.is) in
@@ -1701,7 +1657,7 @@ mod _ where
       let nz : (known.in_ok-count.field-0 == 0) ≡ false = grind known.if-count-eq0.is in
       let nx = gave known.next.ensures.value known.in_ok-next.is in
       let r = rw (mask-4 known.modes.result, known.modes.is) at
-        (held known.require-2.ensures.value known.in_ok-require-2.is) in
+        (held known.require-2.ensures.value known.in_ok-require-3.is) in
       let g1 = rw known.modes.is at (sets-gave known.choose.ensures.twin known.in_ok-choose.is) in
       let g2 = rw (mask-4 (known.modes.result / 2 ^ 4), known.modes.is) at
         (sets-gave known.choose-2.ensures.twin known.in_ok-choose-2.is) in
@@ -1709,17 +1665,50 @@ mod _ where
         (sets-failed known.choose-3.ensures.twin known.in_err-choose-3.is) in
       rw (c, nz, nx, r, known.fields_of-tables.is, g1, g2, f3) refl
 
+  pub sequences-sequences-returns-in_err-end : needs.sequences-sequences-returns-in_err-end-goal
+  sequences-sequences-returns-in_err-end known =
+      let c = gave known.count-count.ensures.value known.in_ok-count.is in
+      let nz : (known.in_ok-count.field-0 == 0) ≡ false = grind known.if-count-eq0.is in
+      let nx = gave known.next.ensures.value known.in_ok-next.is in
+      let r = rw (mask-4 known.modes.result, known.modes.is) at
+        (held known.require-2.ensures.value known.in_ok-require-3.is) in
+      let g1 = rw known.modes.is at (sets-gave known.choose.ensures.twin known.in_ok-choose.is) in
+      let g2 = rw (mask-4 (known.modes.result / 2 ^ 4), known.modes.is) at
+        (sets-gave known.choose-2.ensures.twin known.in_ok-choose-2.is) in
+      let g3 = rw (mask-4 (known.modes.result / 2 ^ 2), known.modes.is) at
+        (sets-gave known.choose-3.ensures.twin known.in_ok-choose-3.is) in
+      let new : Tables = (known.borrow-choose-2.new, known.borrow-choose-4.new, known.borrow-choose-6.new) in
+      let F = known.args.out.old in
+      let held-bytes : take known.fields_of-out.len known.deref_mut.result.old ≡ F =
+        ap (take known.fields_of-out.len) known.deref_mut.ensures.before ∙ known.reserve.ensures.value.0 ∙ sym known.fields_of-out.is in
+      let joined : with (sequences known.args.tables.old known.args.input.now)
+            (λ found. with (execute known.args.literals.now found.0 known.args.recent.old known.args.room F) λ done. some ((found.1, done.1), done.0))
+          ≡ with {A = List ℕ × List ℕ} {X = (Tables × List ℕ) × List ℕ} (with (decode known.in_ok-count.field-0 new known.borrow-choose-5.new.now)
+              (λ found. execute known.args.literals.now found known.args.recent.old known.args.room F)) (λ done. some ((new, done.1), done.0)) =
+        rw (c, nz, nx, r, known.fields_of-tables.is, g1, g2, g3) (sections-joined (decode known.in_ok-count.field-0 new known.borrow-choose-5.new.now) _ _) in
+      let no = rw held-bytes at (known.decode-end.ensures.fails known.in_err-end.is) in
+      rw (joined, no) refl
+
   pub sequences-sequences-returns : needs.sequences-sequences-returns-goal
   sequences-sequences-returns known =
       let c = gave known.count-count.ensures.value known.in_ok-count.is in
       let nz : (known.in_ok-count.field-0 == 0) ≡ false = grind known.if-count-eq0.is in
       let nx = gave known.next.ensures.value known.in_ok-next.is in
       let r = rw (mask-4 known.modes.result, known.modes.is) at
-        (held known.require-2.ensures.value known.in_ok-require-2.is) in
+        (held known.require-2.ensures.value known.in_ok-require-3.is) in
       let g1 = rw known.modes.is at (sets-gave known.choose.ensures.twin known.in_ok-choose.is) in
       let g2 = rw (mask-4 (known.modes.result / 2 ^ 4), known.modes.is) at
         (sets-gave known.choose-2.ensures.twin known.in_ok-choose-2.is) in
       let g3 = rw (mask-4 (known.modes.result / 2 ^ 2), known.modes.is) at
         (sets-gave known.choose-3.ensures.twin known.in_ok-choose-3.is) in
-      rw (known.end-tables, known.decode.ensures.value, c, nz, nx, r, known.fields_of-tables.is, g1, g2, g3)
-        (pair-with _ _)
+      let new : Tables = (known.borrow-choose-2.new, known.borrow-choose-4.new, known.borrow-choose-6.new) in
+      let F = known.args.out.old in
+      let held-bytes : take known.fields_of-out.len known.deref_mut.result.old ≡ F =
+        ap (take known.fields_of-out.len) known.deref_mut.ensures.before ∙ known.reserve.ensures.value.0 ∙ sym known.fields_of-out.is in
+      let joined : with (sequences known.args.tables.old known.args.input.now)
+            (λ found. with (execute known.args.literals.now found.0 known.args.recent.old known.args.room F) λ done. some ((found.1, done.1), done.0))
+          ≡ with {A = List ℕ × List ℕ} {X = (Tables × List ℕ) × List ℕ} (with (decode known.in_ok-count.field-0 new known.borrow-choose-5.new.now)
+              (λ found. execute known.args.literals.now found known.args.recent.old known.args.room F)) (λ done. some ((new, done.1), done.0)) =
+        rw (c, nz, nx, r, known.fields_of-tables.is, g1, g2, g3) (sections-joined (decode known.in_ok-count.field-0 new known.borrow-choose-5.new.now) _ _) in
+      let ran = rw held-bytes at (known.decode-end.ensures.done _ known.in_ok-end.is).1 in
+      rw (joined, ran, known.end-tables, known.end-out, ← known.deref_mut.ensures.after) refl

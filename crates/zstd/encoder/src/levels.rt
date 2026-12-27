@@ -4,12 +4,18 @@
 //! (`lib/compress/zstd_compress.c`). For larger ones, levels 5 to 9 are the same loop on rows (`rows.rt`, `ROWS`); and 10,
 //! and 11 to 15 for all inputs, are our own search for the cheapest way (`cheapest.rt`, `CHEAPEST_ROWS`). Inputs of
 //! 4 GiB or more, whose positions don't fit the tables of the fast searches, have our own hash chains (`matches.rt`) at
-//! levels 1 to 4. Over 256 KB, the hashes of levels 1 to 9 are of more or fewer bytes by what a literal has cost so far (`Matcher::priced`). Level 0 is the default, 3, as in libzstd, and levels above 15 are 15.
+//! levels 1 to 4. Over 256 KB, the hashes of levels 1 to 9 are of more or fewer bytes by what a literal has cost so far (`Matcher::priced`). Levels 9 to 15 may cut a block into
+//! several after its search (`cuts.rt`); 5 to 8 may end one early before it (`presplit.rt`). Level 0 is the default, 3, as in libzstd.
+//!
+//! The blocks of levels 16 to 22 are written by `exact.rt`, which takes more care than `lib.rt`: 16 has the search of 15; 18 and 19 have
+//! libzstd 1.5.7's strongest parser, btultra2, with fewer candidates (`FEWER_TRIES`); and 17 and 20 to 22 have an optimal parser of our
+//! own (`deep.rt`, `DEEP_LEVELS`); levels above 22 are 22.
 //!
 //! The byte-exact mode (`exact.rt`) has libzstd's searches and parameters at all levels it covers, 1.4.8's or
 //! 1.5.7's (`fast157.rt`, `lazy157.rt`, `opt157.rt`, `LIBZSTD_157`, and `NEGATIVE_157` for its levels below 0).
 
 use crate::cheapest::{cheapest, Parser};
+use crate::deep::Deep;
 use crate::fast::{double_fast, fast, KEY4, KEY5, KEY6, KEY7, KEY8};
 use crate::fast157;
 use crate::fresh::zeros;
@@ -18,14 +24,16 @@ use crate::lazy157::{self, Finder};
 use crate::ldm157::Far;
 use crate::matches::{matches, TABLE};
 use crate::opt157::Optimal;
-use crate::renumber::{lowered, reduce, Limits};
+use crate::renumber::{lowered, reduce, Limits, LIMITS};
 use crate::rows::{self, Rows};
 use core::slice::copy_chunk_at;
 
 /// The level of `compress`: libzstd's default, ZSTD_CLEVEL_DEFAULT
 pub const DEFAULT_LEVEL: usize = 3;
 /// The highest level
-pub const MAX_LEVEL: usize = 15;
+pub const MAX_LEVEL: usize = 22;
+/// The highest level whose search is `search`; the ones above are `deep.rt`'s
+pub const MAX_SEARCHED: usize = 15;
 
 pub const FAST: usize = 1;
 pub const DOUBLE_FAST: usize = 2;
@@ -39,7 +47,9 @@ pub const BTULTRA2: usize = 9;
 /// Our own hash chains, at no level of libzstd's
 const CHAINS: usize = 10;
 /// Our own search for the cheapest way, at no level of libzstd's
-const CHEAPEST: usize = 11;
+pub const CHEAPEST: usize = 11;
+/// Our own optimal parser, at no level of libzstd's
+const DEEP: usize = 12;
 
 /// ZSTD_defaultCParameters for levels 1 to 15, by the input's size: over 256 KB, up to 256 KB, up
 /// to 128 KB and up to 16 KB. Each is windowLog, chainLog (for double fast, the small table's
@@ -236,7 +246,14 @@ const ROWS: [(usize, usize, usize, usize); 5] =
 /// Those for the cheapest way of levels 10 to 15: the same logs, how many are tried, and by how much the next byte has to
 /// be dearer for matches to be looked for here, in 256ths of a bit
 const CHEAPEST_ROWS: [(usize, usize, usize, u32); 6] =
-    [(19, 4, 8, 1024), (20, 4, 16, 1024), (20, 4, 16, 512), (20, 5, 32, 512), (20, 5, 32, 0), (21, 5, 32, 0)];
+    [(20, 4, 16, 1024), (20, 5, 32, 1024), (20, 5, 32, 512), (20, 5, 32, 256), (20, 5, 32, 0), (21, 5, 32, 0)];
+
+/// Levels 17 and 20 to 22, `deep.rt`'s: the windowLog; how many positions a row has, or 0 for trees; the logs of the numbers of links of the
+/// trees, of positions in all rows or of the trees' hashes, and of how many candidates are tried; and how many times each block is searched
+const DEEP_LEVELS: [(usize, usize, usize, usize, usize, usize); 4] =
+    [(23, 32, 1, 22, 5, 1), (25, 0, 25, 23, 5, 2), (26, 0, 26, 24, 6, 2), (27, 0, 27, 25, 7, 3)];
+/// Levels 18 and 19: the log of how many candidates btultra2 tries, with the tables of libzstd 1.5.7's levels 17 and 18, where libzstd's level 19 has 7
+const FEWER_TRIES: [usize; 2] = [4, 5];
 
 /// What a literal costs, in 256ths of a bit, above which it is dear, below which it is cheap, and between the two below which it is
 /// rather cheap: 6.5, 4.3 and 5.2 bits. Where literals are dear, as in machine code and in pictures, a match of 4 bytes
@@ -278,6 +295,8 @@ pub struct Matcher {
     /// Those of 1.5.7's optimal parsers, and its long-distance matching
     pub optimal: Option<Box<Optimal>>,
     pub far: Far,
+    /// Our own optimal parser
+    pub deep: Option<Box<Deep>>,
     /// libzstd's `rep[0]` and `rep[1]`, which a block that is written raw leaves as they were
     pub offsets: (usize, usize),
     /// Where the bytes start that the fast searches haven't seen: what their tables hold is before it, so a
@@ -292,6 +311,10 @@ pub struct Matcher {
     base: u64,
     /// What a literal has cost in the blocks before, a mean that forgets, in 256ths of a bit; or 0 before the first
     price: usize,
+    /// Whether a block is cut after its search (`cuts.rt`)
+    pub planned: bool,
+    /// Whether literals and blocks stay raw unless compressing them saves enough for the time that they take to decode, in `exact.rt`
+    pub sparing: bool,
     ghost earlier: { specs.Below long next × specs.Below small next },
 }
 
@@ -333,7 +356,7 @@ fn class(size: usize) -> usize
 /// The search of a level for an input of `size` bytes
 pub fn matcher(level: usize, size: usize) -> Matcher {
     let level = if level == 0 { DEFAULT_LEVEL } else { level };
-    let level = if level > MAX_LEVEL { MAX_LEVEL } else { level };
+    let level = if level > MAX_SEARCHED { MAX_SEARCHED } else { level };
     let table = class(size);
     let place = (level - 1) % 15;
     if place >= 10 || (table == 0 && place == 9) {
@@ -385,11 +408,58 @@ fn on_rows(hlog: usize, wide: usize, tries: usize, strategy: usize, skip: u32, s
         parser,
         optimal: None,
         far: Far::new(false, 0, 0),
+        deep: None,
         offsets: (1, 4),
         next: 0,
         from: 0,
         most: 0,
         base: 0,
+        planned: false,
+        sparing: false,
+        price: 0,
+    }
+}
+
+/// The search of a level above `MAX_SEARCHED`, for an input of `size` bytes
+pub fn deep_matcher(level: usize, size: usize) -> Matcher {
+    if level <= MAX_SEARCHED + 1 {
+        // level 15's search
+        let (hlog, wide, tries, skip) = CHEAPEST_ROWS[5];
+        let mut found = on_rows(hlog, wide, tries, CHEAPEST, skip, size);
+        found.newer = true;
+        return found;
+    }
+    if level == 18 || level == 19 {
+        return optimal_matcher(23, 23, 22, FEWER_TRIES[level - 18], 3, 999, BTULTRA2, size, LIMITS);
+    }
+    let level = if level > MAX_LEVEL { MAX_LEVEL } else { level };
+    let (wlog, width, clog, hlog, search_log, passes) = DEEP_LEVELS[level.saturating_sub(19) % 4];
+    let (wlog, clog, hlog) = adjusted(wlog, clog, hlog, true, size);
+    Matcher {
+        strategy: DEEP,
+        newer: true,
+        wlog,
+        leap: 0,
+        hlog,
+        slog: clog,
+        key: KEY4,
+        long: Vec::new(),
+        small: Vec::new(),
+        tables: Tables::new(1, 1, KEY4, wlog, 0),
+        finder: None,
+        chains: Vec::new(),
+        rows: None,
+        parser: None,
+        optimal: None,
+        far: Far::new(false, 0, 0),
+        deep: Some(Box::new(Deep::new(width, hlog, clog, search_log, wlog, passes))),
+        offsets: (1, 4),
+        next: 0,
+        from: 0,
+        most: 0,
+        base: 0,
+        planned: false,
+        sparing: false,
         price: 0,
     }
 }
@@ -519,11 +589,14 @@ fn optimal_matcher(
         optimal: Some(Box::new(parser)),
         // ZSTD_resolveEnableLdm: "Wlog >= 27 and strategy >= btopt"
         far: Far::new(wlog >= limits.far, wlog, limits.index),
+        deep: None,
         offsets: (1, 4),
         next: 0,
         from: 0,
         most: limits.index,
         base: 0,
+        planned: false,
+        sparing: false,
         price: 0,
     }
 }
@@ -575,11 +648,14 @@ fn make(
         parser: None,
         optimal: None,
         far: Far::new(false, 0, 0),
+        deep: None,
         offsets: (1, 4),
         next: 0,
         from: 0,
         most,
         base: 0,
+        planned: false,
+        sparing: false,
         price: 0,
     }
 }
@@ -657,9 +733,9 @@ impl Matcher {
         }
     }
 
-    /// Whether blocks are split where the data changes (`presplit.rt`), as libzstd 1.5.7 does: from level 5
+    /// Whether blocks are split before their search, where the data changes (`presplit.rt`), as libzstd 1.5.7 does: levels 5 to 8
     pub fn splits(&self) -> bool {
-        self.strategy >= GREEDY && self.strategy != CHAINS
+        self.strategy >= GREEDY && self.strategy != CHAINS && !self.planned
     }
 
     /// ZSTD_overflowCorrectIfNeeded, before the block from `start` to `end`: if its end's index is too large, lowers all that the

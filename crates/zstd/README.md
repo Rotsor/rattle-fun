@@ -29,11 +29,16 @@ Speed and size beside libzstd: [the final test](#results-the-final-test).
 | Phase 10 of [TUNING.md](TUNING.md): [fewer page faults](#phase-10-fewer-page-faults), levels 1 to 15 and `--exact` | Done: the same bytes; undoes the 11 to 12% of time that phase 9 had added at level 9 on data that gained nothing. A search that is quicker on pictures and machine code was tried, and dropped after its look at validation |
 | [Levels 16 to 22 and below 0](#levels-16-to-22-and-below-0) of `--exact=1.5.7` | Done: the optimal parsers, blocks split after the search, long-distance matching, and `--fast=N`: every level of libzstd 1.5.7 for inputs of less than 3500 MiB (128 KiB less from level 19 on). That the frame decodes is proved as before; no known mismatch. No contract of `encoder` changed, `compress`'s guarantee knows the new option |
 | [Inputs of any size](#inputs-of-any-size) in `--exact=1.5.7` | Done: the lowering of the tables' indexes that libzstd does from 3500 MiB on, for every strategy, the table for 3 bytes and the long-distance table. `is_covered_1_5_7` is `level ≤ 22` alone, and the negative levels are always covered. That the frame decodes and `stored_size` bounds it is proved for these inputs as for the others |
+| Phase 11 of [TUNING.md](TUNING.md): [levels 16 to 22](#phase-11-levels-16-to-22) without `--exact` | Done: the normal mode goes on beyond level 15, on or under libzstd 1.5.7's curve on development files, and with a mean score of 0.995 in one look at a new validation set; levels 1 to 15 and `--exact` keep their bytes. Not run on the test files |
+| Phase 12 of [TUNING.md](TUNING.md): [smaller files at levels 9 to 15](#phase-12-smaller-files-at-levels-9-to-15) | Done, on development files: 0.4% smaller at 9 and 0.8 to 1.2% at 10 to 15, for 1% more time at 9, 5 to 7% at 10 to 12, 15% at 13 and 1% or less at 14 and 15. 16 changes with 15; `--exact` and the other levels keep their bytes. In the tree since phase 15, whose look at a new validation set has it too |
+| Phase 13 of [TUNING.md](TUNING.md): [huge pages](#phase-13-huge-pages) in the compressor | Done: the same bytes; over 2 MB, 0.84 to 0.97 of the time at levels 1 to 15 and 0.57 to 0.89 with `--exact=1.5.7`, on development files. libzstd can have most of that gain too |
+| Phase 14 of [TUNING.md](TUNING.md): [the decoder's time](#phase-14-the-decoders-time) | Done, under the same contracts and twins: `decompress` went from 1.67 to 0.70 times libzstd 1.5.7's time as a process, on development files. A good part of that is huge pages; without the pages' share, in one warm process, the decoder still takes 1.25 to 1.33 times libzstd's |
+| Phase 15 of [TUNING.md](TUNING.md): [frames that decode faster](#phase-15-frames-that-decode-faster) | Done: a score that counts decompression time too, and phase 12 in the tree by it; over libzstd 1.5.7 it went from 0.995 to 0.984 at levels 1 to 15 and to 0.992 at 16 to 22, in one look at a new validation set. `--exact` unchanged |
 
 ## Results: the final test
 
 Once the code was frozen, all four of these ran once over two corpora that no tuning had used, Silesia (12 files, 212 MB) and Canterbury (11 files, 2.8 MB): our normal mode, our
-`--exact=1.5.7`, and libzstd 1.5.7 and 1.6.0, at every level. Every frame decodes to its input, every frame of `--exact=1.5.7` is libzstd 1.5.7's byte for byte, and so is every frame of 1.6.0.
+`--exact=1.5.7`, and libzstd 1.5.7 and 1.6.0, at every level. This is the build of 2026-12-24 (`corpus/builds/frozen`): the later changes, those of phase 11 and after, aren't in these figures. Every frame decodes to its input, every frame of `--exact=1.5.7` is libzstd 1.5.7's byte for byte, and so is every frame of 1.6.0.
 
 ![Size against time on Silesia](final-silesia.svg)
 
@@ -136,14 +141,16 @@ are in [final.md](final.md); `tests/final.py` made them and `tests/plot.py` the 
   part of the RFC: `frame.rt` (3.1), `block.rt` (3.1.1.3), `literals.rt` (3.1.1.3.1),
   `sequences.rt` (3.1.1.3.2 to 3.1.1.5), `fse.rt` (4.1), `huffman.rt` (4.2), `back.rt`
   (backward bitstreams), `bits.rt` (forward bits of an FSE table description), `tables.rt` (the
-  RFC's tables, copied verbatim), `xxhash.rt` (XXH64 for Content_Checksum).
+  RFC's tables, copied verbatim), `xxhash.rt` (XXH64 for Content_Checksum), `out.rt` (the output, with room past its end for
+  copies of 16 bytes; and `roomy`, a vector in huge pages, which `encoder` uses too), `packed.rt` (FSE states as words, for `sequences.rt`'s fast loop).
   - `format/specs/` — the AnTT twins, one file per source file (`Frame.antt`, `Block.antt`, ...),
     on the parsers of `Parser.antt`. `Tables.antt` names the statics of `tables.rt`.
   - `format/proofs/` — the answers to the goals, one file per source file, the loop invariants
     in `Invariants/`, and shared lemmas: `Parsing.antt` (what parsers give and leave, `Takes`,
-    `Looping`), `Takes.antt`, `Lists.antt`, `Appends.antt`, `Distributions.antt`, `OnBits.antt`.
+    `Looping`), `Takes.antt`, `Lists.antt`, `Appends.antt`, `Distributions.antt`, `OnBits.antt`, `Copies.antt`,
+    `Fused.antt` (sequences executed as they are read give what `sequences` and then `execute` give), `Steps.antt`.
 - `decompress/` — the program `decompress`, from standard input to standard output, by
-  `format::decode`. `proofs/Guarantee.antt` pins what its verdict claims.
+  `format::decode`. `proofs/Guarantee.antt` pins what its verdict claims. `tests/profile/decoding.sh` remakes its `profile.txt`.
 - `encoder/` — the compressor, `encoder::compress : &[u8] → Vec<u8>` and `compress_level`, one
   frame with the data's size (and, since stage 8, no checksum, as libzstd's `ZSTD_compress`).
   `lib.rt` (the frame and its blocks: compressed if that is shorter, else raw), `levels.rt` (each
@@ -151,7 +158,7 @@ are in [final.md](final.md); `tests/final.py` made them and `tests/plot.py` the 
   searches, levels 1–4), `lazy.rt` (its lazy searches, on hash chains, levels
   5–10 up to 256 KB, and with binary trees for the exact mode), `rows.rt` (rows of positions with a tag, and the lazy searches
   on them, levels 5–9 over 256 KB), `cheapest.rt` (our own search for the cheapest way to write the
-  next bytes, on rows, levels 11–15, and 10 over 256 KB), `fresh.rt` (new tables), `matches.rt` (the Offset_Value of each match, a repeat offset where it can be; and our own
+  next bytes, on rows, levels 11–16, and 10 over 256 KB), `cuts.rt` (where a block of levels 9–15 is cut into several after its search), `deep.rt` (our own optimal parser, levels 17 and 20–22), `fresh.rt` (new tables, large ones in huge pages), `matches.rt` (the Offset_Value of each match, a repeat offset where it can be; and our own
   search, with a recent offset tried first, then hash chains and lazy matching, now only for levels
   1–4 of inputs of 4 GiB or more), `codes.rt` (the codes of literals lengths, match lengths and offsets),
   `states.rt` (the FSE tables of the encoder, made from the distribution alone, with the proof that
@@ -161,7 +168,7 @@ are in [final.md](final.md); `tests/final.py` made them and `tests/plot.py` the 
   own, unproved, which `sequences.rt` reads once with format's proved `description`), `literals.rt` (the Literals_Section,
   Huffman-coded or raw, with the codes from the tree's weights (`codebook`)), `huffman.rt` (the
   choice of the Huffman tree, unproved), `writer.rt` (the proved word writer). `exact.rt`, `exact_huf.rt` and `exact_fse.rt` are the
-  byte-exact mode (stage 11), with `fast157.rt`, `lazy157.rt`, `opt157.rt`, `ldm157.rt` and `replay.rt` for libzstd 1.5.7's searches, `presplit.rt` and `postsplit.rt` for its shorter blocks, and `renumber.rt` for what it does from 3500 MiB on.
+  byte-exact mode (stage 11), with `fast157.rt`, `lazy157.rt`, `opt157.rt`, `ldm157.rt` and `replay.rt` for libzstd 1.5.7's searches, `presplit.rt` and `postsplit.rt` for its shorter blocks (the latter from level 16 on without `--exact` too), and `renumber.rt` for what it does from 3500 MiB on.
   - `encoder/specs/` — what the functions promise, in terms of format's twins: `Step` (a block),
     `Blocks`, `Executes` and `Ran` (sequences and literals), `Rep` and `recent` (the three recent
     offsets), `Repeats` (a match), `Leads` (an FSE state), `Info` and `Infos` (a state and its
@@ -201,7 +208,7 @@ From `crates/`:
     ../bin/bazel run //zstd/format:format.dev -- --only frame   # fast check, lists open goals
     ../bin/bazel build //zstd/...                    # everything, with proofs
     ./bazel-bin/zstd/decompress/decompress < file.zst > file
-    ./bazel-bin/zstd/compress/compress < file > file.zst     # or -1 to -15; -0 and none mean 3; and --exact=1.4.8 or =1.5.7
+    ./bazel-bin/zstd/compress/compress < file > file.zst     # or -1 to -22; -0 and none mean 3; and --exact=1.4.8 or =1.5.7
     python3 zstd/tests/against_libzstd.py            # --quick, --seed N, --corruptions N, --save DIR
     python3 zstd/tests/exact.py                      # --fuzz N --seed S, --big, --huge, --large, --levels 1,3
     python3 zstd/tests/renumber.py                   # --inputs N --seed S, --often, --wide
@@ -221,7 +228,7 @@ distinct input and a few more (empty, one byte, 128 KiB of zeros and one more by
 reference must decode what it writes to the input; it must exit with 1 into `/dev/full`. The test
 prints the size beside libzstd's level 3: 34.9% of the input against 34.9% today (34.3% after
 stage 7, 34.8% after stage 6, 36.8% after stage 4, 44.0% after stage 3), and then runs `compress`
-at each level, `-0` to `-15`, on the same inputs, with the same checks, beside libzstd's levels.
+at each level, `-0` to `-22`, on the same inputs, with the same checks, beside libzstd's levels.
 
 ## How the decoder reads
 
@@ -236,6 +243,9 @@ start, and then needs its code's bits to be there.
 
 FSE distributions are lists of *values*, each probability plus 1, so that "less than 1" (−1) is 0
 and every value is a natural number. `tables.rt` keeps the RFC's probabilities, −1 included.
+
+The twins read a block's sequences into a list and then execute them. Since 2026-12-25 `sequences::decode` does both in one
+loop, and four Huffman streams are read together; the contracts are the same ones ([phase 14](#phase-14-the-decoders-time)).
 
 ## Where it differs from libzstd 1.4.8
 
@@ -501,8 +511,9 @@ stage 4, the section is made by unproved code and checked by reading it back:
   table, and the two states that take turns are chosen from the last weight back with
   `states.rt`, the state of the weight before the last one reading at least 1 bit, so that the
   decoder stops there. The codes are those that format's `code` and `of_weight` assign: from the
-  lowest weight up, and within a weight from the lowest symbol up. Fewer than 1024 literals get
-  1 stream (Size_Format 0), others 4 with the Jump_Table (Size_Format 2 or 3).
+  lowest weight up, and within a weight from the lowest symbol up. Fewer than 1024 literals got
+  1 stream (Size_Format 0), others 4 with the Jump_Table (Size_Format 2 or 3); since
+  [phase 15](#phase-15-frames-that-decode-faster) 256 literals are enough for 4.
 - **The check** (`literals.rt`, proved): `reads` runs format's own `literals` on the section
   followed by the Sequences_Section, from no tree, and keeps the section only if that gives
   exactly the literals and leaves exactly the Sequences_Section. `literals-free`
@@ -1526,7 +1537,7 @@ What we take more for 4.5 GB is the reading: the buffer of zlib's `cli` crate is
 
 ## Phase 7: levels 5 to 15 on rows
 
-[TUNING.md](TUNING.md) has the figures, every idea tried and what is left. The levels from 5 on, whatever the input's size up to 2^64:
+[TUNING.md](TUNING.md) has the figures, every idea tried and what is left. The levels from 5 on, whatever the input's size up to 2^64 (10 to 14 have other rows since [phase 12](#phase-12-smaller-files-at-levels-9-to-15)):
 
 | Level | Up to 256 KB | Over 256 KB |
 |---|---|---|
@@ -1544,7 +1555,7 @@ The window is at most 2^22 bytes. `skip` is how much dearer the next byte has to
 - **What is proved.** Of the rows only that they keep their size. A distance from them is tested to be at least 1 and within the input and the window, which is all that reading the bytes needs, and each match is counted from its first byte
   (`rows::find`; its contract is `lazy::find`'s). `rows::lazy` is then proved like `lazy::lazy` (`proofs/Rows.antt`), and `cheapest` as before. So `compress_level` has the contract that it had: the frame decodes to the data, and is no longer than `stored_size`.
   Which match is chosen, that the levels are ordered, and the speed are measured, not proved.
-- **Early ends of blocks** (`presplit.rt`, `Matcher::splits`). From level 5, a full block may end at a multiple of 8 KiB where the bytes change, by 1.5.7's sampling for double fast. The header of the block that is split off must fit in what was saved so far
+- **Early ends of blocks** (`presplit.rt`; from level 9 on, [phase 12](#phase-12-smaller-files-at-levels-9-to-15) replaced this). From level 5, a full block may end at a multiple of 8 KiB where the bytes change, by 1.5.7's sampling for double fast. The header of the block that is split off must fit in what was saved so far
   (`out.len() + 3 <= start`), so the bound on the size holds as it did.
 - **`least`** (`lazy.rt`): once a match is found, the next search looks only for those long enough to replace it. The same bytes, a little sooner, in `--exact=1.4.8` too.
 
@@ -1591,6 +1602,90 @@ faults for every 4 KB. `fresh::zeros` (`encoder/src/fresh.rt`) makes a table of 
 - **What it costs**: inputs that touch few pages of their tables, such as one byte repeated, pay for all: up to 2 ms at level 9 and above, up to 0.4 ms below.
 - The bytes are the same at every level and mode.
 
+## Phase 11: levels 16 to 22
+
+`compress_level` and `compress -LEVEL` went up to 15, and only `--exact=1.5.7` had more. The blocks of the new levels are written as the exact mode writes them (`exact.rt`: split after the search, tables and trees of earlier blocks used again), by
+the same proofs: `replay.rt` counts each match of a search again, so that of the searches themselves only the bounds and the end are proved. If one of these checks failed, which would be a bug, the frame would be level 15's.
+
+| Level | Search | Window |
+|---|---|---|
+| 16 | level 15's, `cheapest.rt` | 4 MB |
+| 17 | `deep.rt` on rows of 32 positions, each block once | 8 MB |
+| 18, 19 | libzstd 1.5.7's btultra2 (`opt157.rt`), with 2^4 and 2^5 candidates instead of 2^7 | 8 MB |
+| 20, 21, 22 | `deep.rt` on binary trees with 2^5, 2^6 and 2^7 candidates, each block 2, 2 and 3 times | 32, 64 and 128 MB |
+
+`deep.rt` is an optimal parser of our own. It keeps two cheapest ways to each byte, one that ends with a match and one that ends with a literal, since what may follow differs. It keeps the matches that it has found, so that a block can be searched again with the
+prices that the first search led to.
+
+On the 20 development files of 0.35 to 6 MB, over libzstd 1.5.7's level 16, geometric means over kinds; pinned, best of two rounds (before [huge pages](#phase-13-huge-pages), which took our levels 16, 19 and 22 to 0.82, 0.82 and 0.91 of their time on 8 files):
+
+| Level | Size: ours | libzstd's | Time: ours | libzstd's | `--exact=1.5.7`'s | Our score |
+|---|---|---|---|---|---|---|
+| 15 | 0.988 | 1.019 | 0.41 | 0.49 | – | 0.989 |
+| 16 | 0.981 | 1.000 | 0.45 | 1.00 | 0.88 | 0.986 |
+| 17 | 0.967 | 0.983 | 0.84 | 1.10 | 1.00 | 0.988 |
+| 18 | 0.953 | 0.970 | 1.43 | 1.54 | 1.28 | 0.990 |
+| 19 | 0.9496 | 0.9499 | 1.52 | 2.26 | 1.56 | 0.989 |
+| 20 | 0.9483 | 0.9499 | 2.05 | 2.23 | 1.58 | 0.995 |
+| 21 | 0.9479 | 0.9494 | 2.10 | 2.43 | 1.60 | 0.995 |
+| 22 | 0.9476 | 0.9494 | 2.59 | 2.70 | 1.72 | 0.997 |
+
+The score is over the hull of libzstd's levels 9, 12, 13 and 15 to 22. So levels 16 and 17 fill what was a gap, and 20 to 22 save 0.1 to 0.2% more than `--exact=1.5.7`'s, which is quicker. These files were used to choose the levels. On 78 new ones (`validation4`, one look on 2026-12-25) the scores are 0.990, 0.994, 0.996, 0.995, 0.996, 0.997 and 0.998 at levels 16 to 22, 0.995 on average. Level 16 was measured there with phase 12's search. Phase 15 has changed the output of all these levels since.
+
+- **Memory**: a decoder needs the window, for inputs that are larger, as with libzstd's levels 20 to 22. A decoder that refuses windows over 8 MB, as RFC 8878 allows, refuses these. `compress -22` took 850 MB for an input of 150 MB.
+- **From 4 GiB on**, whose positions the tables of 32 bits don't hold, these levels give the frames of `--exact=1.5.7` at the same level.
+- **`--exact`** without a frame for the level still gives level 15's at most, and says so.
+
+## Phase 12: smaller files at levels 9 to 15
+
+[TUNING.md](TUNING.md) has the figures and what was dropped. Three things changed in the normal mode, no contract of the crate:
+
+- **Blocks are cut after their search** (`cuts.rt`), at levels 9 to 15, in place of the split before it (`presplit.rt`, now for 5 to 8 and the exact mode). The codes of 128 KiB of input are counted by pieces of 4 KiB; then the two
+  neighbours that gain most are joined, again and again, until two blocks seem at least 150 bytes shorter than one wherever they meet. So small inputs and the end of a large one can have several blocks too. The planner's estimates aren't proved.
+  `parts` in `lib.rt` checks each cut, and `proofs/Parts.antt` proves that a block's sequences may be split at any of them, so that the parts decode to the same bytes (`specs.Steps`). If the parts together aren't shorter than a raw block, one is written.
+- **A literal cost 1.2 times its entropy** in `cheapest.rt`'s prices (levels 11 to 16, and 10 over 256 KB), so it looks for more matches; since phase 15 it is 1.1 times and a tenth of a bit.
+- **More rows** at levels 10 to 14, now:
+
+| Level | Rows |
+|---|---|
+| 10 (over 256 KB) | 2^20 positions, 16 to a row, all tried, `skip` 4 bits (level 11's before) |
+| 11, 12, 13 | 2^20 positions, 32 to a row, all tried, `skip` 4, 2 and 1 bits |
+| 14, 15, 16 | as before: 2^20, 2^21 and 2^21 positions, 32 to a row, all tried, `skip` 0 |
+
+## Phase 13: huge pages
+
+The compressor's large buffers and tables, those of 4 MB or more, the input over 256 KB and the output of an input over 2 MB, ask the kernel for pages of 2 MB instead of 4 KB: one fault in place of 512, and fewer misses of the processor's cache of addresses. Rattle's heap asks for them only for
+a mapping of exactly 2 MB, but such a mapping keeps them when it grows, so `roomy` (`format/src/out.rt`) makes a vector of that size and lets it grow while it is empty. Its contract says only that it is empty, so nothing rests on this but time. All levels and modes write the same bytes.
+
+**This isn't an advantage of our algorithms.** libzstd gets much the same with `GLIBC_TUNABLES=glibc.malloc.hugetlb=1`, with no change to its code: on files of 2 to 9 MB, 0.95 to 1.00 of its time at levels 1 to 5, 0.83 at 9, 0.71 at 12, 0.72 at 15, and, beside `--exact=1.5.7`,
+0.68 at 10, 0.59 at 13, 0.73 at 16 and 0.79 at 19 (1 to 4 MB at the last two). If its caller reads the input into such pages too, it is 0.85 at level 1 and 0.61 to 0.89 above. We take 0.88 of plain libzstd's time at level 1 and 0.83 at level 9, so against libzstd with the same pages we are a little behind there. This phase's gain
+should be read as one over libzstd as it comes, not as one over what it can do. It also needs Linux to allow them (`madvise` or `always` in `/sys/kernel/mm/transparent_hugepage/enabled`), and costs memory: 1 to 5 MB more
+at most levels, up to 22 MB on real files at `--exact=1.5.7` 19, and up to 95 MB in place of 9 on one byte repeated. [TUNING.md](TUNING.md) has the figures side by side.
+
+## Phase 14: the decoder's time
+
+`format` and `decompress` have the contracts and twins that they had. Four Huffman streams are decoded together; the output has room after its end, so that copies go 16 bytes at a time (`out.rt`); an FSE state is one word (`packed.rt`), with one test of the bits left for a whole sequence;
+and each sequence is executed as it is read, without a list of them. `decompress` is built for the whole program with a profile, and has its input and output in huge pages. The pages took it from 1.17 to 0.80 of libzstd 1.5.7's time (with `whole_program`), and libzstd with huge pages takes 0.84 of its own.
+
+`format` no longer exports `literals`, `sequences`, `no_tables`, `Sequence` and `Tables`; nothing here used them since the compressor's writers are proved.
+
+## Phase 15: frames that decode faster
+
+The normal mode at all levels; `--exact` keeps its bytes. One score now counts the size, the compression time and the decompression time of libzstd 1.5.7 together ([TUNING.md](TUNING.md) has its definition, the figures and what was dropped). By it phase 12 is in the tree,
+and these are new. No contract changed; what is chosen is unproved as before, and the writers prove whatever is chosen.
+
+- **Four Huffman streams from 256 literals on**, as in libzstd, not from 1,024. `literals.rt` writes them with `exact_huf.rt`'s `streams`, whose proof covers both.
+- **Literals stay raw unless Huffman saves enough** (`literals::least`): with n literals and q sequences in a block, 32 + n/20 · n/(n + 4q) bytes, which is what decoding them is worth. So the literals of pictures, of numbers and of compressed files are often raw.
+- **Raw literals have the shortest header that fits, and literals of one byte again and again are an RLE_Literals_Block**, at levels 1 to 15 too, by `exact_huf.rt`'s `raw` and `single`. This saves a byte or two in few blocks.
+- **A block stays raw unless compressing it saves 1/64 of it and 2 bytes**, libzstd's rule.
+- **Prices**: in `cheapest.rt` a literal costs 1.1 times its entropy and a tenth of a bit, and in `deep.rt` a sequence a bit beyond its codes.
+
+On the development files libzstd takes 0.92 of the time to decompress the frames of levels 1 to 15, and 0.94 at 16 to 22; the sizes are 0.996 and 1.001 with phase 12's part, and 1.001 to 1.002 at levels 1 to 8, which phase 12 doesn't touch. Pictures, genomes and compressed files have most of the gain. Our own `decompress` takes 0.96 to 0.97 of the time, as a whole process on files over 300 KB.
+Some files are 2 to 5% larger (`coastline-110m.float64`, a picture, a packed genome) and decode up to 20 times as fast. These are the files that the choices were made on.
+
+On 80 new files (`validation5`, one look on 2026-12-25) the joint score over libzstd 1.5.7 went from 0.995 to 0.984 at levels 1 to 15 and from 0.995 to 0.992 at 16 to 22. libzstd takes 0.91 of the time that it took for our frames at 1 to 15, and 1.005 of that for its own;
+most of this comes from already compressed files (0.35 to 0.38), databases and tables. Text, source and logs decode as fast as before. At levels 9 to 15 sizes are 1.1% smaller for 3% more time, and genomes, CSV and machine code take it 3 to 7% longer to decompress than before.
+
 ## Notes for later stages
 
 The plan for catching up with libzstd, and for a byte-exact mode, is in [PLAN.md](PLAN.md).
@@ -1598,10 +1693,8 @@ The plan for catching up with libzstd, and for a byte-exact mode, is in [PLAN.md
 - **Literals**: a Treeless_Literals_Block could reuse the tree of the block before, but `Step`
   promises a block from any tree, so it would have to say which tree the blocks before leave, as
   it now does of the recent offsets.
-  The raw header is always 3 bytes, where 1 or 2 would do for fewer than 4096 literals, and a
-  run of one byte could be an RLE_Literals_Block.
 - **Repeat offsets** (stage 7): the search tries one recent offset per position; trying all three
   gained 0.05% for 4–9% more time. (This is about our own search; libzstd's, stage 10, weigh a repeat
   against a longer match.)
-- The decoder's next steps are the prototype's, above.
+- The prototype's steps for the decoder (stage 4) are done since [phase 14](#phase-14-the-decoders-time).
 - `decompress` and `compress` hold all of their input and output in memory, as zlib's do.

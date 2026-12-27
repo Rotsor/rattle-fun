@@ -17,12 +17,15 @@ mod fse;
 mod frame;
 mod huffman;
 mod literals;
+mod out;
+mod packed;
 mod parser;
 mod sequences;
 mod tables;
 mod xxhash;
 
 pub use frame::decode;
+pub use out::roomy;
 pub use xxhash::xxh64;
 
 // For an encoder: the tables of Predefined_Mode, and those of the codes' Baselines and
@@ -31,9 +34,6 @@ pub use fse::Table;
 pub use sequences::predefined_values;
 pub use tables::{LITERALS_LENGTH_BASELINES, LITERALS_LENGTH_BITS, MATCH_LENGTH_BASELINES, MATCH_LENGTH_BITS};
 
-// For an encoder to read back what it writes: an FSE table description, the sequences section,
-// and the literals section
+// For an encoder to read back what it writes: an FSE table description, and the weights of a Huffman tree
 pub use fse::{description, spread};
 pub use huffman::tree_weights;
-pub use literals::literals;
-pub use sequences::{no_tables, sequences, Sequence, Tables};

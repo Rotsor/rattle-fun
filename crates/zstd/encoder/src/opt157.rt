@@ -18,6 +18,7 @@
 use crate::codes::{high_bit, ll_guess, ml_guess, LL_CODES};
 use crate::fast::{count, hash, read32, KEY4};
 use crate::lazy::{hint, low32};
+use crate::fresh::zeros;
 use crate::ldm157::Far;
 use crate::renumber::reduce;
 use crate::rows::{load, store};
@@ -140,8 +141,8 @@ impl Optimal {
         let short_log = if !three { 1 } else if wlog < 17 { wlog } else { 17 };
         Optimal {
             trees: Trees {
-                table: vec![0; 1 << hlog],
-                tree: vec![0; 1 << clog],
+                table: zeros(1 << hlog),
+                tree: zeros(1 << clog),
                 short: vec![0; 1 << short_log],
                 hlog,
                 short_log,

@@ -1,14 +1,34 @@
 from RattleGenerated.Prelude use ThisTarget
 mod Literals {𝓁} ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use ◌-◌
+from Prim.Native.Nat use ◌-◌, ◌≤◌
 use Rattle.format.crate.given {𝓁} as given
-from Rattle.format.specs.Parsing use gather
-from Rattle.format.specs.Huffman use symbol
+from Rattle.format.specs.Words use Decoded, rest
+from native.List use length, take
 from std.Path use ◌≡◌
 
-abbrev pub literals-stream : given.literals-stream-given
-literals-stream = record {
+abbrev pub literals-together : given.literals-together-given
+literals-together = record {
+  fives = λ now.
+      (now.i ≤ length now.args.out4.old)
+      × Decoded now.args.code.now now.i now.args.bits1.old now.b1 now.args.out1.old now.out1.old
+      × Decoded now.args.code.now now.i now.args.bits2.old now.b2 now.args.out2.old now.out2.old
+      × Decoded now.args.code.now now.i now.args.bits3.old now.b3 now.args.out3.old now.out3.old
+      × Decoded now.args.code.now now.i now.args.bits4.old now.b4 now.args.out4.old now.out4.old;
+  fives-measure = λ now. length now.args.out4 - now.i;
+}
+
+abbrev pub literals-finish : given.literals-finish-given
+literals-finish = record {
+  fives = λ now.
+      (now.at ≤ length now.args.out.old)
+      × (length now.out.old ≡ length now.args.out.old)
+      × (rest now.args.code.now (length now.args.out.old - now.at) now.bits (take now.at now.out.old)
+          ≡ rest now.args.code.now (length now.args.out.old - now.args.at) now.args.bits (take now.args.at now.args.out.old));
+  fives-measure = λ now. length now.args.out - now.at;
   symbols = λ now.
-      gather (symbol now.args.code.now) (now.args.count - now.symbols-counter) now.out.old now.bits
-      ≡ gather (symbol now.args.code.now) now.args.count now.args.out.old now.bits-initial;
+      (now.at ≤ length now.args.out.old)
+      × (length now.out.old ≡ length now.args.out.old)
+      × (rest now.args.code.now (length now.args.out.old - now.at) now.bits (take now.at now.out.old)
+          ≡ rest now.args.code.now (length now.args.out.old - now.args.at) now.args.bits (take now.args.at now.args.out.old));
+  symbols-measure = λ now. length now.args.out - now.at;
 }

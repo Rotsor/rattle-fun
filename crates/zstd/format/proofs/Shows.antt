@@ -1,0 +1,301 @@
+-- Words that show a stream's next bits (`specs.Words`), and the symbols that they give.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, ◌⊎◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.format.crate.proofs.Words use
+    byte-bit, drop-below, from_msb-append, length-below, msb-window, padded-take, times-next
+from Rattle.format.specs.Back use below, bit, from_msb, number, peek, skip
+from Rattle.format.specs.Huffman use Code, symbol
+from Rattle.format.specs.Parser use
+    Parser, and_then, lift, next, pure, times, with, if◌then◌else◌, ◌==◌, ◌>>=◌, ◌>>◌, ◌≤?◌
+from Rattle.format.specs.Parsing use and_then-assoc, read, then_gave, yes
+from Rattle.format.specs.Words use Decoded, Put, Rows, Shows, code_width, rest
+from native.Bits use bit_and-two-pow-sub-one, two-pow-pos
+from native.List use
+    drop, drop-drop, get_elem?, get_or, length, length-append, length-drop, length-take_of_le, set,
+    set-eq-take-append-cons-drop, take, take-add, take-append_of_le, take_of_length-le
+from native.Nat use
+    div-add-mod, div-div-eq-div-mul, div-lt_iff_lt-mul, mod-eq_of_lt, mod-lt, mul-add-div, mul-add-mod_self_left,
+    mul-div-mul_right, mul-lt-mul_of_pos_right, pow-add
+from std.Bool use false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- numbers
+
+-- The highest k bits, after a shift by a, are the k bits below the highest a.
+high-parts : (p q K w : ℕ) → 0 < p → 0 < q → 0 < K → (w * q) % (p * K * q) / (p * q) ≡ w / p % K
+high-parts p q K w hp hq hK =
+    let M = p * K in
+    let pos : 0 < M = grind in
+    let c = w / M in
+    let d = w % M in
+    let whole : M * c + d ≡ w = div-add-mod w M in
+    let under : d < M = mod-lt w pos in
+    let spread : w * q ≡ M * q * c + d * q = ap (λ x. x * q) (sym whole) ∙ grind in
+    let small : d * q < M * q = mul-lt-mul_of_pos_right under hq in
+    let left : (w * q) % (M * q) ≡ d * q =
+      ap (λ x. x % (M * q)) spread ∙ mul-add-mod_self_left (M * q) c (d * q) ∙ mod-eq_of_lt small in
+    let split : w ≡ p * (K * c) + d = omega whole in
+    let right : w / p ≡ K * c + d / p = ap (λ x. x / p) split ∙ mul-add-div hp (K * c) d in
+    let low : d / p < K = (div-lt_iff_lt-mul hp).1 (omega under) in
+    ap (λ x. x / (p * q)) left ∙ mul-div-mul_right d p hq
+    ∙ sym (ap (λ x. x % K) right ∙ mul-add-mod_self_left K c (d / p) ∙ mod-eq_of_lt low)
+
+pub high-bits : (w a k : ℕ) → a + k ≤ 64 → w * 2 ^ a % 2 ^ 64 / 2 ^ (64 - k) ≡ w / 2 ^ (64 - (a + k)) % 2 ^ k
+high-bits w a k fits =
+    let s = 64 - (a + k) in
+    let one : s + k + a ≡ 64 = omega in
+    let two : s + a ≡ 64 - k = omega in
+    let whole : 2 ^ 64 ≡ 2 ^ s * 2 ^ k * 2 ^ a =
+      ap (λ n. 2 ^ n) (sym one) ∙ pow-add 2 (s + k) a ∙ ap (λ x. x * 2 ^ a) (pow-add 2 s k) in
+    let part : 2 ^ (64 - k) ≡ 2 ^ s * 2 ^ a = ap (λ n. 2 ^ n) (sym two) ∙ pow-add 2 s a in
+    ap (λ m. w * 2 ^ a % m / 2 ^ (64 - k)) whole ∙ ap (λ m. w * 2 ^ a % (2 ^ s * 2 ^ k * 2 ^ a) / m) part
+    ∙ high-parts (2 ^ s) (2 ^ a) (2 ^ k) w (two-pow-pos s) (two-pow-pos a) (two-pow-pos k)
+
+pub from_msb-high : (h : ℕ) (xs : List ℕ) → from_msb h xs ≡ h * 2 ^ length xs + from_msb 0 xs
+unfolding from_msb
+from_msb-high h [] = omega
+from_msb-high h (x ∷ xs) =
+    from_msb-high (h * 2 + x) xs ∙ omega (from_msb-high (0 * 2 + x) xs, pow-add 2 1 (length xs))
+
+-- ---- taking bits from a word
+
+-- the number in k bits after the first a
+later : (bits : List ℕ) (a k : ℕ) → a + k ≤ length bits
+    → from_msb 0 (take (a + k) bits) ≡ from_msb 0 (take a bits) * 2 ^ k + from_msb 0 (take k (drop a bits))
+later bits a k fits =
+    let short : length (take k (drop a bits)) ≡ k = length-take_of_le k (drop a bits) (omega (length-drop a bits)) in
+    ap (from_msb 0) (take-add a k bits) ∙ from_msb-append 0 (take a bits) (take k (drop a bits))
+    ∙ from_msb-high (from_msb 0 (take a bits)) (take k (drop a bits))
+    ∙ ap (λ n. from_msb 0 (take a bits) * 2 ^ n + from_msb 0 (take k (drop a bits))) short
+
+pub shows-later : (a v w : ℕ) (bits : List ℕ) → a + v ≤ 64 → a + v ≤ length bits → Shows (a + v) w bits
+    → Shows v (w * 2 ^ a % 2 ^ 64) (drop a bits)
+shows-later a v w bits most fits it =
+    (mod-lt _ (two-pow-pos 64), λ k le.
+      let A = from_msb 0 (take a bits) in
+      let B = from_msb 0 (take k (drop a bits)) in
+      let K = 2 ^ k in
+      let both : w / 2 ^ (64 - (a + k)) ≡ A * K + B = it.1 (a + k) omega ∙ later bits a k omega in
+      let high : w / 2 ^ (64 - a) ≡ A = it.1 a omega in
+      let up : 64 - (a + k) + k ≡ 64 - a = omega in
+      let again : w / 2 ^ (64 - (a + k)) / K ≡ A =
+        div-div-eq-div-mul w _ K ∙ ap (λ m. w / m) (sym (pow-add 2 (64 - (a + k)) k) ∙ ap (λ n. 2 ^ n) up) ∙ high in
+      let pos : 0 < K = two-pow-pos k in
+      let whole : K * A + (A * K + B) % K ≡ A * K + B =
+        ap (λ x. K * x + (A * K + B) % K) (sym (ap (λ x. x / K) (sym both) ∙ again)) ∙ div-add-mod (A * K + B) K in
+      let low : (A * K + B) % K ≡ B = omega whole in
+      high-bits w a k omega ∙ ap (λ x. x % K) both ∙ low)
+
+pub shows-less : (u v w : ℕ) (bits : List ℕ) → v ≤ u → Shows u w bits → Shows v w bits
+shows-less u v w bits le it = (it.0, λ k most. it.1 k omega)
+
+-- the 8 bytes that end at the byte of the highest bit that is left, shifted so that this bit is the word's highest
+pub shows-window : (bytes : List ℕ) (left w : ℕ) → 64 ≤ left
+    → ((j : ℕ) → j < 8 → get_or (little_endian 8 w) j 0 ≡ get_or bytes ((left + 7) / 8 - 8 + j) 0)
+    → Shows 57 (w * 2 ^ ((left + 7) / 8 * 8 - left) % 2 ^ 64) (below bytes left)
+shows-window bytes left w many at =
+    let g = (left + 7) / 8 * 8 - left in
+    let start = (left + 7) / 8 - 8 in
+    (mod-lt _ (two-pow-pos 64), λ k le.
+      let sh = 64 - (g + k) in
+      let low = left - k in
+      let place : low ≡ 8 * start + sh = omega in
+      let bits : (i : ℕ) → i < k → bit bytes (low + i) ≡ w / 2 ^ sh / 2 ^ i % 2 =
+        λ i lt.
+          let quot : (low + i) / 8 ≡ start + (sh + i) / 8 = omega in
+          let rem : (low + i) % 8 ≡ (sh + i) % 8 = omega in
+          let dd : w / 2 ^ sh / 2 ^ i ≡ w / 2 ^ (sh + i) =
+            div-div-eq-div-mul w (2 ^ sh) (2 ^ i) ∙ ap (λ d. w / d) (sym (pow-add 2 sh i)) in
+          let b = byte-bit 8 w (sh + i) omega in
+          rw (quot, rem) (sym (ap (λ u. u % 2) dd ∙ b ∙ ap (λ u. u / 2 ^ ((sh + i) % 8) % 2) (at ((sh + i) / 8) omega))) in
+      let back : low + k ≡ left = omega in
+      let window = msb-window bytes (w / 2 ^ sh) low k 0 bits in
+      high-bits w g k omega ∙ sym (rw back at window ∙ omega))
+
+pub number-shown : (k : ℕ) (bits : List ℕ) → k ≤ length bits → number k bits ≡ some (from_msb 0 (take k bits), drop k bits)
+unfolding number and_then
+number-shown k bits fits = rw (times-next k bits fits) refl
+
+-- ---- symbols
+
+mod _ where
+  unfolding and_then skip
+
+  -- The word's highest bits find the row of the next symbol and its width.
+  pub symbol-shown : (c : Code) (rows : List ℕ) (v w : ℕ) (bits : List ℕ) {row : ℕ}
+      → Rows c rows → Shows (11 + v) w bits → 11 + v ≤ 57 → 11 + v ≤ length bits
+      → row ≡ get_or rows (w / 2 ^ (64 - c.0)) 0
+      → (row % 64 ≤ 11) × (row % 256 ≡ row % 64)
+        × (symbol c bits ≡ some (row / 256, drop (row % 64) bits))
+        × Shows v (w * 2 ^ (row % 64) % 2 ^ 64) (drop (row % 64) bits)
+        × (v ≤ length (drop (row % 64) bits))
+  symbol-shown c rows v w bits {row} fine it most fits row-is =
+      let at = w / 2 ^ (64 - c.0) in
+      let full : 64 - c.0 + c.0 ≡ 64 = omega (fine.0, fine.1) in
+      let up : 2 ^ (64 - c.0) * 2 ^ c.0 ≡ 2 ^ 64 =
+        sym (pow-add 2 (64 - c.0) c.0) ∙ ap (λ n. 2 ^ n) full in
+      let below-size : at < 2 ^ c.0 = (div-lt_iff_lt-mul (two-pow-pos (64 - c.0))).1 (omega (up, it.0)) in
+      let said = fine.3 at below-size in
+      let s = get_or c.2 at 0 in
+      let wd = code_width c at in
+      let is : row ≡ s * 256 + wd = row-is ∙ said.0 in
+      let m64 : row % 64 ≡ wd = omega (is, said.1) in
+      let m256 : row % 256 ≡ wd = omega (is, said.1) in
+      let sym-is : row / 256 ≡ s = omega (is, said.1) in
+      let looks : peek c.0 bits ≡ at =
+        ap (from_msb 0) (padded-take c.0 bits (omega fine.1)) ∙ sym (it.1 c.0 (omega fine.1)) in
+      let enough : (wd ≤? length bits) ≡ true = grind (said.1, fits) in
+      (omega (m64, said.1), m256 ∙ sym m64,
+       rw (looks, m64, sym-is, yes {X = Option (Unit {0} × List ℕ)} {x = some (tt, drop wd bits)} {y = none} enough) refl,
+       rw m64 (shows-later wd v w bits (omega said.1) (omega said.1) (shows-less (11 + v) (wd + v) w bits (omega said.1) it)),
+       rw m64 (omega (length-drop wd bits, said.1)))
+
+-- ---- several symbols
+
+mod _ {p : Parser ℕ} where
+  unfolding times and_then
+
+  pub times-more : (n : ℕ) {bits left last : List ℕ} {s : ℕ} {ss : List ℕ}
+      → p bits ≡ some (s, left) → times n p left ≡ some (ss, last) → times (suc n) p bits ≡ some (s ∷ ss, last)
+  times-more n one more = rw (one, more) refl
+
+  pub times-split : (n m : ℕ) {bits left : List ℕ} {ss : List ℕ} {X : Type 0} (K : List ℕ → List ℕ → Option X)
+      → times n p bits ≡ some (ss, left)
+      → and_then (times (n + m) p bits) K ≡ and_then (times m p left) (λ ts r. K (ss ++ ts) r)
+  times-split zero m {bits} {left} {ss} K is =
+      let e1 : [] ≡ ss = cc in
+      let e2 : bits ≡ left = cc in
+      let z : 0 + m ≡ m = omega in
+      rw (z, ← e1, ← e2) refl
+  times-split (suc n) m {bits} {left} {ss} {X} K is =
+      let up : suc n + m ≡ suc (n + m) = omega in
+      rw up (split-by (λ K2 b l2 rs one. times-split n m K2 one) (p bits) refl)
+    where
+      split-by : (again : (K2 : List ℕ → List ℕ → Option X) (b l2 rs : List ℕ) → times n p b ≡ some (rs, l2)
+              → and_then (times (n + m) p b) K2 ≡ and_then (times m p l2) (λ ts r. K2 (rs ++ ts) r))
+          → (d : Option (ℕ × List ℕ)) → p bits ≡ d
+          → and_then (times (suc (n + m)) p bits) K ≡ and_then (times m p left) (λ ts r. K (ss ++ ts) r)
+      split-by again none e = absurd (cc (rw e at is))
+      split-by again (some (s, b)) e =
+          let (rs, left2, one, two) = then_gave (times n p b) _ _ (rw e at is) in
+          let e3 : s ∷ rs ≡ ss = cc in
+          let e4 : left2 ≡ left = cc in
+          rw e (and_then-assoc (times (n + m) p b) (λ xs. pure (s ∷ xs)) K
+            ∙ again (λ xs r. K (s ∷ xs) r) b left2 rs one
+            ∙ rw (← e3, ← e4) refl)
+
+  pub times-and : (n m : ℕ) {bits left last : List ℕ} {ss ts : List ℕ}
+      → times n p bits ≡ some (ss, left) → times m p left ≡ some (ts, last)
+      → times (n + m) p bits ≡ some (ss ++ ts, last)
+  times-and n m {bits} one two =
+      sym (all (times (n + m) p bits)) ∙ times-split n m (λ xs r. some (xs, r)) one ∙ rw two refl
+    where
+      all : (d : Option (List ℕ × List ℕ)) → and_then d (λ xs r. some (xs, r)) ≡ d
+      all none = refl
+      all (some _) = refl
+
+-- ---- a place in the output
+
+pub put-length : {at : ℕ} {items out new : List ℕ} → at + length items ≤ length out → Put at items out new
+    → length new ≡ length out
+put-length {at} {items} {out} fits is =
+    ap length is
+    ∙ omega (length-append (take at out ++ items) (drop (at + length items) out),
+        length-append (take at out) items, length-take_of_le at out omega,
+        length-drop (at + length items) out)
+
+pub put-take : {at : ℕ} {items out new : List ℕ} → at + length items ≤ length out → Put at items out new
+    → take (at + length items) new ≡ take at out ++ items
+put-take {at} {items} {out} fits is =
+    let front : length (take at out ++ items) ≡ at + length items =
+      omega (length-append (take at out) items, length-take_of_le at out omega) in
+    ap (take (at + length items)) is
+    ∙ take-append_of_le _ (take at out ++ items) _ (omega front)
+    ∙ take_of_length-le _ (omega front)
+
+pub put-one : (at v : ℕ) (out : List ℕ) → at < length out → Put at [ v ] out (set out at v)
+put-one at v out lt =
+    let next : suc at ≡ at + 1 = omega in
+    set-eq-take-append-cons-drop out at v lt 
+    ∙ ap (λ n. take at out ++ v ∷ drop n out) next ∙ sym (append_assoc (take at out) [ v ] (drop (at + 1) out))
+
+-- ---- the symbols that are left of a stream
+
+mod _ (c : Code) where
+  pub rest-more : (n m : ℕ) {bits left before ss : List ℕ} → times n (symbol c) bits ≡ some (ss, left)
+      → rest c (n + m) bits before ≡ rest c m left (before ++ ss)
+  rest-more n m {bits} {left} {before} {ss} is =
+      times-split n m (λ xs r. if length r == 0 then some (before ++ xs) else none) is
+      ∙ ap (λ (F : List ℕ → List ℕ → Option (List ℕ)). and_then (times m (symbol c) left) F)
+          (fun_ext λ xs. fun_ext λ r.
+            ap (λ l. if length r == 0 then some l else none) (sym (append_assoc before ss xs)))
+
+  mod _ where
+    unfolding times and_then
+
+    pub rest-fails : (n : ℕ) {bits before : List ℕ} → symbol c bits ≡ none → rest c (suc n) bits before ≡ none
+    rest-fails n is = rw is refl
+
+    pub times-single : {bits left : List ℕ} {s : ℕ} → symbol c bits ≡ some (s, left)
+        → times 1 (symbol c) bits ≡ some ([ s ], left)
+    times-single is = rw is refl
+
+    pub rest-none : (bits before : List ℕ) → rest c 0 bits before ≡ (if length bits == 0 then some before else none)
+    rest-none bits before = ap (λ l. if length bits == 0 then some l else none) (append-nil before)
+
+    pub decoded-start : (bits out : List ℕ) → Decoded c 0 bits bits out out
+    decoded-start bits out = (refl, refl)
+
+  -- further into a stream, and into the output
+  pub rest-put : (at k N : ℕ) {bits left out new ss : List ℕ}
+      → times k (symbol c) bits ≡ some (ss, left) → length ss ≡ k → at + k ≤ N → length out ≡ N → Put at ss out new
+      → rest c (N - at) bits (take at out) ≡ rest c (N - (at + k)) left (take (at + k) new)
+  rest-put at k N {bits} {left} {out} {new} {ss} is len fits out-len put =
+      let split : N - at ≡ k + (N - (at + k)) = omega in
+      let shown = rw len at (put-take {at = at} {items = ss} (omega (len, out-len)) put) in
+      ap (λ n. rest c n bits (take at out)) split ∙ rest-more k (N - (at + k)) is
+      ∙ ap (rest c (N - (at + k)) left) (sym shown)
+
+  pub decoded-more : (n k : ℕ) {bits left last out mid new ss : List ℕ}
+      → Decoded c n bits left out mid
+      → times k (symbol c) left ≡ some (ss, last) → length ss ≡ k → n + k ≤ length out → Put n ss mid new
+      → Decoded c (n + k) bits last out new
+  decoded-more n k {last = last} {out = out} {mid = mid} {ss = ss} before is len fits put =
+      let room : n + length ss ≤ length mid = omega (len, before.0) in
+      let shown = rw len at (put-take {at = n} {items = ss} room put) in
+      (put-length room put ∙ before.0, times-and n k before.1 is ∙ ap (λ l. some (l, last)) (sym shown))
+
+  -- after the first n symbols, the rest gives the whole stream
+  pub decoded-rest : (n : ℕ) {bits left out new : List ℕ} → n ≤ length out → Decoded c n bits left out new
+      → rest c (length new - n) left (take n new) ≡ rest c (length out) bits []
+  decoded-rest n {bits} {left} {out} {new} fits it =
+      let split : length out ≡ n + (length new - n) = omega (it.0, fits) in
+      sym (ap (λ m. rest c m bits []) split ∙ rest-more n (length new - n) {before = []} it.1)
+
+-- ---- a row's symbol, as the loop reads it
+
+pub shown-step : (c : Code) (rows : List ℕ) (shift v w : ℕ) (bits : List ℕ) {row after : ℕ}
+    → Rows c rows → shift ≡ 64 - c.0 → 11 + v ≤ 57 → 11 + v ≤ length bits → Shows (11 + v) w bits
+    → get_elem? rows (w / 2 ^ shift) ≡ some row
+    → after ≡ w * 2 ^ bit_and row 63 % 2 ^ 64
+    → (row % 64 ≤ 11) × (row % 256 ≡ row % 64)
+      × (symbol c bits ≡ some (row / 256, drop (row % 64) bits))
+      × Shows v after (drop (row % 64) bits)
+      × (v ≤ length (drop (row % 64) bits))
+shown-step c rows shift v w bits {row} {after} fine is most fits it at next =
+    let row-is = rw is at (read rows (w / 2 ^ shift) at) in
+    let (small, same, one, more, left) = symbol-shown c rows v w bits fine it most fits row-is in
+    let mask : after ≡ w * 2 ^ (row % 64) % 2 ^ 64 =
+      next ∙ ap (λ n. w * 2 ^ n % 2 ^ 64) (bit_and-two-pow-sub-one 6 row) in
+    (small, same, one, rw mask more, left)
+
+pub shown-inside : (c : Code) (rows : List ℕ) (shift v w : ℕ) (bits : List ℕ)
+    → Rows c rows → shift ≡ 64 - c.0 → Shows v w bits → w / 2 ^ shift < length rows
+shown-inside c rows shift v w bits fine is it =
+    let full : 64 - c.0 + c.0 ≡ 64 = omega (fine.0, fine.1) in
+    let up : 2 ^ (64 - c.0) * 2 ^ c.0 ≡ 2 ^ 64 = sym (pow-add 2 (64 - c.0) c.0) ∙ ap (λ n. 2 ^ n) full in
+    rw (is, fine.2) ((div-lt_iff_lt-mul (two-pow-pos (64 - c.0))).1 (omega (up, it.0)))

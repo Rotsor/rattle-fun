@@ -1,0 +1,88 @@
+//! FSE tables with all that a sequence takes from a state in one word, so that a stream with enough bits left gives a sequence and
+//! the next states from one to three of its words.
+
+use crate::back::BackBits;
+use crate::fse::Table;
+use crate::sequences::{Sequence, States};
+
+ghost { use Rattle.format.specs.Words as twin };
+
+/// Each state's row in one word: the base of its code's value in 32 bits, how many bits add to it in 5, how many bits add to the
+/// next state in 5, and the state that they add to in the rest
+pub fn rows(table: &Table, bases: &[usize], extras: &[usize]) -> Vec<u64>
+    requires { (table.now.0 ≤ 9) × twin.Coded table.now bases.now extras.now }
+    ensures { twin.Packed table.now bases.now extras.now result }
+{
+    let size = 1usize << table.log();
+    let mut rows = Vec::with_capacity(size);
+    'states: for state in 0..size {
+        let (symbol, bits, baseline) = table.entry(state);
+        rows.push(bases[symbol] as u64 + ((extras[symbol] as u64) << 32) + ((bits as u64) << 37) + ((baseline as u64) << 42));
+    }
+    rows
+}
+
+/// The highest `k` bits
+#[inline(always)]
+fn top(word: u64, k: u64) -> u64
+    requires { k ≤ 63 }
+    ensures { result ≡ word / 2 ^ (64 - k) }
+{
+    word >> 1 >> (63 - k as u32)
+}
+
+/// The sequence of three rows, and a word with the bits after it, of which there are enough for the next states
+#[inline(always)]
+pub fn values(bits: &mut BackBits, ll: u64, of: u64, ml: u64) -> (Sequence, u64)
+    requires { (128 ≤ length bits.old) × (ll / 2 ^ 32 % 32 ≤ 16) × (ml / 2 ^ 32 % 32 ≤ 16) }
+    ensures { twin.Values ll of ml bits.old bits.new result.0 × twin.Shows 26 result.1 bits.new }
+{
+    let l = (ll >> 32) % 32;
+    let o = (of >> 32) % 32;
+    let m = (ml >> 32) % 32;
+    let first = bits.window();
+    let offset_value = of % (1 << 32) + top(first, o);
+    let second = first << (o as u32);
+    let match_length = ml % (1 << 32) + top(second, m);
+    let base = ll % (1 << 32);
+    if o + m + l > 31 {
+        bits.drop((o + m) as usize);
+        let literals_length = base + top(bits.window(), l);
+        bits.drop(l as usize);
+        return (
+            Sequence {
+                literals_length: literals_length as usize, offset_value: offset_value as usize, match_length: match_length as usize,
+            },
+            bits.window(),
+        );
+    }
+    let third = second << (m as u32);
+    let literals_length = base + top(third, l);
+    bits.drop((o + m + l) as usize);
+    (
+        Sequence {
+            literals_length: literals_length as usize, offset_value: offset_value as usize, match_length: match_length as usize,
+        },
+        third << (l as u32),
+    )
+}
+
+/// The states after those of three rows, from a word with the stream's next bits
+#[inline(always)]
+pub fn nexts(bits: &mut BackBits, word: u64, ll: u64, of: u64, ml: u64) -> States
+    requires {
+        (26 ≤ length bits.old) × twin.Shows 26 word bits.old
+        × (ll / 2 ^ 37 % 32 ≤ 9) × (of / 2 ^ 37 % 32 ≤ 8) × (ml / 2 ^ 37 % 32 ≤ 9)
+    }
+    ensures { twin.Nexts ll of ml bits.old bits.new result }
+{
+    let a = (ll >> 37) % 32;
+    let b = (ml >> 37) % 32;
+    let c = (of >> 37) % 32;
+    let literals_length = (ll >> 42) + top(word, a);
+    let second = word << (a as u32);
+    let match_length = (ml >> 42) + top(second, b);
+    let offset = (of >> 42) + top(second << (b as u32), c);
+    bits.drop((a + b + c) as usize);
+    States { literals_length: literals_length as usize, offset: offset as usize, match_length: match_length as usize }
+}

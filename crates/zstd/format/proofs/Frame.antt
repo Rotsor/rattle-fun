@@ -22,11 +22,22 @@ from Rattle.format.specs.Parser use
 from Rattle.format.specs.Xxhash use xxh64
 from Rattle.format.types use frame-MAGIC_NUMBER, frame-SKIPPABLE
 from RattleLanguage.Target use address_space
-from native.List use drop, get_elem?, get_or, length, replicate
+from native.List use drop, get_elem?, get_or, length, length-take, replicate, take
 from std.Bool use Bool, false, true
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+min-le : (a b : ℕ) → min a b ≤ a
+min-le a b = grind
+
+taken-length : {n : ℕ} {input found rest : List ℕ} → bytes n input ≡ some (found, rest) → length found ≤ n
+unfolding bytes if◌then◌else◌
+taken-length {n} {input} {found} is = go (n ≤? length input) is
+  where
+    go : (c : Bool) {rest : List ℕ} → if◌then◌else◌ {X = Option (List ℕ × List ℕ)} c (some (take n input, drop n input)) none ≡ some (found, rest) → length found ≤ n
+    go true h = let front : take n input ≡ found = cc in rw (← front, length-take n input) (min-le n (length input))
+    go false h = absurd cc
 
 -- ---- Window_Size
 
@@ -883,16 +894,6 @@ mod _ where
       let gone = loop-fails _ inv {rest = known.args.input.new.now} (block-fails-3 r now _ _ h n3 fits none_ct) in
       rw (whole, ← gone) refl
 
-  pub frame-frame-copies-preserved : needs.frame-frame-copies-preserved-goal
-  frame-frame-copies-preserved known =
-      let next : (known.copies.copies-counter + 1) % address_space known.target ≡ suc known.copies.copies-counter =
-        rw known.wide_words.address_space (omega (known.copies-test.is, known.ranges-copies.copies-counter,
-          rw known.wide_words.address_space at known.ranges-copies.copies-counter)) in
-      rw (next, known.push.ensures.value, known.copies.invariant) 
-        (append_assoc known.blocks.out (replicate known.copies.copies-counter known.in_ok-byte.field-0)
-            [ known.in_ok-byte.field-0 ]
-          ∙ ap (λ t. known.blocks.out ++ t) (replicate-snoc known.copies.copies-counter known.in_ok-byte.field-0))
-
   pub frame-frame-blocks-preserved : needs.frame-frame-blocks-preserved-goal
   frame-frame-blocks-preserved known =
       let input0 = known.args.input.old.now in
@@ -969,7 +970,7 @@ mod _ where
           | inl way ↦
               let c0 : (h / 2 % 4 == 0) ≡ true = grind (rw kind at way.if-block_type-eq0.is) in
               let took = rw size_is at (gave way.take.ensures.value (ap seen way.in_ok-take.is)) in
-              let out1 = equal_appends way.extend_from_slice.ensures.value in
+              let out1 = way.extend.ensures.value in
               rw (c0, took, way.state-is, way.out-is, out1, way.input-is) refl
           | inr way ↦
               let c0 : (h / 2 % 4 == 0) ≡ false = grind (rw kind at way.if-block_type-eq0.is) in
@@ -977,10 +978,9 @@ mod _ where
                 | inl w1 ↦
                     let c1 : (h / 2 % 4 == 1) ≡ true = grind (rw kind at w1.if-block_type-eq1.is) in
                     let b = gave w1.next-byte.ensures.value w1.in_ok-byte.is in
-                    let count : w1.copies.copies-counter ≡ h / 2 ^ 3 =
-                      omega (w1.copies-test.is, w1.copies.is-between, size_is) in
+                    let filled = rw size_is at w1.fill.ensures.value in
                     rw (c0, c1, b, way.state-is, way.out-is, way.input-is, w1.state-is, w1.out-is, w1.input-is,
-                        w1.copies.invariant, count) refl
+                        filled) refl
                 | inr w1 ↦
                     let c1 : (h / 2 % 4 == 1) ≡ false = grind (rw kind at w1.if-block_type-eq1.is) in
                     let c2 : (h / 2 % 4 == 2) ≡ true = grind (rw kind at w1.if-block_type-eq2.is) in
@@ -1073,7 +1073,7 @@ mod _ where
           | inl way ↦
               let c0 : (h / 2 % 4 == 0) ≡ true = grind (rw kind at way.if-block_type-eq0.is) in
               let took = rw size_is at (gave way.take.ensures.value (ap seen way.in_ok-take.is)) in
-              let out1 = equal_appends way.extend_from_slice.ensures.value in
+              let out1 = way.extend.ensures.value in
               rw (c0, took, way.state-is, way.out-is, out1, way.input-is) refl
           | inr way ↦
               let c0 : (h / 2 % 4 == 0) ≡ false = grind (rw kind at way.if-block_type-eq0.is) in
@@ -1081,10 +1081,9 @@ mod _ where
                 | inl w1 ↦
                     let c1 : (h / 2 % 4 == 1) ≡ true = grind (rw kind at w1.if-block_type-eq1.is) in
                     let b = gave w1.next-byte.ensures.value w1.in_ok-byte.is in
-                    let count : w1.copies.copies-counter ≡ h / 2 ^ 3 =
-                      omega (w1.copies-test.is, w1.copies.is-between, size_is) in
+                    let filled = rw size_is at w1.fill.ensures.value in
                     rw (c0, c1, b, way.state-is, way.out-is, way.input-is, w1.state-is, w1.out-is, w1.input-is,
-                        w1.copies.invariant, count) refl
+                        filled) refl
                 | inr w1 ↦
                     let c1 : (h / 2 % 4 == 1) ≡ false = grind (rw kind at w1.if-block_type-eq1.is) in
                     let c2 : (h / 2 % 4 == 2) ≡ true = grind (rw kind at w1.if-block_type-eq2.is) in
@@ -1177,7 +1176,7 @@ mod _ where
           | inl way ↦
               let c0 : (h / 2 % 4 == 0) ≡ true = grind (rw kind at way.if-block_type-eq0.is) in
               let took = rw size_is at (gave way.take.ensures.value (ap seen way.in_ok-take.is)) in
-              let out1 = equal_appends way.extend_from_slice.ensures.value in
+              let out1 = way.extend.ensures.value in
               rw (c0, took, way.state-is, way.out-is, out1, way.input-is) refl
           | inr way ↦
               let c0 : (h / 2 % 4 == 0) ≡ false = grind (rw kind at way.if-block_type-eq0.is) in
@@ -1185,10 +1184,9 @@ mod _ where
                 | inl w1 ↦
                     let c1 : (h / 2 % 4 == 1) ≡ true = grind (rw kind at w1.if-block_type-eq1.is) in
                     let b = gave w1.next-byte.ensures.value w1.in_ok-byte.is in
-                    let count : w1.copies.copies-counter ≡ h / 2 ^ 3 =
-                      omega (w1.copies-test.is, w1.copies.is-between, size_is) in
+                    let filled = rw size_is at w1.fill.ensures.value in
                     rw (c0, c1, b, way.state-is, way.out-is, way.input-is, w1.state-is, w1.out-is, w1.input-is,
-                        w1.copies.invariant, count) refl
+                        filled) refl
                 | inr w1 ↦
                     let c1 : (h / 2 % 4 == 1) ≡ false = grind (rw kind at w1.if-block_type-eq1.is) in
                     let c2 : (h / 2 % 4 == 2) ≡ true = grind (rw kind at w1.if-block_type-eq2.is) in
@@ -1209,7 +1207,7 @@ mod _ where
       let whole2 : frame input0 ≡ frame_end d size after i6 =
         whole ∙ ap (λ o. and_then o (frame_end d size)) (sym ends) in
       let fpos : (0 <? field_size d) ≡ true = rw fs_eq (grind known.if-field_size-gt0.is) in
-      let bad = rw (known.len.ensures.value, ← cs_eq) at
+      let bad = rw (known.len.ensures.value, known.finish-out.ensures.value, ← cs_eq) at
         (refused known.require-then-field_size-gt0.ensures.value known.in_err-require-4.is) in
       rw (whole2, fpos, bad) refl
 
@@ -1289,7 +1287,7 @@ mod _ where
           | inl way ↦
               let c0 : (h / 2 % 4 == 0) ≡ true = grind (rw kind at way.if-block_type-eq0.is) in
               let took = rw size_is at (gave way.take.ensures.value (ap seen way.in_ok-take.is)) in
-              let out1 = equal_appends way.extend_from_slice.ensures.value in
+              let out1 = way.extend.ensures.value in
               rw (c0, took, way.state-is, way.out-is, out1, way.input-is) refl
           | inr way ↦
               let c0 : (h / 2 % 4 == 0) ≡ false = grind (rw kind at way.if-block_type-eq0.is) in
@@ -1297,10 +1295,9 @@ mod _ where
                 | inl w1 ↦
                     let c1 : (h / 2 % 4 == 1) ≡ true = grind (rw kind at w1.if-block_type-eq1.is) in
                     let b = gave w1.next-byte.ensures.value w1.in_ok-byte.is in
-                    let count : w1.copies.copies-counter ≡ h / 2 ^ 3 =
-                      omega (w1.copies-test.is, w1.copies.is-between, size_is) in
+                    let filled = rw size_is at w1.fill.ensures.value in
                     rw (c0, c1, b, way.state-is, way.out-is, way.input-is, w1.state-is, w1.out-is, w1.input-is,
-                        w1.copies.invariant, count) refl
+                        filled) refl
                 | inr w1 ↦
                     let c1 : (h / 2 % 4 == 1) ≡ false = grind (rw kind at w1.if-block_type-eq1.is) in
                     let c2 : (h / 2 % 4 == 2) ≡ true = grind (rw kind at w1.if-block_type-eq2.is) in
@@ -1325,7 +1322,7 @@ mod _ where
         elim known.if-field_size-gt0.branch [
           | inl way ↦
               let fpos : (0 <? field_size d) ≡ true = rw fs_eq (grind way.if-field_size-gt0.is) in
-              let good = rw (way.len.ensures.value, ← cs_eq) at
+              let good = rw (way.len.ensures.value, known.finish-out.ensures.value, ← cs_eq) at
                 (held way.require-then-field_size-gt0.ensures.value way.in_ok-require-4.is) in
               rw (fpos, good) refl
           | inr way ↦
@@ -1414,7 +1411,7 @@ mod _ where
           | inl way ↦
               let c0 : (h / 2 % 4 == 0) ≡ true = grind (rw kind at way.if-block_type-eq0.is) in
               let took = rw size_is at (gave way.take.ensures.value (ap seen way.in_ok-take.is)) in
-              let out1 = equal_appends way.extend_from_slice.ensures.value in
+              let out1 = way.extend.ensures.value in
               rw (c0, took, way.state-is, way.out-is, out1, way.input-is) refl
           | inr way ↦
               let c0 : (h / 2 % 4 == 0) ≡ false = grind (rw kind at way.if-block_type-eq0.is) in
@@ -1422,10 +1419,9 @@ mod _ where
                 | inl w1 ↦
                     let c1 : (h / 2 % 4 == 1) ≡ true = grind (rw kind at w1.if-block_type-eq1.is) in
                     let b = gave w1.next-byte.ensures.value w1.in_ok-byte.is in
-                    let count : w1.copies.copies-counter ≡ h / 2 ^ 3 =
-                      omega (w1.copies-test.is, w1.copies.is-between, size_is) in
+                    let filled = rw size_is at w1.fill.ensures.value in
                     rw (c0, c1, b, way.state-is, way.out-is, way.input-is, w1.state-is, w1.out-is, w1.input-is,
-                        w1.copies.invariant, count) refl
+                        filled) refl
                 | inr w1 ↦
                     let c1 : (h / 2 % 4 == 1) ≡ false = grind (rw kind at w1.if-block_type-eq1.is) in
                     let c2 : (h / 2 % 4 == 2) ≡ true = grind (rw kind at w1.if-block_type-eq2.is) in
@@ -1450,7 +1446,7 @@ mod _ where
         elim known.if-field_size-gt0.branch [
           | inl way ↦
               let fpos : (0 <? field_size d) ≡ true = rw fs_eq (grind way.if-field_size-gt0.is) in
-              let good = rw (way.len.ensures.value, ← cs_eq) at
+              let good = rw (way.len.ensures.value, known.finish-out.ensures.value, ← cs_eq) at
                 (held way.require-then-field_size-gt0.ensures.value way.in_ok-require-4.is) in
               rw (fpos, good) refl
           | inr way ↦
@@ -1461,7 +1457,7 @@ mod _ where
         rw known.descriptor.is at (known.has_checksum.is ∙ bit1 (known.descriptor.result / 2 ^ 2)) in
       let hc : (d / 2 ^ 2 % 2 == 1) ≡ true = grind (rw hc_is at known.if-has_checksum-eq1.is) in
       let n4 = gave known.number-then-has_checksum-eq1.ensures.twin known.in_ok-number-2.is in
-      let bad = rw (low32 known.xxh64.result, known.xxh64.ensures.value, known.deref.ensures.value) at
+      let bad = rw (low32 known.xxh64.result, known.xxh64.ensures.value, known.deref.ensures.value, known.finish-out.ensures.value) at
         (refused known.require-then-has_checksum-eq1.ensures.value known.in_err-require-5.is) in
       rw (whole2, sizes, hc, n4, bad) refl
 
@@ -1541,7 +1537,7 @@ mod _ where
           | inl way ↦
               let c0 : (h / 2 % 4 == 0) ≡ true = grind (rw kind at way.if-block_type-eq0.is) in
               let took = rw size_is at (gave way.take.ensures.value (ap seen way.in_ok-take.is)) in
-              let out1 = equal_appends way.extend_from_slice.ensures.value in
+              let out1 = way.extend.ensures.value in
               rw (c0, took, way.state-is, way.out-is, out1, way.input-is) refl
           | inr way ↦
               let c0 : (h / 2 % 4 == 0) ≡ false = grind (rw kind at way.if-block_type-eq0.is) in
@@ -1549,10 +1545,9 @@ mod _ where
                 | inl w1 ↦
                     let c1 : (h / 2 % 4 == 1) ≡ true = grind (rw kind at w1.if-block_type-eq1.is) in
                     let b = gave w1.next-byte.ensures.value w1.in_ok-byte.is in
-                    let count : w1.copies.copies-counter ≡ h / 2 ^ 3 =
-                      omega (w1.copies-test.is, w1.copies.is-between, size_is) in
+                    let filled = rw size_is at w1.fill.ensures.value in
                     rw (c0, c1, b, way.state-is, way.out-is, way.input-is, w1.state-is, w1.out-is, w1.input-is,
-                        w1.copies.invariant, count) refl
+                        filled) refl
                 | inr w1 ↦
                     let c1 : (h / 2 % 4 == 1) ≡ false = grind (rw kind at w1.if-block_type-eq1.is) in
                     let c2 : (h / 2 % 4 == 2) ≡ true = grind (rw kind at w1.if-block_type-eq2.is) in
@@ -1577,7 +1572,7 @@ mod _ where
         elim known.if-field_size-gt0.branch [
           | inl way ↦
               let fpos : (0 <? field_size d) ≡ true = rw fs_eq (grind way.if-field_size-gt0.is) in
-              let good = rw (way.len.ensures.value, ← cs_eq) at
+              let good = rw (way.len.ensures.value, known.finish-out.ensures.value, ← cs_eq) at
                 (held way.require-then-field_size-gt0.ensures.value way.in_ok-require-4.is) in
               rw (fpos, good) refl
           | inr way ↦
@@ -1590,17 +1585,31 @@ mod _ where
         | inl way ↦
             let hc : (d / 2 ^ 2 % 2 == 1) ≡ true = grind (rw hc_is at way.if-has_checksum-eq1.is) in
             let n4 = gave way.number-then-has_checksum-eq1.ensures.twin way.in_ok-number-2.is in
-            let good = rw (low32 way.xxh64.result, way.xxh64.ensures.value, way.deref.ensures.value) at
+            let good = rw (low32 way.xxh64.result, way.xxh64.ensures.value, way.deref.ensures.value, known.finish-out.ensures.value) at
               (held way.require-then-has_checksum-eq1.ensures.value way.in_ok-require-5.is) in
-            rw (whole2, sizes, hc, n4, good) refl
+            rw (whole2, sizes, hc, n4, good, known.finish-out.ensures.value) refl
         | inr way ↦
             let hc : (d / 2 ^ 2 % 2 == 1) ≡ false = grind (rw hc_is at way.if-has_checksum-eq1.is) in
-            rw (whole2, sizes, hc, way.end-input) refl
+            rw (whole2, sizes, hc, way.end-input, known.finish-out.ensures.value) refl
       ]
 
-pub frame-frame-copies-init : needs.frame-frame-copies-init-goal
-unfolding replicate
-frame-frame-copies-init known = sym (append-nil known.blocks.out)
+pub frame-frame-extend-requires : needs.frame-frame-extend-requires-goal
+frame-frame-extend-requires known =
+    let took = gave known.take.ensures.value (ap seen known.in_ok-take.is) in
+    let len = taken-length took in
+    let fits = held known.require-3.ensures.value known.in_ok-require-3.is in
+    let le : known.block_size.result ≤ known.min-room.result = grind fits in
+    let small : known.min-room.result ≤ 131072 =
+      rw (known.min-room.ensures.value, known.wide_words.address_space) (grind) in
+    omega (len, le, small)
+
+pub frame-frame-fill-requires : needs.frame-frame-fill-requires-goal
+frame-frame-fill-requires known =
+    let fits = held known.require-3.ensures.value known.in_ok-require-3.is in
+    let le : known.block_size.result ≤ known.min-room.result = grind fits in
+    let small : known.min-room.result ≤ 131072 =
+      rw (known.min-room.ensures.value, known.wide_words.address_space) (grind) in
+    omega (le, small)
 
 pub frame-frame-compressed-requires : needs.frame-frame-compressed-requires-goal
 frame-frame-compressed-requires known =
@@ -1611,7 +1620,7 @@ frame-frame-compressed-requires known =
     let small : known.min-room.result ≤ 131072 =
       rw (known.min-room.ensures.value, known.wide_words.address_space) (grind) in
     let size_is : known.block_size.result ≡ known.in_ok-header.field-0 / 2 ^ 3 = known.block_size.is in
-    omega (len, le, small, size_is)
+    (omega (len, le, small, size_is), omega small)
 
 -- ---- the frames of a stream
 

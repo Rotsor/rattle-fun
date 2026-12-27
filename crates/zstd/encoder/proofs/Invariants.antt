@@ -3,7 +3,7 @@ mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.encoder.crate.given {𝓁} use
-    blocks-given, literals-stream-given, literals-codebook-given, put-given, huffman-count-given, custom-points-given, states-starts-given, states-table_infos-given,
+    blocks-given, parts-given, cuts-table-given, cuts-cuts-given, literals-stream-given, literals-codebook-given, put-given, huffman-count-given, custom-points-given, states-starts-given, states-table_infos-given,
     matches-find-given, matches-insert_all-given, sequences-encode-given, sequences-codings-given, sequences-covered-given, matches-match_length-given, matches-matches-given,
     fast-count-given, fast-catch_up-given, fast-place-given, fast-fast-given, fast-double_fast-given,
     fresh-zeros-given, fast157-double_fast-given, fast157-double_fly-given, fast157-fast-given, fast157-fly-given,
@@ -14,10 +14,12 @@ from Rattle.encoder.crate.given {𝓁} use
     cheapest-candidates-given, cheapest-open-given, cheapest-relax-given, cheapest-matches_at-given,
     cheapest-plan-given, cheapest-way_back-given, cheapest-cheapest-given,
     opt157-open-given, opt157-relax-given, opt157-relax_all-given, opt157-update-given, opt157-all_matches-given, opt157-plan-given,
-    opt157-way_back-given, opt157-parse-given, replay-replay-given, ldm157-impl-Far-skip-given, ldm157-impl-Far-find_in-given, ldm157-impl-Far-lower-given, renumber-reduce-given
+    opt157-way_back-given, opt157-parse-given,
+    deep-insert-given, deep-in_rows-given, deep-visit-given, deep-gather-given, deep-open-given, deep-relax-given, deep-plan-given, deep-way_back-given,
+    deep-pass-given, deep-passes-given, replay-replay-given, ldm157-impl-Far-skip-given, ldm157-impl-Far-find_in-given, ldm157-impl-Far-lower-given, renumber-reduce-given
 from Rattle.core.specs.Numbers.Bits use of_little_endian
 from Rattle.core.specs.Unsafe.Slot use filled
-from Rattle.encoder.specs use Held, HeldTables, Known, Opens, Rep, most, is_fast, states_of, Below, Bits, Codebook, Counted, Coded, Coding, Decodes, Found, Info, Prefix, Ran, Repeats, TableInfos, little_endian, lsb, other, pack, recent, room, value, written
+from Rattle.encoder.specs use Executes, Steps, lengths_of, Held, HeldTables, Known, Opens, Rep, most, is_fast, states_of, Below, Bits, Codebook, Counted, Coded, Coding, Decodes, Found, Info, Prefix, Ran, Repeats, TableInfos, little_endian, lsb, other, pack, recent, room, value, written
 from Rattle.format.specs.Block use State, first_state
 from Rattle.format.specs.Frame use block
 from Rattle.format.specs.Fse use Entry, entries, points, spread, start
@@ -54,6 +56,40 @@ blocks = record {
 
 
 
+
+-- The parts so far, written after the bytes that `out` began with: whatever the literals and sequences of the block do, these
+-- blocks do the first of it, and what is left of both does the rest.
+abbrev pub parts : parts-given
+parts = record {
+  cuts = λ now. (now.from ≤ length now.seqs.now) × (now.lit ≤ length now.lits.now)
+      × ((bytes : List ℕ) × (now.out.old ≡ now.args.out.old ++ bytes)
+          × ((source : List ℕ) (start end : ℕ) (before after : Rep) → Executes source start end before after now.lits.now now.seqs.now
+              → (mid : ℕ) × (between : Rep) × Steps source start mid false before between bytes
+                  × Executes source mid end between after (drop now.lit now.lits.now) (drop now.from now.seqs.now)));
+  -- the literals of the part's sequences so far
+  lengths = λ now. (now.from ≤ now.s) × (now.s ≤ now.to) × (now.lit ≤ now.upto) × (now.upto ≤ length now.lits.now)
+      × (now.upto ≡ now.lit + lengths_of (take (now.s - now.from) (drop now.from now.seqs.now)));
+  lengths-measure = λ now. now.to - now.s;
+}
+
+abbrev pub cuts-cuts : cuts-cuts-given
+cuts-cuts = record {
+  total = λ now. ⊤;
+  cut = λ now. (length now.counts ≡ 12672) × (now.parts < 32) × (now.lit_first ≤ now.lit) × (now.lit ≤ length now.lits.now)
+      × (now.first ≤ now.s);
+  costs = λ now. length now.counts ≡ 12672;
+  joins = λ now. length now.counts ≡ 12672;
+  gains = λ now. ⊤;
+  add = λ now. length now.counts ≡ 12672;
+  ends = λ now. now.i < 32;
+}
+
+abbrev pub cuts-table : cuts-table-given
+cuts-table = record {
+  eights = λ now. now.i ≤ now.to;
+  eights-measure = λ now. now.to - now.i;
+  lanes = λ now. ⊤;
+}
 
 abbrev pub matches-match_length : matches-match_length-given
 matches-match_length = record {
@@ -769,6 +805,103 @@ replay-replay = record {
   sequences = λ now. (now.start ≤ now.anchor) × (now.anchor ≤ now.end) × (now.end ≤ length now.data.now)
       × (now.end - now.start ≤ 131072)
       × Ran now.data.now now.start now.anchor now.rep now.reps now.seqs now.lits;
+}
+
+-- ---- deep.rt
+
+-- What `Finder` says of itself
+abbrev Fits : (hlog half window : ℕ) (table tree short from to : List ℕ) → Type 0
+Fits hlog half window table tree short from to =
+    (1 ≤ hlog) × (hlog ≤ 32) × (length table ≡ 2 ^ hlog) × (2 * half + 1 < length tree) × (half < 2 ^ 32)
+    × (length short ≡ 131072) × (window ≤ 2 ^ 30) × (length from ≡ 131072) × (length to ≡ 131072)
+
+abbrev pub deep-insert : (g : _) → deep-insert-given g
+deep-insert g = record {
+  down = λ now. (2 * now.half + 1 < length now.tree.old) × (now.smaller < length now.tree.old)
+      × (now.larger < length now.tree.old)
+      × (now.p + now.same_smaller ≤ now.end) × (now.p + now.same_larger ≤ now.end) × (now.m < 2 ^ 32)
+      × (now.curr + 9 ≤ now.reach) × (now.reach ≤ now.end + 10);
+  down-measure = λ now. now.left;
+}
+
+abbrev pub deep-in_rows : (g : _) → deep-in_rows-given g
+deep-in_rows g = record {
+  waiting = λ now. let t = now.f.old in (t.rows.width ≡ g.N) × Fits t.hlog t.half t.window t.table t.tree t.short t.from t.to;
+  hits = λ now. (3 ≤ now.best) × (now.p + now.best < now.end);
+  hits-measure = λ now. now.left;
+}
+
+abbrev pub deep-visit : (g : _) → deep-visit-given g
+deep-visit g = record {
+  short = λ now. let t = now.f.old in Fits t.hlog t.half t.window t.table t.tree t.short t.from t.to;
+  short-measure = λ now. now.p - now.q;
+  positions = λ now. let t = now.f.old in Fits t.hlog t.half t.window t.table t.tree t.short t.from t.to;
+  positions-measure = λ now. now.p - now.f.next;
+}
+
+abbrev pub deep-gather : (g : _) → deep-gather-given g
+deep-gather g = record {
+  positions = λ now. let t = now.f.old in (now.start ≤ now.p) × Fits t.hlog t.half t.window t.table t.tree t.short t.from t.to;
+  positions-measure = λ now. now.end - now.p;
+  rest = λ now. let t = now.f.old in (now.start ≤ now.p) × (now.p-initial ≤ now.p) × Fits t.hlog t.half t.window t.table t.tree t.short t.from t.to;
+  rest-measure = λ now. now.end - now.p;
+}
+
+abbrev pub deep-open : deep-open-given
+deep-open = record {
+  eights = λ now. length now.price.old ≡ 4112;
+  eights-measure = λ now. now.to - now.at;
+}
+
+abbrev pub deep-relax : deep-relax-given
+deep-relax = record {
+  eights = λ now. (length now.price.old ≡ 4112) × (length now.len.old ≡ 4112) × (length now.dist.old ≡ 4112)
+      × (length now.from.old ≡ 4112);
+  eights-measure = λ now. now.n + 1 - now.l;
+}
+
+abbrev pub deep-plan : (g : _) → deep-plan-given g
+deep-plan g = record {
+  forward = λ now. let t = now.f.old in (length now.price.old ≡ 4112) × (length now.len.old ≡ 4112) × (length now.dist.old ≡ 4112)
+      × (length now.from.old ≡ 4112) × (length now.reps.old ≡ 4112) × (length now.all_lits.old ≡ 4112)
+      × (length now.lit_reps.old ≡ 4112) × (now.last ≤ 4096) × (now.cur ≤ now.last) × (now.p + now.last ≤ now.end)
+      × Fits t.hlog t.half t.window t.table t.tree t.short t.from t.to;
+  forward-measure = λ now. now.end - (now.p + now.cur);
+  ways = λ now. (length now.price.old ≡ 4112) × (length now.len.old ≡ 4112) × (length now.dist.old ≡ 4112)
+      × (length now.from.old ≡ 4112) × (now.last ≤ 4096) × (now.cur ≤ now.last) × (now.p + now.last ≤ now.end) × (now.way ≤ 2);
+  ways-measure = λ now. 2 - now.way;
+  repeats = λ now. (length now.price.old ≡ 4112) × (length now.len.old ≡ 4112) × (length now.dist.old ≡ 4112)
+      × (length now.from.old ≡ 4112) × (now.last ≤ 4096) × (now.cur ≤ now.last) × (now.p + now.last ≤ now.end) × (now.k ≤ 3);
+  repeats-measure = λ now. 3 - now.k;
+  matches = λ now. (length now.price.old ≡ 4112) × (length now.len.old ≡ 4112) × (length now.dist.old ≡ 4112)
+      × (length now.from.old ≡ 4112) × (now.last ≤ 4096) × (now.cur ≤ now.last) × (now.p + now.last ≤ now.end);
+  matches-measure = λ now. now.to - now.i;
+}
+
+abbrev pub deep-way_back : deep-way_back-given
+deep-way_back = record {
+  back = λ now. now.at ≤ 4096;
+}
+
+abbrev pub deep-pass : (g : _) → deep-pass-given g
+deep-pass g = record {
+  turns = λ now. let t = now.z.old.finder in (now.start ≤ now.anchor) × (now.anchor ≤ now.p) × (now.anchor ≤ now.end) × (now.priced ≤ now.p)
+      × Fits t.hlog t.half t.window t.table t.tree t.short t.from t.to
+      × (let n = now.z.old.nodes in (length n.price ≡ 4112) × (length n.len ≡ 4112) × (length n.dist ≡ 4112) × (length n.from ≡ 4112)
+        × (length n.reps ≡ 4112) × (length n.lits ≡ 4112) × (length n.lit_reps ≡ 4112));
+  turns-measure = λ now. now.end - now.p;
+  steps = λ now. (now.start ≤ now.anchor) × (now.anchor ≤ now.end) × (now.i ≤ length now.path.old);
+  steps-measure = λ now. now.i;
+  loop-x = λ now. ⊤;
+  loop-x-measure = λ now. length now.x-iterator;
+}
+
+abbrev pub deep-passes : (g : _) → deep-passes-given g
+deep-passes g = record {
+  passes = λ now. let t = now.z.old.finder in Fits t.hlog t.half t.window t.table t.tree t.short t.from t.to
+      × (let n = now.z.old.nodes in (length n.price ≡ 4112) × (length n.len ≡ 4112) × (length n.dist ≡ 4112) × (length n.from ≡ 4112)
+        × (length n.reps ≡ 4112) × (length n.lits ≡ 4112) × (length n.lit_reps ≡ 4112));
+  passes-measure = λ now. now.left;
 }
 
 -- ---- exact.rt, exact_huf.rt and exact_fse.rt

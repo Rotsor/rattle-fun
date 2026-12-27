@@ -9,7 +9,7 @@
 # keeps for the next time (2 GB, 2 minutes), and with it, unproved, `main.rt` on the encoder. That
 # compresses eight development files (`corpus.py`), and three small ones in the exact mode: first the calls are counted, and then, with the hot
 # ones inlined, the blocks. The hot blocks differ by level, and levels 1 to 4 share the code after the
-# search with 5 to 15, so the blocks' counts are those of levels 1 to 4 for each function that they run; and the byte-exact
+# search with 5 to 22, so the blocks' counts are those of levels 1 to 4 for each function that they run; and the byte-exact
 # mode's count only for the functions that no other level runs.
 #
 # `merge.py OLD NEW` then keeps the old counts of the functions that have not changed: always use it.
@@ -52,7 +52,7 @@ program() {
 # count PROGRAM KIND NAME: the lines for the fast levels, and for the others
 count() {
     "$1" "$2" 1,2,3,4 "$work/$3.fast" "${files[@]}" 2> "$work/sizes"
-    "$1" "$2" 5,6,7,8,9,10,11,13,15 "$work/$3.slow" "${files[@]}" 2> "$work/sizes"
+    "$1" "$2" 5,6,7,8,9,10,11,13,15,16,17,19,20,22 "$work/$3.slow" "${files[@]}" 2> "$work/sizes"
     "$1" "$2" 1x,3x,5x,7x,9x,1y,3y,5y,6y,9y,10y,11y,12y,13y,16y,18y,19y,22y,-3y "$work/$3.exact" "${files[@]}" "${small[@]}" 2> "$work/sizes"
 }
 program "$work/calling"

@@ -5,6 +5,8 @@ load("@rattle//bazel:rules.bzl", "rattle_binary")
 rattle_binary(
     name = "decompress",
     o3 = True,
+    profile = "profile.txt",
+    whole_program = True,
     deps = [
         "//zstd/format",
         "@rattle//examples/zlib/cli",

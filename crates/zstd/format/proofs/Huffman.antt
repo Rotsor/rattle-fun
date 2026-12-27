@@ -6,7 +6,7 @@ use Rattle.format.crate.needs {𝓁} as needs
 from Rattle.format.specs.Parsing use err, failed, gave, held, no, ok, refused, then_gave, yes
 from Rattle.format.crate.proofs.Bytes {𝓁} use bytes-gave
 from Rattle.format.crate.proofs.Lists use
-    all-append, all-at, at-get_or, all-replicate, all-weaken, drop-suc, if-cases, points-nonempty, replicate-snoc
+    all-append, all-at, all-get_or, at-get_or, all-replicate, all-weaken, drop-suc, if-cases, points-nonempty, replicate-snoc
 from native.Bits use log2_self-le, lt-log2_self, two-pow-le-two-pow
 from Rattle.format.specs.Back use peek as back_peek, skip as back_skip, stream
 from Rattle.format.specs.Bytes use bytes
@@ -21,9 +21,10 @@ from Rattle.format.specs.Parser use
     ◌≤?◌, ◌>>=◌,
     ◌>>◌, ◌leaving◌
 from native.List use
-    drop, drop_of_length-le, get_elem?, get_or, get_or-eq_default, get_or-map_of_lt, length, length-append, length-drop,
+    drop, drop_of_length-le, get_elem?, get_or, get_or-append, get_or-append_right, get_or-eq_default, get_or-map_of_lt, length, length-append, length-drop,
     length-map, length-replicate, length-take_of_le, replicate, take
 from native.Bits use bit_and-two-pow-sub-one
+from native.Nat use add-zero
 from RattleLanguage.Target use address_space
 from RattleGenerated.Prelude use inl, inr, ◌⊎◌
 from std.Bool use Bool, false, true
@@ -462,6 +463,26 @@ codes-below a zero ws = tt
 codes-below a (suc c) ws =
     all-append _ _ _ (of_weight-below (length ws) a 0 ws omega) (codes-below (suc a) c ws)
 
+-- each symbol of a weight's codes has that weight
+of_weight-weighs : (a s : ℕ) (all ws : List ℕ) → ((i : ℕ) → get_or ws i 0 ≡ get_or all (s + i) 0)
+    → All (λ x. get_or all x 0 ≡ a) (of_weight a s ws)
+unfolding of_weight
+of_weight-weighs a s all [] is = tt
+of_weight-weighs a s all (w ∷ ws) is =
+    all-append _ _ _
+      (if-cases (λ l. All (λ x. get_or all x 0 ≡ a) l) (w == a) _ _
+        (λ c. all-replicate _ (2 ^ (a - 1)) s (rw (add-zero s) at (sym (is 0)) ∙ grind c)) (λ _. tt))
+      (of_weight-weighs a (suc s) all ws λ i. is (suc i) ∙ ap (λ n. get_or all n 0) omega)
+
+codes-weigh : (a c : ℕ) (ws : List ℕ) → 1 ≤ a → All (λ x. 1 ≤ get_or ws x 0) (codes a c ws)
+unfolding codes
+codes-weigh a zero ws some-weight = tt
+codes-weigh a (suc c) ws some-weight =
+    all-append _ _ _
+      (all-weaken _ _ (of_weight a 0 ws) (λ x h. omega (h, some-weight))
+        (of_weight-weighs a 0 ws ws λ i. ap (λ n. get_or ws n 0) omega))
+      (codes-weigh (suc a) c ws omega)
+
 worth-suc : (x : ℕ) → worth (x + 1) ≡ 2 ^ x
 unfolding if◌then◌else◌
 worth-suc x =
@@ -782,14 +803,62 @@ huffman-code-invariant_of-result known =
     let all = known.in_ok-max_bits.field-0.1 in
     let gone : m + 1 - known.loop-weight.weight ≡ 0 = omega known.loop-weight-test.is in
     let table_eq : known.loop-weight.table ≡ codes 1 m all = rw (gone, append-nil) at known.loop-weight.invariant.1 in
+    let len : length known.loop-weight.table ≡ 2 ^ m = rw table_eq (length-codes 1 m all ∙ sum_in-total m all it.3 ∙ it.2) in
+    let widths-are = rw (known.deref-2.ensures.value, known.deref-3.ensures.value) at known.widths-widths.ensures.value in
+    let some-bits : 1 ≤ m =
+      let cases : (1 ≤ m) ⊎ (m ≡ 0) = omega in
+      elim cases [
+        | inl it ↦ it
+        | inr zero-bits ↦
+            let nothing = rw zero-bits at (sum_in-total m all it.3 ∙ it.2) in
+            absurd (omega (nothing, sum_in-zero 1 all))
+      ] in
+    let weigh : All (λ x. 1 ≤ get_or all x 0) known.loop-weight.table = rw table_eq (codes-weigh 1 m all omega) in
+    let rows-are = rw (known.deref-4.ensures.value, known.deref-5.ensures.value) at known.rows-rows.ensures.value in
     record {
       fits =
-        (it.0,
-          rw table_eq (length-codes 1 m all ∙ sum_in-total m all it.3 ∙ it.2),
+        (it.0, len,
           rw table_eq (codes-below 1 m all),
           all-weaken _ _ all (λ w h. omega h) it.3,
-          rw (known.deref-2.ensures.value, known.deref-3.ensures.value) at known.widths-widths.ensures.value);
+          widths-are,
+          (some-bits, it.0, rows-are.0 ∙ len,
+            λ at below.
+              let inside : at < length known.loop-weight.table = omega (len, below) in
+              let width : get_or known.widths-widths.result at 0
+                  ≡ m + 1 - get_or all (get_or known.loop-weight.table at 0) 0 =
+                rw widths-are (get_or-map_of_lt known.loop-weight.table 0 0 at (λ x. m + 1 - get_or all x 0) inside) in
+              let one = all-get_or _ known.loop-weight.table at weigh inside in
+              (rows-are.1 at inside ∙ rw width refl, omega (one, it.0))));
     }
+
+pub huffman-rows-rows-init : needs.huffman-rows-rows-init-goal
+huffman-rows-rows-init known = (ap length known.with_capacity-rows.ensures.value, λ j below. absurd omega)
+
+pub huffman-rows-rows-preserved : needs.huffman-rows-rows-preserved-goal
+huffman-rows-rows-preserved known =
+    let inv = known.rows.invariant in
+    let i = known.rows.i in
+    let next : (i + 1) % address_space known.target ≡ i + 1 =
+      rw known.wide_words.address_space
+        (omega (known.rows-test.is, known.len-2.ensures.value, rw known.wide_words.address_space at known.ranges.table-length)) in
+    rw (next, known.push.ensures.value)
+      (length-append known.rows.rows _ ∙ ap (λ n. n + 1) inv.0,
+        λ j below.
+          let cases : (j < i) ⊎ (j ≡ i) = omega below in
+          elim cases [
+            | inl lt ↦ get_or-append known.rows.rows _ 0 j (omega (lt, inv.0)) ∙ inv.1 j lt
+            | inr same ↦
+                rw same (get_or-append_right known.rows.rows _ 0 i (omega inv.0)
+                  ∙ rw (at-get_or _ i 0 known.element-table.is, at-get_or _ i 0 known.element-widths.is)
+                      (ap (λ n. get_or [ known.element-table.value * 256 + known.element-widths.value ] n 0)
+                        (let z : i - length known.rows.rows ≡ 0 = omega inv.0 in z)))
+          ])
+
+pub huffman-rows-returns : needs.huffman-rows-returns-goal
+huffman-rows-returns known =
+    let inv = known.rows.invariant in
+    let all : known.rows.i ≡ length known.args.table.now = omega (known.rows-test.is, known.rows.is-between, known.len-2.ensures.value) in
+    rw all at inv
 
 pub huffman-code-returns : needs.huffman-code-returns-goal
 unfolding codes

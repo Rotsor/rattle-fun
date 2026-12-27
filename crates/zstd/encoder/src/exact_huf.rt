@@ -12,7 +12,7 @@ use crate::custom::Writer;
 use crate::exact_fse::{describe, normalize, optimal_log, weights_stream};
 use crate::huffman;
 use crate::levels::{BTOPT, BTULTRA, BTULTRA2, LAZY};
-use crate::literals::{codes_of, is_flat, stream, Codes};
+use crate::literals::{codes_of, is_flat, least, stream, Codes};
 use crate::{put, ready};
 
 ghost { use Rattle.format.specs.Literals as twin };
@@ -24,22 +24,27 @@ ghost { from native.List use get_or, replicate };
 const MAX_BITS: usize = 11;
 
 /// ZSTD_minGain: how many bytes less a section or a block has to take
-pub fn min_gain(size: usize, strategy: usize) -> usize {
+pub fn min_gain(size: usize, strategy: usize) -> usize
+    requires { size ≤ 131072 }
+    ensures { result ≤ 2050 }
+{
     let shift = if strategy == BTULTRA2 { 8 } else if strategy == BTULTRA { 7 } else { 6 };
-    (size >> shift).wrapping_add(2)
+    (size >> shift) + 2
 }
 
 /// ZSTD_compressLiterals: appends the section of the literals, given the tree of the blocks
 /// before; and gives the new tree if it has one, which is then the next blocks' if this block is kept.
 /// `strategy` is the search's. (Where libzstd asks whether a table is known to be
 /// valid, HUF_repeat_valid, that takes a dictionary.) `newer` is for libzstd 1.5.7, which looks at a sample first
-/// if there are many literals for the block's `sequences`. With `plain` they are left raw.
+/// if there are many literals for the block's `sequences`. With `plain` they are left raw. `sparing` is for our own levels, not
+/// libzstd's: then they are also left raw if Huffman's code doesn't save `literals::least`.
 pub fn section(
     lits: &[u8],
     before: &Option<Codes>,
     strategy: usize,
     newer: bool,
     plain: bool,
+    sparing: bool,
     sequences: usize,
     room: &mut Vec<u8>,
     out: &mut Vec<u8>,
@@ -54,7 +59,8 @@ pub fn section(
     // ZSTD_minLiteralsToCompress
     let few = if strategy == BTULTRA2 { 7 } else if strategy == BTULTRA { 15 } else if strategy == BTOPT { 31 } else { 63 };
     if n > few && !plain && !(newer && sequences <= n / 20 && is_flat(lits)) {
-        let (done, tree) = compressed(lits, before, strategy, newer, room, out);
+        let save = if sparing { least(n, sequences) } else { min_gain(n, strategy) };
+        let (done, tree) = compressed(lits, before, strategy, newer, save, room, out);
         if done {
             return tree;
         }
@@ -64,7 +70,7 @@ pub fn section(
 }
 
 /// ZSTD_noCompressLiterals: a Raw_Literals_Block
-fn raw(lits: &[u8], out: &mut Vec<u8>)
+pub fn raw(lits: &[u8], out: &mut Vec<u8>)
     requires { length lits.now ≤ 131072 }
     ensures {
         (bytes : List ℕ) × (out.new ≡ out.old ++ bytes)
@@ -76,7 +82,7 @@ fn raw(lits: &[u8], out: &mut Vec<u8>)
 }
 
 /// ZSTD_compressRleLiteralsBlock: an RLE_Literals_Block of `n` of the byte
-fn single(byte: u8, n: usize, out: &mut Vec<u8>)
+pub fn single(byte: u8, n: usize, out: &mut Vec<u8>)
     requires { n ≤ 131072 }
     ensures {
         (bytes : List ℕ) × (out.new ≡ out.old ++ bytes)
@@ -120,12 +126,13 @@ pub fn all_same(bytes: &[u8]) -> bool
 
 /// HUF_compress_internal: appends the section, coded with a tree of its own or, if that is thought to be better, the
 /// tree before; and if that one fits, for few literals and the strategies before lazy, always with it. Or, for one byte again and again, the RLE one.
-/// Says whether it did, or else appended nothing, and gives the new tree if there is one.
+/// It has to save more than `least` bytes. Says whether it did, or else appended nothing, and gives the new tree if there is one.
 fn compressed(
     lits: &[u8],
     before: &Option<Codes>,
     strategy: usize,
     newer: bool,
+    least: usize,
     room: &mut Vec<u8>,
     out: &mut Vec<u8>,
 ) -> (bool, Option<Codes>)
@@ -162,7 +169,7 @@ fn compressed(
         None => false,
     };
     if strategy < LAZY && n <= 1024 && old {
-        return (again(lits, before, strategy, room, out), None);
+        return (again(lits, before, least, room, out), None);
     }
     let Some((_, desc)) = shape(&counts, n, max, strategy, newer) else {
         return (false, None);
@@ -172,9 +179,9 @@ fn compressed(
     };
     let too_long = desc.len().wrapping_add(12) >= n;
     if old && (too_long || better(before, &codes, desc.len(), &counts)) {
-        return (again(lits, before, strategy, room, out), None);
+        return (again(lits, before, least, room, out), None);
     }
-    if !too_long && streams(lits, 2, &desc, &codes, strategy, room, out) {
+    if !too_long && streams(lits, 2, &desc, &codes, least, room, out) {
         (true, Some(codes))
     } else {
         (false, None)
@@ -190,7 +197,7 @@ fn better(before: &Option<Codes>, codes: &Codes, size: usize, counts: &[usize; 2
 }
 
 /// Appends a Treeless_Literals_Block, with the tree before, or nothing, and says which
-fn again(lits: &[u8], before: &Option<Codes>, strategy: usize, room: &mut Vec<u8>, out: &mut Vec<u8>) -> bool
+fn again(lits: &[u8], before: &Option<Codes>, least: usize, room: &mut Vec<u8>, out: &mut Vec<u8>) -> bool
     requires { (length lits.now ≤ 131072) × (0 < length lits.now) }
     ensures some {
         result ≡ true → (bytes : List ℕ) × (out.new ≡ out.old ++ bytes)
@@ -199,7 +206,7 @@ fn again(lits: &[u8], before: &Option<Codes>, strategy: usize, room: &mut Vec<u8
     ensures none { result ≡ false → out.new ≡ out.old }
 {
     match before {
-        Some(codes) => streams(lits, 3, &[], codes, strategy, room, out),
+        Some(codes) => streams(lits, 3, &[], codes, least, room, out),
         None => false,
     }
 }
@@ -324,13 +331,13 @@ fn estimate(codes: &Codes, counts: &[usize; 256]) -> usize {
 }
 
 /// HUF_compressCTable_internal and the end of ZSTD_compressLiterals: appends a Compressed_Literals_Block (kind 2), with the
-/// tree of the description, or a Treeless_Literals_Block (3), without one; or nothing, if it doesn't save enough
-fn streams(
+/// tree of the description, or a Treeless_Literals_Block (3), without one; or nothing, if it doesn't save more than `least` bytes
+pub fn streams(
     lits: &[u8],
     kind: usize,
     desc: &[u8],
     codes: &Codes,
-    strategy: usize,
+    least: usize,
     room: &mut Vec<u8>,
     out: &mut Vec<u8>,
 ) -> bool
@@ -345,7 +352,6 @@ fn streams(
     let n = lits.len();
     // for 4 streams of (n + 3) / 4 literals
     ready(room, 2 * n + 80);
-    let least = min_gain(n, strategy);
     if n < 256 {
         one_stream(lits, kind, desc, codes, least, room.as_mut_slice(), out)
     } else {

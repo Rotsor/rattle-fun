@@ -1,10 +1,14 @@
 from RattleGenerated.Prelude use ThisTarget
 mod Literals {𝓁} ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 use Rattle.format.crate.needs {𝓁} as needs
 from Rattle.format.crate.proofs.Appends use appended, appended-none, require-gives
 from Rattle.format.crate.proofs.Bytes {𝓁} use bytes-gave
+from Rattle.format.crate.proofs.Shows use
+    decoded-more, decoded-rest, decoded-start, put-length, put-one, rest-fails, rest-none, rest-put, shown-inside,
+    shown-step, times-more, times-single
+from Rattle.format.specs.Words use Decoded, Put, Shows, fours, rest
 from Rattle.format.specs.Parsing use
     After, Takes, err, failed, gather, gather-done, shorter, takes-bind, takes-if, takes-less, takes-next,
     takes-pure, then_gave, gather-fails, gather-step, gave, held, no, ok, refused,
@@ -14,64 +18,201 @@ from Rattle.format.specs.Huffman use Code, code, direct_weights, fse_weights, sy
 from Rattle.format.specs.Bytes use bytes, from_le, number
 from Rattle.format.specs.Literals use four_streams, huffman, literals, part, raw_size, sizes, stream, tree_of
 from Rattle.format.specs.Parser use
-    Parser, and_then, extend, lift, next, pair, pure, seen, with, if◌then◌else◌, ◌<?◌, ◌==◌, ◌>>=◌, ◌gives◌, ◌leaving◌
+    Parser, and_then, extend, lift, next, pair, pure, seen, times, with, if◌then◌else◌, ◌<?◌, ◌==◌, ◌>>=◌, ◌gives◌, ◌leaving◌
 from RattleLanguage.Target use address_space
 from RattleGenerated.Prelude use inl, inr, ◌⊎◌
 from std.Bool use Bool, false, true
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
-from native.List use get_elem?, get_elem?-eq-none, length, length-drop, length-take_of_le, replicate
+from native.List use drop, drop-drop, length-set, take, take_of_length-le, get_elem?, get_elem?-eq-none, length, length-drop, length-take_of_le, replicate
 from native.Bits use bit_and-two-pow-sub-one, two-pow-le-two-pow
-from native.Nat use mod-lt
+from native.Nat use mod-lt, sub-zero
 from Rattle.core.specs.Traits.Clone use all_equal, same
 from Rattle.core.specs.Lemmas.Traits.Clone use equal_copies
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
+-- ---- five symbols from a word
+
+abbrev Seen : Code → (v after : ℕ) → List ℕ → (row : ℕ) → Type 0
+Seen c v after bits row =
+    (row % 64 ≤ 11) × (row % 256 ≡ row % 64)
+    × (symbol c bits ≡ some (row / 256, drop (row % 64) bits))
+    × Shows v after (drop (row % 64) bits)
+    × (v ≤ length (drop (row % 64) bits))
+
+pub literals-five-in_bounds-rows : needs.literals-five-in_bounds-rows-goal
+literals-five-in_bounds-rows known =
+    shown-inside known.args.code.now _ _ 57 _ _ known.requires.0 known.requires.1 known.window-word.ensures.value
+
+five-bits : (a b d e f : ℕ) (bits : List ℕ)
+    → drop (f % 64) (drop (e % 64) (drop (d % 64) (drop (b % 64) (drop (a % 64) bits))))
+      ≡ drop (a % 64 + b % 64 + d % 64 + e % 64 + f % 64) bits
+five-bits a b d e f bits =
+    ap (λ x. drop (f % 64) (drop (e % 64) (drop (d % 64) x))) (drop-drop (b % 64) (a % 64) bits)
+    ∙ ap (λ x. drop (f % 64) (drop (e % 64) x)) (drop-drop (d % 64) (a % 64 + b % 64) bits)
+    ∙ ap (λ x. drop (f % 64) x) (drop-drop (e % 64) (a % 64 + b % 64 + d % 64) bits)
+    ∙ drop-drop (f % 64) (a % 64 + b % 64 + d % 64 + e % 64) bits
+
+-- the widths add up in the low byte
+low-sum : {a b d e f : ℕ} → (a % 64 ≤ 11) × (a % 256 ≡ a % 64) → (b % 64 ≤ 11) × (b % 256 ≡ b % 64)
+    → (d % 64 ≤ 11) × (d % 256 ≡ d % 64) → (e % 64 ≤ 11) × (e % 256 ≡ e % 64) → (f % 64 ≤ 11) × (f % 256 ≡ f % 64)
+    → bit_and (a + b + d + e + f) 255 ≡ a % 64 + b % 64 + d % 64 + e % 64 + f % 64
+low-sum {a} {b} {d} {e} {f} p q r s t = bit_and-two-pow-sub-one 8 (a + b + d + e + f) ∙ omega (p, q, r, s, t)
+
+pub literals-five-in_bounds-rows-2 : needs.literals-five-in_bounds-rows-2-goal
+literals-five-in_bounds-rows-2 known =
+    let c = known.args.code.now in
+    let s1 = shown-step c _ _ 46 _ _ known.requires.0 known.requires.1 omega (omega known.requires.2)
+        (known.window-word.ensures.value) known.element-rows.is known.word.is in
+    shown-inside c _ _ 46 _ _ known.requires.0 known.requires.1 s1.3
+
+pub literals-five-in_bounds-rows-3 : needs.literals-five-in_bounds-rows-3-goal
+literals-five-in_bounds-rows-3 known =
+    let c = known.args.code.now in
+    let s1 = shown-step c _ _ 46 _ _ known.requires.0 known.requires.1 omega (omega known.requires.2)
+        (known.window-word.ensures.value) known.element-rows.is known.word.is in
+    let s2 = shown-step c _ _ 35 _ _ known.requires.0 known.requires.1 omega (omega s1.4)
+        (s1.3) known.element-rows-2.is known.word-2.is in
+    shown-inside c _ _ 35 _ _ known.requires.0 known.requires.1 s2.3
+
+pub literals-five-in_bounds-rows-4 : needs.literals-five-in_bounds-rows-4-goal
+literals-five-in_bounds-rows-4 known =
+    let c = known.args.code.now in
+    let s1 = shown-step c _ _ 46 _ _ known.requires.0 known.requires.1 omega (omega known.requires.2)
+        (known.window-word.ensures.value) known.element-rows.is known.word.is in
+    let s2 = shown-step c _ _ 35 _ _ known.requires.0 known.requires.1 omega (omega s1.4)
+        (s1.3) known.element-rows-2.is known.word-2.is in
+    let s3 = shown-step c _ _ 24 _ _ known.requires.0 known.requires.1 omega (omega s2.4)
+        (s2.3) known.element-rows-3.is known.word-3.is in
+    shown-inside c _ _ 24 _ _ known.requires.0 known.requires.1 s3.3
+
+pub literals-five-in_bounds-rows-5 : needs.literals-five-in_bounds-rows-5-goal
+literals-five-in_bounds-rows-5 known =
+    let c = known.args.code.now in
+    let s1 = shown-step c _ _ 46 _ _ known.requires.0 known.requires.1 omega (omega known.requires.2)
+        (known.window-word.ensures.value) known.element-rows.is known.word.is in
+    let s2 = shown-step c _ _ 35 _ _ known.requires.0 known.requires.1 omega (omega s1.4)
+        (s1.3) known.element-rows-2.is known.word-2.is in
+    let s3 = shown-step c _ _ 24 _ _ known.requires.0 known.requires.1 omega (omega s2.4)
+        (s2.3) known.element-rows-3.is known.word-3.is in
+    let s4 = shown-step c _ _ 13 _ _ known.requires.0 known.requires.1 omega (omega s3.4)
+        (s3.3) known.element-rows-4.is known.word-4.is in
+    shown-inside c _ _ 13 _ _ known.requires.0 known.requires.1 s4.3
+
+pub literals-five-drop-requires : needs.literals-five-drop-requires-goal
+literals-five-drop-requires known =
+    let c = known.args.code.now in
+    let s1 = shown-step c _ _ 46 _ _ known.requires.0 known.requires.1 omega (omega known.requires.2)
+        (known.window-word.ensures.value) known.element-rows.is known.word.is in
+    let s2 = shown-step c _ _ 35 _ _ known.requires.0 known.requires.1 omega (omega s1.4)
+        (s1.3) known.element-rows-2.is known.word-2.is in
+    let s3 = shown-step c _ _ 24 _ _ known.requires.0 known.requires.1 omega (omega s2.4)
+        (s2.3) known.element-rows-3.is known.word-3.is in
+    let s4 = shown-step c _ _ 13 _ _ known.requires.0 known.requires.1 omega (omega s3.4)
+        (s3.3) known.element-rows-4.is known.word-4.is in
+    let s5 = shown-step c _ _ 2 _ _ known.requires.0 known.requires.1 omega (omega s4.4) s4.3 known.element-rows-5.is refl in
+    let sum = low-sum (s1.0, s1.1) (s2.0, s2.1) (s3.0, s3.1) (s4.0, s4.1) (s5.0, s5.1) in
+    omega (sum, s1.0, s2.0, s3.0, s4.0, s5.0, known.requires.2)
+
+pub literals-five-returns : needs.literals-five-returns-goal
+literals-five-returns known =
+    let c = known.args.code.now in
+    let s1 = shown-step c _ _ 46 _ _ known.requires.0 known.requires.1 omega (omega known.requires.2)
+        (known.window-word.ensures.value) known.element-rows.is known.word.is in
+    let s2 = shown-step c _ _ 35 _ _ known.requires.0 known.requires.1 omega (omega s1.4)
+        (s1.3) known.element-rows-2.is known.word-2.is in
+    let s3 = shown-step c _ _ 24 _ _ known.requires.0 known.requires.1 omega (omega s2.4)
+        (s2.3) known.element-rows-3.is known.word-3.is in
+    let s4 = shown-step c _ _ 13 _ _ known.requires.0 known.requires.1 omega (omega s3.4)
+        (s3.3) known.element-rows-4.is known.word-4.is in
+    let s5 = shown-step c _ _ 2 _ _ known.requires.0 known.requires.1 omega (omega s4.4) s4.3 known.element-rows-5.is refl in
+    let sum = low-sum (s1.0, s1.1) (s2.0, s2.1) (s3.0, s3.1) (s4.0, s4.1) (s5.0, s5.1) in
+    let one = times-single c s5.2 in
+    let all = times-more 4 s1.2 (times-more 3 s2.2 (times-more 2 s3.2 (times-more 1 s4.2 one))) in
+    let bits-is = known.drop.ensures.value ∙ ap (λ n. drop n known.args.bits.old) sum
+      ∙ sym (five-bits known.element-rows.value known.element-rows-2.value known.element-rows-3.value
+          known.element-rows-4.value known.element-rows-5.value known.args.bits.old) in
+    let put = known.chunk_at_mut.ensures.after (rw known.end-value refl) in
+    (_, refl, rw bits-is all, known.end-out ∙ rw known.end-value at put)
+
 -- ---- one stream
 
 mod _ where
-  unfolding ◌gives◌ extend with and_then
+  unfolding ◌gives◌ with and_then
 
-  pub literals-stream-returns-in_err-bits : needs.literals-stream-returns-in_err-bits-goal
-  literals-stream-returns-in_err-bits known =
-      let none_b = sym (rw known.in_err-bits.is at known.back_bits-bits.ensures.value) in
+  pub literals-stream-returns-in_err-back_bits : needs.literals-stream-returns-in_err-back_bits-goal
+  literals-stream-returns-in_err-back_bits known =
+      let none_b = sym (rw known.in_err-back_bits.is at known.back_bits.ensures.value) in
       rw none_b refl
-
-  pub literals-stream-returns-in_err-symbol : needs.literals-stream-returns-in_err-symbol-goal
-  literals-stream-returns-in_err-symbol known =
-      let p = symbol known.args.code.now in
-      let c = known.symbols.symbols-counter in
-      let some_b = sym (rw known.in_ok-bits.is at known.back_bits-bits.ensures.value) in
-      let fail = failed known.symbol.ensures.value known.in_err-symbol.is in
-      let k : known.args.count - c ≡ suc (known.args.count - suc c) = omega known.symbols-test.is in
-      let whole = sym known.symbols.invariant ∙ ap (λ n. gather p n known.symbols.out known.symbols.bits) k
-        ∙ gather-fails p (known.args.count - suc c) known.symbols.out known.symbols.bits fail in
-      rw (some_b, stream-gather p known.args.count known.args.out.old _, whole) refl
-
-  pub literals-stream-symbols-preserved : needs.literals-stream-symbols-preserved-goal
-  literals-stream-symbols-preserved known =
-      let p = symbol known.args.code.now in
-      let c = known.symbols.symbols-counter in
-      let got = gave known.symbol.ensures.value known.in_ok-symbol.is in
-      let next : (c + 1) % address_space known.target ≡ suc c =
-        rw known.wide_words.address_space (omega (known.symbols-test.is,
-          rw known.wide_words.address_space at known.ranges.count)) in
-      let k : known.args.count - c ≡ suc (known.args.count - suc c) = omega known.symbols-test.is in
-      rw (next, known.push.ensures.value)
-        (sym (gather-step p (known.args.count - suc c) known.symbols.out known.symbols.bits _ got)
-          ∙ ap (λ n. gather p n known.symbols.out known.symbols.bits) (sym k)
-          ∙ known.symbols.invariant)
 
   pub literals-stream-returns : needs.literals-stream-returns-goal
   literals-stream-returns known =
-      let p = symbol known.args.code.now in
-      let some_b = sym (rw known.in_ok-bits.is at known.back_bits-bits.ensures.value) in
-      let k : known.args.count - known.symbols.symbols-counter ≡ 0 =
-        omega (known.symbols-test.is, known.symbols.is-between) in
-      let whole = sym known.symbols.invariant ∙ ap (λ n. gather p n known.symbols.out known.symbols.bits) k
-        ∙ gather-done p known.symbols.out known.symbols.bits in
-      rw (require-gives _ known.require.ensures.value, known.end-out, known.left.ensures.value,
-          some_b, stream-gather p known.args.count known.args.out.old _, whole) refl
+      let some_b = sym (rw known.in_ok-back_bits.is at known.back_bits.ensures.value) in
+      rw (some_b, known.end-out) (rw (sub-zero (length known.args.out.old)) at known.finish.ensures.value)
+
+  pub literals-finish-returns-in_err-out : needs.literals-finish-returns-in_err-out-goal
+  literals-finish-returns-in_err-out known =
+      let c = known.args.code.now in
+      let fail = failed known.symbol-out.ensures.value known.in_err-out.is in
+      let inv = known.symbols.invariant in
+      let n = length known.args.out.old - (known.symbols.at + 1) in
+      let more : length known.args.out.old - known.symbols.at ≡ suc n =
+        omega (known.symbols-test.is, known.len-2.ensures.value, inv.1) in
+      sym (sym inv.2 ∙ rw more (rest-fails c n fail))
+
+  pub literals-finish-returns : needs.literals-finish-returns-goal
+  literals-finish-returns known =
+      let c = known.args.code.now in
+      let inv = known.symbols.invariant in
+      let none-left : length known.args.out.old - known.symbols.at ≡ 0 =
+        omega (known.symbols-test.is, known.len-2.ensures.value, inv.1) in
+      let all : take known.symbols.at known.symbols.out ≡ known.symbols.out =
+        take_of_length-le known.symbols.out (omega (known.symbols-test.is, known.len-2.ensures.value)) in
+      let given = rw (known.left-2.ensures.value, known.end-out) at (require-gives known.args.out.new known.require.ensures.value) in
+      rw known.end-out (given ∙ sym (sym inv.2 ∙ rw (none-left, all) (rest-none c known.symbols.bits known.symbols.out)))
+
+pub literals-finish-fives-preserved : needs.literals-finish-fives-preserved-goal
+literals-finish-fives-preserved known =
+    let c = known.args.code.now in
+    let N = length known.args.out.old in
+    let inv = known.fives.invariant in
+    let (five, len, is, put) = known.five.ensures.value in
+    let fits : known.fives.at + 5 ≤ N = omega (known.if-at-len.is, known.len.ensures.value, inv.1) in
+    rw known.at.is (fits, put-length {items = five} (omega (len, fits, inv.1)) put ∙ inv.1,
+      sym (rest-put c known.fives.at 5 N is len fits inv.1 put) ∙ inv.2)
+
+pub literals-finish-symbols-preserved : needs.literals-finish-symbols-preserved-goal
+literals-finish-symbols-preserved known =
+    let c = known.args.code.now in
+    let N = length known.args.out.old in
+    let inv = known.symbols.invariant in
+    let one = times-single c (gave known.symbol-out.ensures.value known.in_ok-out.is) in
+    let fits : known.symbols.at + 1 ≤ N = omega (known.symbols-test.is, known.len-2.ensures.value, inv.1) in
+    let put = put-one known.symbols.at known.in_ok-out.field-0 known.symbols.out (omega (fits, inv.1)) in
+    rw known.at.is (fits, length-set _ _ _ ∙ inv.1,
+      sym (rest-put c known.symbols.at 1 N one refl fits inv.1 put) ∙ inv.2)
+
+-- ---- all four together
+
+pub literals-together-fives-init : needs.literals-together-fives-init-goal
+literals-together-fives-init known =
+    let c = known.args.code.now in
+    (omega, decoded-start c _ _, decoded-start c _ _, decoded-start c _ _, decoded-start c _ _)
+
+pub literals-together-fives-preserved : needs.literals-together-fives-preserved-goal
+literals-together-fives-preserved known =
+    let c = known.args.code.now in
+    let i = known.fives.i in
+    let inv = known.fives.invariant in
+    let r = known.requires in
+    let fits : i + 5 ≤ length known.args.out4.old = omega (known.if-i-last.is, known.len-last.ensures.value) in
+    let (f1, l1, d1, p1) = known.five.ensures.value in
+    let (f2, l2, d2, p2) = known.five-then-left-ge64.ensures.value in
+    let (f3, l3, d3, p3) = known.five-then-left-ge64-2.ensures.value in
+    let (f4, l4, d4, p4) = known.five-then-left-ge64-3.ensures.value in
+    rw known.i.is (fits,
+      decoded-more c i 5 inv.1 d1 l1 (omega (fits, r.0)) p1, decoded-more c i 5 inv.2 d2 l2 (omega (fits, r.1)) p2,
+      decoded-more c i 5 inv.3 d3 l3 (omega (fits, r.2)) p3, decoded-more c i 5 inv.4 d4 l4 fits p4)
 
 -- ---- four streams
 
@@ -91,14 +232,49 @@ number-shorter k {input} {rest} {v} is =
     let same : split.1 ≡ rest = cc split.3 in
     rw (← same) (bytes-lengths split.2).1
 
-extend-with : (old f : List ℕ) (x : Option (List ℕ))
-    → extend old (with x (λ s. some (f ++ s))) ≡ extend (old ++ f) x
-unfolding extend with
-extend-with old f none = refl
-extend-with old f (some s) = ap some (sym (append_assoc old f s))
+-- the three streams from the content and the last from its rest, as the twin reads them
+abbrev from_parts : Code → (segment last size1 size2 size3 : ℕ) → List ℕ → Option (List ℕ)
+from_parts c segment last size1 size2 size3 content =
+    and_then
+      ((part c segment size1 >>= λ s1. part c segment size2 >>= λ s2.
+        part c segment size3 >>= λ s3. pure (s1 ++ s2 ++ s3)) content)
+      λ first left. with (stream c left last) λ s4. some (first ++ s4)
+
+mod _ (c : Code) (segment last size1 size2 size3 : ℕ) {r0 r1 b1 : List ℕ} where
+  unfolding and_then with
+
+  parts-2 : bytes size1 r0 ≡ some (b1, r1) → bytes size2 r1 ≡ none
+      → from_parts c segment last size1 size2 size3 r0 ≡ none
+  parts-2 t1 t2 = go (stream c b1 segment) refl
+    where
+      go : (x : Option (List ℕ)) → stream c b1 segment ≡ x → from_parts c segment last size1 size2 size3 r0 ≡ none
+      go none e = rw (t1, e) refl
+      go (some s1) e = rw (t1, e, t2) refl
+
+  parts-3 : {b2 r2 : List ℕ} → bytes size1 r0 ≡ some (b1, r1) → bytes size2 r1 ≡ some (b2, r2) → bytes size3 r2 ≡ none
+      → from_parts c segment last size1 size2 size3 r0 ≡ none
+  parts-3 {b2} {r2} t1 t2 t3 = go (stream c b1 segment) refl (stream c b2 segment) refl
+    where
+      go : (x : Option (List ℕ)) → stream c b1 segment ≡ x → (y : Option (List ℕ)) → stream c b2 segment ≡ y
+          → from_parts c segment last size1 size2 size3 r0 ≡ none
+      go none e y f = rw (t1, e) refl
+      go (some s1) e none f = rw (t1, e, t2, f) refl
+      go (some s1) e (some s2) f = rw (t1, e, t2, f, t3) refl
+
+  parts-all : {b2 r2 b3 r3 : List ℕ} → bytes size1 r0 ≡ some (b1, r1) → bytes size2 r1 ≡ some (b2, r2) → bytes size3 r2 ≡ some (b3, r3)
+      → from_parts c segment last size1 size2 size3 r0 ≡ fours c b1 b2 b3 r3 segment last
+  parts-all {b2} {r2} {b3} {r3} t1 t2 t3 = go (stream c b1 segment) refl (stream c b2 segment) refl (stream c b3 segment) refl
+    where
+      go : (x : Option (List ℕ)) → stream c b1 segment ≡ x → (y : Option (List ℕ)) → stream c b2 segment ≡ y
+          → (z : Option (List ℕ)) → stream c b3 segment ≡ z
+          → from_parts c segment last size1 size2 size3 r0 ≡ fours c b1 b2 b3 r3 segment last
+      go none e y f z g = rw (t1, e) refl
+      go (some s1) e none f z g = rw (t1, e, t2, f) refl
+      go (some s1) e (some s2) f none g = rw (t1, e, t2, f, t3, g) refl
+      go (some s1) e (some s2) f (some s3) g = rw (t1, e, t2, f, t3, g) refl
 
 mod _ where
-  unfolding ◌gives◌ extend with and_then if◌then◌else◌
+  unfolding ◌gives◌ and_then with if◌then◌else◌
 
   pub literals-four_streams-returns-in_err-size1 :
       needs.literals-four_streams-returns-in_err-size1-goal
@@ -127,161 +303,243 @@ mod _ where
       let n1 = gave known.number-size1.ensures.twin known.in_ok-size1.is in
       let n2 = gave known.number-size2.ensures.twin known.in_ok-size2.is in
       let n3 = gave known.number-size3.ensures.twin known.in_ok-size3.is in
-      let fail = rw known.segment.is at (refused known.require.ensures.value known.in_err-require.is) in
+      let fail = rw known.len-regenerated.ensures.value at (rw known.segment.is at (refused known.require.ensures.value known.in_err-require.is)) in
       rw (n1, n2, n3, fail) refl
 
-  pub literals-four_streams-returns-in_err-take :
-      needs.literals-four_streams-returns-in_err-take-goal
-  literals-four_streams-returns-in_err-take known =
+  pub literals-four_streams-returns-in_err-bytes1 : needs.literals-four_streams-returns-in_err-bytes1-goal
+  literals-four_streams-returns-in_err-bytes1 known =
       let n1 = gave known.number-size1.ensures.twin known.in_ok-size1.is in
       let n2 = gave known.number-size2.ensures.twin known.in_ok-size2.is in
       let n3 = gave known.number-size3.ensures.twin known.in_ok-size3.is in
-      let c = rw known.segment.is at (held known.require.ensures.value known.in_ok-require.is) in
-      let fail = failed known.take.ensures.value (ap seen known.in_err-take.is) in
+      let c = rw known.len-regenerated.ensures.value at (rw known.segment.is at (held known.require.ensures.value known.in_ok-require.is)) in
+      let fail = failed known.take-bytes1.ensures.value (ap seen known.in_err-bytes1.is) in
       rw (n1, n2, n3, c, fail) refl
 
-  pub literals-four_streams-returns-in_err-stream :
-      needs.literals-four_streams-returns-in_err-stream-goal
-  literals-four_streams-returns-in_err-stream known =
+  pub literals-four_streams-returns-in_err-bytes2 : needs.literals-four_streams-returns-in_err-bytes2-goal
+  literals-four_streams-returns-in_err-bytes2 known =
       let n1 = gave known.number-size1.ensures.twin known.in_ok-size1.is in
       let n2 = gave known.number-size2.ensures.twin known.in_ok-size2.is in
       let n3 = gave known.number-size3.ensures.twin known.in_ok-size3.is in
-      let c = rw known.segment.is at (held known.require.ensures.value known.in_ok-require.is) in
-      let t1 = gave known.take.ensures.value (ap seen known.in_ok-take.is) in
-      let fail = rw known.segment.is at (appended-none known.stream.ensures.value known.in_err-stream.is) in
-      rw (n1, n2, n3, c, t1, fail) refl
+      let c = rw known.len-regenerated.ensures.value at (rw known.segment.is at (held known.require.ensures.value known.in_ok-require.is)) in
+      let t1 = gave known.take-bytes1.ensures.value (ap seen known.in_ok-bytes1.is) in
+      let fail = failed known.take-bytes2.ensures.value (ap seen known.in_err-bytes2.is) in
+      rw (n1, n2, n3, c) (sym (parts-2 known.args.code.now _ _ known.in_ok-size1.field-0 known.in_ok-size2.field-0 known.in_ok-size3.field-0 t1 fail))
 
-  pub literals-four_streams-returns-in_err-take-2 :
-      needs.literals-four_streams-returns-in_err-take-2-goal
-  literals-four_streams-returns-in_err-take-2 known =
+  pub literals-four_streams-returns-in_err-bytes3 : needs.literals-four_streams-returns-in_err-bytes3-goal
+  literals-four_streams-returns-in_err-bytes3 known =
       let n1 = gave known.number-size1.ensures.twin known.in_ok-size1.is in
       let n2 = gave known.number-size2.ensures.twin known.in_ok-size2.is in
       let n3 = gave known.number-size3.ensures.twin known.in_ok-size3.is in
-      let c = rw known.segment.is at (held known.require.ensures.value known.in_ok-require.is) in
-      let t1 = gave known.take.ensures.value (ap seen known.in_ok-take.is) in
-      let s1 = appended known.stream.ensures.value known.in_ok-stream.is in
-      let st1 = rw known.segment.is at s1.1 in
-      let fail = failed known.take-2.ensures.value (ap seen known.in_err-take-2.is) in
-      rw (n1, n2, n3, c, t1, st1, fail) refl
-
-  pub literals-four_streams-returns-in_err-stream-2 :
-      needs.literals-four_streams-returns-in_err-stream-2-goal
-  literals-four_streams-returns-in_err-stream-2 known =
-      let n1 = gave known.number-size1.ensures.twin known.in_ok-size1.is in
-      let n2 = gave known.number-size2.ensures.twin known.in_ok-size2.is in
-      let n3 = gave known.number-size3.ensures.twin known.in_ok-size3.is in
-      let c = rw known.segment.is at (held known.require.ensures.value known.in_ok-require.is) in
-      let t1 = gave known.take.ensures.value (ap seen known.in_ok-take.is) in
-      let s1 = appended known.stream.ensures.value known.in_ok-stream.is in
-      let st1 = rw known.segment.is at s1.1 in
-      let t2 = gave known.take-2.ensures.value (ap seen known.in_ok-take-2.is) in
-      let fail = rw known.segment.is at (appended-none known.stream-2.ensures.value known.in_err-stream-2.is) in
-      rw (n1, n2, n3, c, t1, st1, t2, fail) refl
-
-  pub literals-four_streams-returns-in_err-take-3 :
-      needs.literals-four_streams-returns-in_err-take-3-goal
-  literals-four_streams-returns-in_err-take-3 known =
-      let n1 = gave known.number-size1.ensures.twin known.in_ok-size1.is in
-      let n2 = gave known.number-size2.ensures.twin known.in_ok-size2.is in
-      let n3 = gave known.number-size3.ensures.twin known.in_ok-size3.is in
-      let c = rw known.segment.is at (held known.require.ensures.value known.in_ok-require.is) in
-      let t1 = gave known.take.ensures.value (ap seen known.in_ok-take.is) in
-      let s1 = appended known.stream.ensures.value known.in_ok-stream.is in
-      let st1 = rw known.segment.is at s1.1 in
-      let t2 = gave known.take-2.ensures.value (ap seen known.in_ok-take-2.is) in
-      let s2 = appended known.stream-2.ensures.value known.in_ok-stream-2.is in
-      let st2 = rw known.segment.is at s2.1 in
-      let fail = failed known.take-3.ensures.value (ap seen known.in_err-take-3.is) in
-      rw (n1, n2, n3, c, t1, st1, t2, st2, fail) refl
-
-  pub literals-four_streams-returns-in_err-stream-3 :
-      needs.literals-four_streams-returns-in_err-stream-3-goal
-  literals-four_streams-returns-in_err-stream-3 known =
-      let n1 = gave known.number-size1.ensures.twin known.in_ok-size1.is in
-      let n2 = gave known.number-size2.ensures.twin known.in_ok-size2.is in
-      let n3 = gave known.number-size3.ensures.twin known.in_ok-size3.is in
-      let c = rw known.segment.is at (held known.require.ensures.value known.in_ok-require.is) in
-      let t1 = gave known.take.ensures.value (ap seen known.in_ok-take.is) in
-      let s1 = appended known.stream.ensures.value known.in_ok-stream.is in
-      let st1 = rw known.segment.is at s1.1 in
-      let t2 = gave known.take-2.ensures.value (ap seen known.in_ok-take-2.is) in
-      let s2 = appended known.stream-2.ensures.value known.in_ok-stream-2.is in
-      let st2 = rw known.segment.is at s2.1 in
-      let t3 = gave known.take-3.ensures.value (ap seen known.in_ok-take-3.is) in
-      let fail = rw known.segment.is at (appended-none known.stream-3.ensures.value known.in_err-stream-3.is) in
-      rw (n1, n2, n3, c, t1, st1, t2, st2, t3, fail) refl
+      let c = rw known.len-regenerated.ensures.value at (rw known.segment.is at (held known.require.ensures.value known.in_ok-require.is)) in
+      let t1 = gave known.take-bytes1.ensures.value (ap seen known.in_ok-bytes1.is) in
+      let t2 = gave known.take-bytes2.ensures.value (ap seen known.in_ok-bytes2.is) in
+      let fail = failed known.take-bytes3.ensures.value (ap seen known.in_err-bytes3.is) in
+      rw (n1, n2, n3, c) (sym (parts-3 known.args.code.now _ _ known.in_ok-size1.field-0 known.in_ok-size2.field-0 known.in_ok-size3.field-0 t1 t2 fail))
 
   pub literals-four_streams-returns : needs.literals-four_streams-returns-goal
   literals-four_streams-returns known =
       let n1 = gave known.number-size1.ensures.twin known.in_ok-size1.is in
       let n2 = gave known.number-size2.ensures.twin known.in_ok-size2.is in
       let n3 = gave known.number-size3.ensures.twin known.in_ok-size3.is in
-      let c = rw known.segment.is at (held known.require.ensures.value known.in_ok-require.is) in
-      let t1 = gave known.take.ensures.value (ap seen known.in_ok-take.is) in
-      let s1 = appended known.stream.ensures.value known.in_ok-stream.is in
-      let st1 = rw known.segment.is at s1.1 in
-      let t2 = gave known.take-2.ensures.value (ap seen known.in_ok-take-2.is) in
-      let s2 = appended known.stream-2.ensures.value known.in_ok-stream-2.is in
-      let st2 = rw known.segment.is at s2.1 in
-      let t3 = gave known.take-3.ensures.value (ap seen known.in_ok-take-3.is) in
-      let s3 = appended known.stream-3.ensures.value known.in_ok-stream-3.is in
-      let st3 = rw known.segment.is at s3.1 in
-      let out3 : known.borrow-stream-3.new ≡ known.args.out.old ++ (s1.0 ++ s2.0 ++ s3.0) =
-        rw (s3.2, s2.2, s1.2)
-          (ap (λ l. l ++ s3.0) (append_assoc known.args.out.old s1.0 s2.0)
-            ∙ append_assoc known.args.out.old (s1.0 ++ s2.0) s3.0) in
-      let R = known.args.regenerated in
-    let last = stream known.args.code.now known.borrow-take-3.new.now (R - 3 * ((R + 3) / 4)) in
-    let spec_eq : four_streams known.args.code.now known.args.content.now R
-        ≡ with last (λ s4. some ((s1.0 ++ s2.0 ++ s3.0) ++ s4)) =
-      rw (n1, n2, n3, c, t1, st1, t2, st2, t3, st3) refl in
-    rw known.segment.is at known.stream-4.ensures.value
-      ∙ ap (λ l. extend l last) out3
-      ∙ sym (extend-with known.args.out.old (s1.0 ++ s2.0 ++ s3.0) last)
-      ∙ ap (extend known.args.out.old) (sym spec_eq)
-
-pub literals-four_streams-overflow_sub-result : needs.literals-four_streams-overflow_sub-result-goal
-literals-four_streams-overflow_sub-result known =
-    grind (held known.require.ensures.value known.in_ok-require.is)
+      let c = rw known.len-regenerated.ensures.value at (rw known.segment.is at (held known.require.ensures.value known.in_ok-require.is)) in
+      let t1 = gave known.take-bytes1.ensures.value (ap seen known.in_ok-bytes1.is) in
+      let t2 = gave known.take-bytes2.ensures.value (ap seen known.in_ok-bytes2.is) in
+      let t3 = gave known.take-bytes3.ensures.value (ap seen known.in_ok-bytes3.is) in
+      rw (n1, n2, n3, c, known.end-out) (rw (known.segment.is, known.len-regenerated.ensures.value) at known.streams.ensures.value
+        ∙ sym (parts-all known.args.code.now _ _ known.in_ok-size1.field-0 known.in_ok-size2.field-0 known.in_ok-size3.field-0 t1 t2 t3))
 
 mod _ where
   unfolding seen
-  pub literals-four_streams-stream-requires : needs.literals-four_streams-stream-requires-goal
-  literals-four_streams-stream-requires known =
-      let n1 = number-shorter 2 (gave known.number-size1.ensures.twin known.in_ok-size1.is) in
-      let n2 = number-shorter 2 (gave known.number-size2.ensures.twin known.in_ok-size2.is) in
-      let n3 = number-shorter 2 (gave known.number-size3.ensures.twin known.in_ok-size3.is) in
-      let t1 = bytes-lengths (gave known.take.ensures.value (ap seen known.in_ok-take.is)) in
-      omega (n1, n2, n3, t1.0, known.requires.0)
 
-  pub literals-four_streams-stream-2-requires : needs.literals-four_streams-stream-2-requires-goal
-  literals-four_streams-stream-2-requires known =
+  pub literals-four_streams-streams-requires : needs.literals-four_streams-streams-requires-goal
+  literals-four_streams-streams-requires known =
       let n1 = number-shorter 2 (gave known.number-size1.ensures.twin known.in_ok-size1.is) in
       let n2 = number-shorter 2 (gave known.number-size2.ensures.twin known.in_ok-size2.is) in
       let n3 = number-shorter 2 (gave known.number-size3.ensures.twin known.in_ok-size3.is) in
-      let t1 = bytes-lengths (gave known.take.ensures.value (ap seen known.in_ok-take.is)) in
-      let t2 = bytes-lengths (gave known.take-2.ensures.value (ap seen known.in_ok-take-2.is)) in
-      omega (n1, n2, n3, t1.1, t2.0, known.requires.0)
+      let t1 = bytes-lengths (gave known.take-bytes1.ensures.value (ap seen known.in_ok-bytes1.is)) in
+      let t2 = bytes-lengths (gave known.take-bytes2.ensures.value (ap seen known.in_ok-bytes2.is)) in
+      let t3 = bytes-lengths (gave known.take-bytes3.ensures.value (ap seen known.in_ok-bytes3.is)) in
+      let fits : 3 * known.segment.result ≤ known.len-regenerated.result =
+        grind (held known.require.ensures.value known.in_ok-require.is) in
+      let big = known.segment.is in
+      let len = known.len-regenerated.ensures.value in
+      (omega (n1, n2, n3, t1.0, known.requires), omega (n1, n2, n3, t1.1, t2.0, known.requires),
+        omega (n1, n2, n3, t1.1, t2.1, t3.0, known.requires), omega (n1, n2, n3, t1.1, t2.1, t3.1, known.requires),
+        omega known.requires, omega (fits, len), omega (big, len))
 
-  pub literals-four_streams-stream-3-requires : needs.literals-four_streams-stream-3-requires-goal
-  literals-four_streams-stream-3-requires known =
-      let n1 = number-shorter 2 (gave known.number-size1.ensures.twin known.in_ok-size1.is) in
-      let n2 = number-shorter 2 (gave known.number-size2.ensures.twin known.in_ok-size2.is) in
-      let n3 = number-shorter 2 (gave known.number-size3.ensures.twin known.in_ok-size3.is) in
-      let t1 = bytes-lengths (gave known.take.ensures.value (ap seen known.in_ok-take.is)) in
-      let t2 = bytes-lengths (gave known.take-2.ensures.value (ap seen known.in_ok-take-2.is)) in
-      let t3 = bytes-lengths (gave known.take-3.ensures.value (ap seen known.in_ok-take-3.is)) in
-      omega (n1, n2, n3, t1.1, t2.1, t3.0, known.requires.0)
+-- ---- the four streams of given bytes
 
-  pub literals-four_streams-stream-4-requires : needs.literals-four_streams-stream-4-requires-goal
-  literals-four_streams-stream-4-requires known =
-      let n1 = number-shorter 2 (gave known.number-size1.ensures.twin known.in_ok-size1.is) in
-      let n2 = number-shorter 2 (gave known.number-size2.ensures.twin known.in_ok-size2.is) in
-      let n3 = number-shorter 2 (gave known.number-size3.ensures.twin known.in_ok-size3.is) in
-      let t1 = bytes-lengths (gave known.take.ensures.value (ap seen known.in_ok-take.is)) in
-      let t2 = bytes-lengths (gave known.take-2.ensures.value (ap seen known.in_ok-take-2.is)) in
-      let t3 = bytes-lengths (gave known.take-3.ensures.value (ap seen known.in_ok-take-3.is)) in
-      omega (n1, n2, n3, t1.1, t2.1, t3.1, known.requires.0)
+-- what `finish` tells of a stream, from what `together` did
+finished : (c : Code) {b bits left out mid new : List ℕ} {found : Option (Unit {0})} (n : ℕ)
+    → some bits ≡ bits_of b → n ≤ length out → Decoded c n bits left out mid
+    → found gives new ≡ rest c (length mid - n) left (take n mid) → found gives new ≡ stream c b (length out)
+unfolding and_then with
+finished c {b} {bits} {left} {out} n is fits it got = got ∙ decoded-rest c n fits it 
+    ∙ ap (λ x. with x λ bits. and_then (times (length out) (symbol c) bits) λ symbols left. if length left == 0 then some symbols else none) is
+
+with-none : {A B : Type 0} (x : Option A) {F : A → Option B} → ((a : A) → F a ≡ none) → with x F ≡ none
+unfolding with
+with-none none no = refl
+with-none (some a) no = no a
+
+gives-with : (found : Option (Unit {0})) {o : List ℕ} (before : List ℕ) {x : Option (List ℕ)}
+    → found gives o ≡ x → found gives (before ++ o) ≡ with x (λ s. some (before ++ s))
+unfolding ◌gives◌ with
+gives-with none before is = rw (← is) refl
+gives-with (some _) before is = rw (← is) refl
+
+mod _ where
+  unfolding ◌gives◌ with
+
+  pub literals-streams-returns-in_err-bits1 : needs.literals-streams-returns-in_err-bits1-goal
+  literals-streams-returns-in_err-bits1 known =
+      let fail : bits_of known.args.bytes1.now ≡ none = sym known.back_bits-bits1.ensures.value ∙ known.in_err-bits1.is in
+      sym (rw fail refl)
+
+  pub literals-streams-returns-in_err-bits2 : needs.literals-streams-returns-in_err-bits2-goal
+  literals-streams-returns-in_err-bits2 known =
+      let fail : bits_of known.args.bytes2.now ≡ none = sym known.back_bits-bits2.ensures.value ∙ known.in_err-bits2.is in
+      sym (with-none (stream known.args.code.now known.args.bytes1.now known.args.segment) (λ s1. rw fail refl))
+
+  pub literals-streams-returns-in_err-bits3 : needs.literals-streams-returns-in_err-bits3-goal
+  literals-streams-returns-in_err-bits3 known =
+      let fail : bits_of known.args.bytes3.now ≡ none = sym known.back_bits-bits3.ensures.value ∙ known.in_err-bits3.is in
+      sym (with-none (stream known.args.code.now known.args.bytes1.now known.args.segment) (λ s1. with-none (stream known.args.code.now known.args.bytes2.now known.args.segment) (λ s2. rw fail refl)))
+
+  pub literals-streams-returns-in_err-bits4 : needs.literals-streams-returns-in_err-bits4-goal
+  literals-streams-returns-in_err-bits4 known =
+      let fail : bits_of known.args.bytes4.now ≡ none = sym known.back_bits-bits4.ensures.value ∙ known.in_err-bits4.is in
+      sym (with-none (stream known.args.code.now known.args.bytes1.now known.args.segment) (λ s1. with-none (stream known.args.code.now known.args.bytes2.now known.args.segment) (λ s2. with-none (stream known.args.code.now known.args.bytes3.now known.args.segment) (λ s3. rw fail refl))))
+
+  pub literals-streams-returns-in_err-finish : needs.literals-streams-returns-in_err-finish-goal
+  literals-streams-returns-in_err-finish known =
+      let N = length known.args.out.old in
+      let seg = known.args.segment in
+      let r = known.requires in
+      let p1 = known.split_at_mut-out1.ensures in
+      let p2 = known.split_at_mut-out2.ensures in
+      let p3 = known.split_at_mut-out3.ensures in
+      let l1 : length known.split_at_mut-out1.result.0.old ≡ seg = ap length p1.front ∙ length-take_of_le seg _ (omega r) in
+      let m1 : length known.split_at_mut-out1.result.1.old ≡ N - seg = ap length p1.rest ∙ length-drop seg _ in
+      let l2 : length known.split_at_mut-out2.result.0.old ≡ seg = ap length p2.front ∙ length-take_of_le seg _ (omega (r, m1)) in
+      let m2 : length known.split_at_mut-out2.result.1.old ≡ N - 2 * seg = ap length p2.rest ∙ length-drop seg _ ∙ omega m1 in
+      let l3 : length known.split_at_mut-out3.result.0.old ≡ seg = ap length p3.front ∙ length-take_of_le seg _ (omega (r, m2)) in
+      let l4 : length known.split_at_mut-out3.result.1.old ≡ N - 3 * seg = ap length p3.rest ∙ length-drop seg _ ∙ omega m2 in
+      let t = known.together-done.ensures in
+      let c = known.args.code.now in
+      let done = known.together-done.result in
+      let b1 : bits_of known.args.bytes1.now ≡ some known.in_ok-bits1.field-0 = sym known.back_bits-bits1.ensures.value ∙ known.in_ok-bits1.is in
+      let f1 = rw l1 at (finished c done (sym b1) (omega (t.fits, l1, l4, r)) t.first known.finish.ensures.value) in
+      let g1 = sym (rw known.in_err-finish.is at f1) in
+      rw (g1) refl
+
+  pub literals-streams-returns-in_err-finish-2 : needs.literals-streams-returns-in_err-finish-2-goal
+  literals-streams-returns-in_err-finish-2 known =
+      let N = length known.args.out.old in
+      let seg = known.args.segment in
+      let r = known.requires in
+      let p1 = known.split_at_mut-out1.ensures in
+      let p2 = known.split_at_mut-out2.ensures in
+      let p3 = known.split_at_mut-out3.ensures in
+      let l1 : length known.split_at_mut-out1.result.0.old ≡ seg = ap length p1.front ∙ length-take_of_le seg _ (omega r) in
+      let m1 : length known.split_at_mut-out1.result.1.old ≡ N - seg = ap length p1.rest ∙ length-drop seg _ in
+      let l2 : length known.split_at_mut-out2.result.0.old ≡ seg = ap length p2.front ∙ length-take_of_le seg _ (omega (r, m1)) in
+      let m2 : length known.split_at_mut-out2.result.1.old ≡ N - 2 * seg = ap length p2.rest ∙ length-drop seg _ ∙ omega m1 in
+      let l3 : length known.split_at_mut-out3.result.0.old ≡ seg = ap length p3.front ∙ length-take_of_le seg _ (omega (r, m2)) in
+      let l4 : length known.split_at_mut-out3.result.1.old ≡ N - 3 * seg = ap length p3.rest ∙ length-drop seg _ ∙ omega m2 in
+      let t = known.together-done.ensures in
+      let c = known.args.code.now in
+      let done = known.together-done.result in
+      let b1 : bits_of known.args.bytes1.now ≡ some known.in_ok-bits1.field-0 = sym known.back_bits-bits1.ensures.value ∙ known.in_ok-bits1.is in
+      let f1 = rw l1 at (finished c done (sym b1) (omega (t.fits, l1, l4, r)) t.first known.finish.ensures.value) in
+      let b2 : bits_of known.args.bytes2.now ≡ some known.in_ok-bits2.field-0 = sym known.back_bits-bits2.ensures.value ∙ known.in_ok-bits2.is in
+      let f2 = rw l2 at (finished c done (sym b2) (omega (t.fits, l2, l4, r)) t.second known.finish-2.ensures.value) in
+      let g1 = sym (rw known.in_ok-finish.is at f1) in
+      let g2 = sym (rw known.in_err-finish-2.is at f2) in
+      rw (g1, g2) refl
+
+  pub literals-streams-returns-in_err-finish-3 : needs.literals-streams-returns-in_err-finish-3-goal
+  literals-streams-returns-in_err-finish-3 known =
+      let N = length known.args.out.old in
+      let seg = known.args.segment in
+      let r = known.requires in
+      let p1 = known.split_at_mut-out1.ensures in
+      let p2 = known.split_at_mut-out2.ensures in
+      let p3 = known.split_at_mut-out3.ensures in
+      let l1 : length known.split_at_mut-out1.result.0.old ≡ seg = ap length p1.front ∙ length-take_of_le seg _ (omega r) in
+      let m1 : length known.split_at_mut-out1.result.1.old ≡ N - seg = ap length p1.rest ∙ length-drop seg _ in
+      let l2 : length known.split_at_mut-out2.result.0.old ≡ seg = ap length p2.front ∙ length-take_of_le seg _ (omega (r, m1)) in
+      let m2 : length known.split_at_mut-out2.result.1.old ≡ N - 2 * seg = ap length p2.rest ∙ length-drop seg _ ∙ omega m1 in
+      let l3 : length known.split_at_mut-out3.result.0.old ≡ seg = ap length p3.front ∙ length-take_of_le seg _ (omega (r, m2)) in
+      let l4 : length known.split_at_mut-out3.result.1.old ≡ N - 3 * seg = ap length p3.rest ∙ length-drop seg _ ∙ omega m2 in
+      let t = known.together-done.ensures in
+      let c = known.args.code.now in
+      let done = known.together-done.result in
+      let b1 : bits_of known.args.bytes1.now ≡ some known.in_ok-bits1.field-0 = sym known.back_bits-bits1.ensures.value ∙ known.in_ok-bits1.is in
+      let f1 = rw l1 at (finished c done (sym b1) (omega (t.fits, l1, l4, r)) t.first known.finish.ensures.value) in
+      let b2 : bits_of known.args.bytes2.now ≡ some known.in_ok-bits2.field-0 = sym known.back_bits-bits2.ensures.value ∙ known.in_ok-bits2.is in
+      let f2 = rw l2 at (finished c done (sym b2) (omega (t.fits, l2, l4, r)) t.second known.finish-2.ensures.value) in
+      let b3 : bits_of known.args.bytes3.now ≡ some known.in_ok-bits3.field-0 = sym known.back_bits-bits3.ensures.value ∙ known.in_ok-bits3.is in
+      let f3 = rw l3 at (finished c done (sym b3) (omega (t.fits, l3, l4, r)) t.third known.finish-3.ensures.value) in
+      let g1 = sym (rw known.in_ok-finish.is at f1) in
+      let g2 = sym (rw known.in_ok-finish-2.is at f2) in
+      let g3 = sym (rw known.in_err-finish-3.is at f3) in
+      rw (g1, g2, g3) refl
+
+  pub literals-streams-returns : needs.literals-streams-returns-goal
+  literals-streams-returns known =
+      let N = length known.args.out.old in
+      let seg = known.args.segment in
+      let r = known.requires in
+      let p1 = known.split_at_mut-out1.ensures in
+      let p2 = known.split_at_mut-out2.ensures in
+      let p3 = known.split_at_mut-out3.ensures in
+      let l1 : length known.split_at_mut-out1.result.0.old ≡ seg = ap length p1.front ∙ length-take_of_le seg _ (omega r) in
+      let m1 : length known.split_at_mut-out1.result.1.old ≡ N - seg = ap length p1.rest ∙ length-drop seg _ in
+      let l2 : length known.split_at_mut-out2.result.0.old ≡ seg = ap length p2.front ∙ length-take_of_le seg _ (omega (r, m1)) in
+      let m2 : length known.split_at_mut-out2.result.1.old ≡ N - 2 * seg = ap length p2.rest ∙ length-drop seg _ ∙ omega m1 in
+      let l3 : length known.split_at_mut-out3.result.0.old ≡ seg = ap length p3.front ∙ length-take_of_le seg _ (omega (r, m2)) in
+      let l4 : length known.split_at_mut-out3.result.1.old ≡ N - 3 * seg = ap length p3.rest ∙ length-drop seg _ ∙ omega m2 in
+      let t = known.together-done.ensures in
+      let c = known.args.code.now in
+      let done = known.together-done.result in
+      let b1 : bits_of known.args.bytes1.now ≡ some known.in_ok-bits1.field-0 = sym known.back_bits-bits1.ensures.value ∙ known.in_ok-bits1.is in
+      let f1 = rw l1 at (finished c done (sym b1) (omega (t.fits, l1, l4, r)) t.first known.finish.ensures.value) in
+      let b2 : bits_of known.args.bytes2.now ≡ some known.in_ok-bits2.field-0 = sym known.back_bits-bits2.ensures.value ∙ known.in_ok-bits2.is in
+      let f2 = rw l2 at (finished c done (sym b2) (omega (t.fits, l2, l4, r)) t.second known.finish-2.ensures.value) in
+      let b3 : bits_of known.args.bytes3.now ≡ some known.in_ok-bits3.field-0 = sym known.back_bits-bits3.ensures.value ∙ known.in_ok-bits3.is in
+      let f3 = rw l3 at (finished c done (sym b3) (omega (t.fits, l3, l4, r)) t.third known.finish-3.ensures.value) in
+      let b4 : bits_of known.args.bytes4.now ≡ some known.in_ok-bits4.field-0 = sym known.back_bits-bits4.ensures.value ∙ known.in_ok-bits4.is in
+      let f4 = rw l4 at (finished c done (sym b4) (omega (t.fits, l4, r)) t.fourth known.finish-4.ensures.value) in
+      let g1 = sym (rw known.in_ok-finish.is at f1) in
+      let g2 = sym (rw known.in_ok-finish-2.is at f2) in
+      let g3 = sym (rw known.in_ok-finish-3.is at f3) in
+      let o1 = known.borrow-finish.new in
+      let o2 = known.borrow-finish-2.new in
+      let o3 = known.borrow-finish-3.new in
+      let o4 = known.borrow-finish-4.new in
+      let whole : known.args.out.new ≡ o1 ++ o2 ++ o3 ++ o4 =
+        known.end-out ∙ p1.writes_back
+        ∙ rw (known.end-out1, known.end-more-2, p2.writes_back, known.end-out2, known.end-more, p3.writes_back,
+              known.end-out3, known.end-out4)
+          (sym (append_assoc o1 o2 (o3 ++ o4)) ∙ sym (append_assoc (o1 ++ o2) o3 o4)) in
+      rw (whole, g1, g2, g3) (gives-with known.finish-4.result (o1 ++ o2 ++ o3) f4)
+
+pub literals-streams-split_at_mut-out2-requires : needs.literals-streams-split_at_mut-out2-requires-goal
+literals-streams-split_at_mut-out2-requires known =
+    let r = known.requires in
+    let p1 = known.split_at_mut-out1.ensures in
+    let m1 = ap length p1.rest ∙ length-drop known.args.segment _ in
+    omega (r, m1)
+
+pub literals-streams-split_at_mut-out3-requires : needs.literals-streams-split_at_mut-out3-requires-goal
+literals-streams-split_at_mut-out3-requires known =
+    let r = known.requires in
+    let p1 = known.split_at_mut-out1.ensures in
+    let p2 = known.split_at_mut-out2.ensures in
+    let m1 = ap length p1.rest ∙ length-drop known.args.segment _ in
+    let m2 = ap length p2.rest ∙ length-drop known.args.segment _ in
+    omega (r, m1, m2)
 
 -- ---- a tree takes from the front
 
@@ -354,7 +612,7 @@ bytes-front {n} {input} is = let it = bytes-gave is in ap length it.1 ∙ length
 -- ---- the section
 
 mod _ where
-  unfolding pair ◌leaving◌ with and_then if◌then◌else◌
+  unfolding pair ◌gives◌ ◌leaving◌ with and_then if◌then◌else◌
 
   pub literals-literals-returns-in_err-first : needs.literals-literals-returns-in_err-first-goal
   literals-literals-returns-in_err-first known =
@@ -786,7 +1044,8 @@ mod _ where
         ] in
       let r_small = mod-lt (h / 2 ^ 4) {m = 2 ^ m.value-field-2} (omega (two-pow-le-two-pow 0 m.value-field-2 omega)) in
       (content_small,
-        rw regen_eq (omega (r_small, two-pow-le-two-pow m.value-field-2 18 w18)))
+        let len = ap length known.deref_mut-else-streams-eq1.ensures.before ∙ known.zeroed-out.ensures.len ∙ regen_eq in
+        omega (len, r_small, two-pow-le-two-pow m.value-field-2 18 w18))
 
   pub literals-literals-returns-in_err-stream : needs.literals-literals-returns-in_err-stream-goal
   literals-literals-returns-in_err-stream known =
@@ -847,7 +1106,8 @@ mod _ where
       let regen_eq : known.regenerated.result ≡ h / 2 ^ 4 % 2 ^ m.value-field-2 =
         known.regenerated.is ∙ rw pow_small (bit_and-two-pow-sub-one m.value-field-2 (h / 2 ^ 4)) in
       let one : (m.value-field-0 == 1) ≡ true = grind known.if-streams-eq1.is in
-      let fail = rw regen_eq at (appended-none known.stream.ensures.value known.in_err-stream.is) in
+      let len = ap length known.deref_mut.ensures.before ∙ known.zeroed-out.ensures.len ∙ regen_eq in
+      let fail = sym (rw (known.in_err-stream.is, len) at known.stream.ensures.value) in
       rw (head, c_ge, sizes_eq, hd, ct, tree_ok, code_is, one, fail) refl
 
   pub literals-literals-returns-in_err-four_streams : needs.literals-literals-returns-in_err-four_streams-goal
@@ -909,7 +1169,8 @@ mod _ where
       let regen_eq : known.regenerated.result ≡ h / 2 ^ 4 % 2 ^ m.value-field-2 =
         known.regenerated.is ∙ rw pow_small (bit_and-two-pow-sub-one m.value-field-2 (h / 2 ^ 4)) in
       let one : (m.value-field-0 == 1) ≡ false = grind known.if-streams-eq1.is in
-      let fail = rw regen_eq at (appended-none known.four_streams.ensures.value known.in_err-four_streams.is) in
+      let len = ap length known.deref_mut-else-streams-eq1.ensures.before ∙ known.zeroed-out.ensures.len ∙ regen_eq in
+      let fail = sym (rw (known.in_err-four_streams.is, len) at known.four_streams.ensures.value) in
       rw (head, c_ge, sizes_eq, hd, ct, tree_ok, code_is, one, fail) refl
 
   pub literals-literals-returns : needs.literals-literals-returns-goal
@@ -1013,17 +1274,19 @@ mod _ where
             elim lt.if-streams-eq1.branch [
               | inl w2 ↦
                   let one : (m.value-field-0 == 1) ≡ true = grind w2.if-streams-eq1.is in
-                  let a = appended w2.stream.ensures.value w2.in_ok-stream.is in
-                  let out_is : lt.if-streams-eq1.out ≡ a.0 =
-                    w2.out-is ∙ a.2 ∙ rw lt.with_capacity-out.ensures.value refl in
+                  let len = ap length w2.deref_mut.ensures.before ∙ lt.zeroed-out.ensures.len ∙ regen_eq in
+                  let done = sym (rw (w2.in_ok-stream.is, len) at w2.stream.ensures.value) in
+                  let out_is : lt.if-streams-eq1.out ≡ w2.deref_mut.result.new =
+                    w2.out-is ∙ sym w2.deref_mut.ensures.after in
                   rw (known.end-previous, lt.previous-is, lt.value-is, out_is, head, c_ge, sizes_eq, hd, ct,
-                      tree_ok, code_is, one, rw regen_eq at a.1) refl
+                      tree_ok, code_is, one, done) refl
               | inr w2 ↦
                   let one : (m.value-field-0 == 1) ≡ false = grind w2.if-streams-eq1.is in
-                  let a = appended w2.four_streams.ensures.value w2.in_ok-four_streams.is in
-                  let out_is : lt.if-streams-eq1.out ≡ a.0 =
-                    w2.out-is ∙ a.2 ∙ rw lt.with_capacity-out.ensures.value refl in
+                  let len = ap length w2.deref_mut-else-streams-eq1.ensures.before ∙ lt.zeroed-out.ensures.len ∙ regen_eq in
+                  let done = sym (rw (w2.in_ok-four_streams.is, len) at w2.four_streams.ensures.value) in
+                  let out_is : lt.if-streams-eq1.out ≡ w2.deref_mut-else-streams-eq1.result.new =
+                    w2.out-is ∙ sym w2.deref_mut-else-streams-eq1.ensures.after in
                   rw (known.end-previous, lt.previous-is, lt.value-is, out_is, head, c_ge, sizes_eq, hd, ct,
-                      tree_ok, code_is, one, rw regen_eq at a.1) refl
+                      tree_ok, code_is, one, done) refl
             ]
       ]

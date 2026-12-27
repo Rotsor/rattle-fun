@@ -19,7 +19,7 @@
 //! proved of what the rows hold: a distance is tested to be in the input and the window, and each match is counted.
 
 use crate::fast::{append, catch_up, checked, extend, kept, read32, read64, same4, KEY4, KEY6};
-use crate::fresh::zeros;
+use crate::fresh::{untouched, zeros};
 use crate::lazy::{count_first, high, least, low32};
 use crate::lazy157::repeat;
 use crate::matches::value_of;
@@ -82,7 +82,7 @@ impl Rows {
         let log = if hlog > wide { hlog - wide } else { 1 };
         // `look` stores in a smaller row before it loads from it, so that only the pages of rows in use are asked for
         Rows {
-            table: if wide == 5 { zeros((1 << log) * (1 << wide)) } else { vec![0; (1 << log) * (1 << wide)] },
+            table: if wide == 5 { zeros((1 << log) * (1 << wide)) } else { untouched((1 << log) * (1 << wide)) },
             width: 1 << wide,
             mask: (1 << log) - 1,
             bits: log + 8,
@@ -93,6 +93,12 @@ impl Rows {
             window: 1 << wlog,
             tries,
         }
+    }
+
+    /// Where the positions start that aren't in the rows yet, nor passed over
+    #[inline(always)]
+    pub fn waiting(&self) -> usize {
+        self.next
     }
 
     /// The positions before `p` aren't put in the rows, if they aren't yet.

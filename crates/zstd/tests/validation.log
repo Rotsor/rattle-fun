@@ -33,3 +33,13 @@
 2026-12-24T22:52:13 DONE  0 failures; corpus/results/final.json
 2026-12-24T22:53:16 START test builds=before-tuning:e36c18515660aee7,frozen:8efaf4b30f414de7 levels=1-15(15) decompress=False why='the final run'
 2026-12-24T23:12:34 STOPPED test builds=before-tuning,frozen: by the user's decision, 16 minutes in, before it printed anything
+2026-12-25T06:13:45 START validation4 builds=levels22-a:11e99c8126fd0141,sizes-a:a0e5afb160eefcf0 levels=9-15(7) decompress=False why='phase 12: levels 9 to 15, blocks cut by cost, dearer literals, new rows'
+2026-12-25T06:37:33 DONE  levels22-a=0.9895 (0.9847 against 1.4.8) sizes-a=0.9749 (0.9701 against 1.4.8) change=0.9852
+2026-12-25T06:38:06 START validation4 builds=sizes-a:a0e5afb160eefcf0 levels=16-22(7) decompress=False why='phase 11: levels 16 to 22'
+2026-12-25T08:16:25 DONE  sizes-a=0.9951 (0.9897 against 1.4.8)
+2026-12-25T08:21:59 START validation4 builds=levels22-a:11e99c8126fd0141,sizes-a:a0e5afb160eefcf0 levels=9-15(4) decompress=True why='phase 12: decompression, the same look'
+2026-12-25T08:23:26 DONE  decompress=1.0506
+2026-12-25T12:50:59 START validation5 builds=merged-a:1952fc231e73c10b,joint-b:35f15850b05508e8 levels=1-15(15) decompress=False joint=True why='phase 15: levels 1 to 15 by the joint score, rules in TUNING.md'
+2026-12-25T13:36:07 DONE  merged-a=0.9880 (0.9812 against 1.4.8) joint-b=0.9837 (0.9770 against 1.4.8) change=0.9957 joint:merged-a=0.9954 (1.0028 at 2p) joint:joint-b=0.9839 (0.9840 at 2p) joint:change=0.9884 (0.9812 at 2p)
+2026-12-25T13:36:07 START validation5 builds=merged-a:1952fc231e73c10b,joint-b:35f15850b05508e8 levels=16-22(7) decompress=False joint=True why='phase 15: levels 16 to 22 by the joint score, the same look'
+2026-12-25T16:59:12 DONE  merged-a=0.9939 (0.9848 against 1.4.8) joint-b=0.9930 (0.9839 against 1.4.8) change=0.9991 joint:merged-a=0.9946 (0.9953 at 2p) joint:joint-b=0.9922 (0.9914 at 2p) joint:change=0.9976 (0.9961 at 2p)

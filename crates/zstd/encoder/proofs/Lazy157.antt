@@ -24,8 +24,8 @@ from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 -- ---- Finder::empty
 
-pub lazy157-impl-Finder-empty-vec!overflow_mul-result : needs.lazy157-impl-Finder-empty-vec!overflow_mul-result-goal
-lazy157-impl-Finder-empty-vec!overflow_mul-result known = grind with_powers
+pub lazy157-impl-Finder-empty-overflow_mul-result-2 : needs.lazy157-impl-Finder-empty-overflow_mul-result-2-goal
+lazy157-impl-Finder-empty-overflow_mul-result-2 known = grind with_powers
 
 pub lazy157-impl-Finder-empty-overflow_mul-result : needs.lazy157-impl-Finder-empty-overflow_mul-result-goal
 lazy157-impl-Finder-empty-overflow_mul-result known = grind with_powers

@@ -510,6 +510,24 @@ fse-impl-Table-bits-returns known =
 mod _ where
   unfolding update ◌leaving◌
 
+  pub fse-impl-Table-entry-returns-clause-is : needs.fse-impl-Table-entry-returns-clause-is-goal
+  fse-impl-Table-entry-returns-clause-is known =
+      let v = known.element-value.value in
+      let e0 : known.fields_of-value.symbol ≡ v.0 = ap (λ (e : Entry). e.0) (sym known.fields_of-value.is) in
+      let e1 : known.fields_of-value-2.bits ≡ v.1 = ap (λ (e : Entry). e.1) (sym known.fields_of-value-2.is) in
+      let e2 : known.fields_of-value-3.baseline ≡ v.2 = ap (λ (e : Entry). e.2) (sym known.fields_of-value-3.is) in
+      rw (e0, e1, e2, known.fields_of-self.is, ← known.deref-symbol.ensures.value, at-get_or known.deref-symbol.result.now known.args.state (0, 0, 0) known.element-value.is) refl
+
+  pub fse-impl-Table-entry-returns-clause-fits : needs.fse-impl-Table-entry-returns-clause-fits-goal
+  fse-impl-Table-entry-returns-clause-fits known =
+      let v = known.element-value.value in
+      let e1 : known.fields_of-value-2.bits ≡ v.1 = ap (λ (e : Entry). e.1) (sym known.fields_of-value-2.is) in
+      let e2 : known.fields_of-value-3.baseline ≡ v.2 = ap (λ (e : Entry). e.2) (sym known.fields_of-value-3.is) in
+      let inv = known.invariant_of-self.fits in
+      let fits = rw (← known.deref-symbol.ensures.value, at-get_or known.deref-symbol.result.now known.args.state (0, 0, 0) known.element-value.is)
+        at (allfit-at _ _ known.args.state inv.2 (omega (rw known.fields_of-self.is at known.requires, inv.1))) in
+      rw (e1, e2, known.fields_of-self.is) fits
+
   pub fse-impl-Table-update-number-requires : needs.fse-impl-Table-update-number-requires-goal
   fse-impl-Table-update-number-requires known =
       let inv = known.invariant_of-self.fits in

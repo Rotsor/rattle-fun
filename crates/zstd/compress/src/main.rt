@@ -1,13 +1,14 @@
 //! `compress [-LEVEL | --fast=N] [--exact=VERSION]`, in either order, from standard input to standard output: one zstd
-//! frame (RFC 8878). LEVEL is a number of one or two digits, from 1 (the fastest) to 15 (the
-//! smallest): 0 or none is the default, 3, and more than 15 is 15, but for `--exact=1.5.7`, which has levels to 22.
+//! frame (RFC 8878). LEVEL is a number of one or two digits, from 1 (the fastest) to 22 (the
+//! smallest): 0 or none is the default, 3, and more than 22 is 22. From 20 on, a decoder needs more memory for inputs over 8 MiB: a
+//! window of 32, 64 and 128 MiB at levels 20, 21 and 22, as at libzstd's.
 //! `--fast=N`, with N below 1000000, is libzstd's level -N, which is only for `--exact=1.5.7`; without that it is level 1.
 //!
 //! With `--exact=1.4.8` the frame is, byte for byte, what libzstd 1.4.8's `ZSTD_compress` writes at the
 //! level (tested, not proved), if `encoder::exact` has one: at levels up to 15 for inputs of more than
 //! 256 KB and less than 3.5 GiB, up to 12 for up to 256 KB, and up to 10 for up to 16 KB. With
 //! `--exact=1.5.7` it is libzstd 1.5.7's, at levels up to 22 and at the negative ones. Otherwise it
-//! is the frame without `--exact`, and once that is written, one line on standard error says so and why:
+//! is the frame without `--exact`, of level 15 for a higher one, and once that is written, one line on standard error says so and why:
 //! the level isn't covered for the input's size, or a check of the exact frame failed, which is a bug.
 //! So too for `--exact` without a version, or with one that isn't supported.
 //!
@@ -16,7 +17,7 @@
 
 #![never_panics]
 
-use encoder::{compress_level, exact, exact_fast, Inexact, Version, DEFAULT_LEVEL};
+use encoder::{compress_level, exact, exact_fast, roomy, Inexact, Version, DEFAULT_LEVEL, MAX_SEARCHED};
 use std::env::Args;
 use std::mem::ManuallyDrop;
 use std::io;
@@ -34,9 +35,11 @@ const ERRORS: u32 = 2;
 
 /// Each read has so much room, since a pipe or a socket of packets drops what doesn't fit.
 const ROOM: usize = 1 << 18;
-/// The input's buffer begins with so much and grows by at least so much, since growing copies it. New
-/// pages take no memory until they are touched.
-const LEAST_GROWTH: usize = 1 << 28;
+/// The input's first buffer. An input that leaves less than `ROOM` of it, so one of `ROOM` or more, moves to a large one in huge
+/// pages. A smaller input would pay for 2 MB of memory, and a larger first buffer for a longer copy.
+const FIRST: usize = 2 * ROOM - 1;
+/// The large buffer's capacity to begin with. Its pages take no memory until they are touched.
+const LARGE: usize = 1 << 28;
 
 const V1_4_8: &[u8] = b"1.4.8";
 const V1_5_7: &[u8] = b"1.5.7";
@@ -64,6 +67,7 @@ fn main() -> u8
     let Some(asked) = asked else {
         return write_output(&compress_level(input, ours));
     };
+    let ours = if ours > MAX_SEARCHED { MAX_SEARCHED } else { ours };
     let why = match version_of(asked) {
         Some(version) => match if fast > 0 { exact_fast(input, fast, version) } else { exact(input, level, version) } {
             Ok(frame) => return write_output(&frame),
@@ -79,21 +83,26 @@ fn main() -> u8
     status
 }
 
-/// `cli::read_input`, but for the size that the buffer begins with, there 512 KiB: a larger input was
-/// copied out of that, which took 1 to 2% of the time to compress a few megabytes at level 1.
+/// `cli::read_input`, but for its buffers. That one copies an input of over 512 KiB, and Rattle's heap declines huge pages for it.
 fn read_input() -> Option<Vec<u8>>
     requires io { [] ≡ io.old }
     always io { Own (OnCourse λ _ _. ⊥) io.log }
     ensures io { elim result [ Some input ↦ cli_specs.Moved io.new input [] × ReadAll io.new | None ↦ ¬ NoneFailed io.new ] }
 {
-    let mut buffer = Vec::zeroed(LEAST_GROWTH);
+    let mut buffer = Vec::zeroed(FIRST);
     let mut filled = 0;
     loop {
         if buffer.len() - filled < ROOM {
-            buffer.extend_zeroed(filled.max(LEAST_GROWTH));
+            if buffer.len() == FIRST {
+                let mut large = roomy(LARGE);
+                large.extend_from_bytes(&buffer[..filled]);
+                buffer = large;
+            }
+            // no more than the next read may fill, so that the zeros are still in the cache then
+            buffer.resize_with_copies(filled + ROOM, 0);
             continue;
         }
-        let Ok(count) = io::read(INPUT, &mut buffer[filled..]) else {
+        let Ok(count) = io::read(INPUT, &mut buffer[filled..filled + ROOM]) else {
             return None
         };
         if count == 0 {

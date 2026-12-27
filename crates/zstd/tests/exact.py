@@ -640,9 +640,10 @@ def warnings(program):
         run = subprocess.run([program, *words], input=data, capture_output=True)
         check(f"{name}: exit status {run.returncode}, said {run.stderr!r}", (run.returncode, run.stderr) == (0, said))
         if said:
-            plain = subprocess.run([program, *(w for w in words if not w.startswith("--exact"))], input=data,
-                                   capture_output=True)
-            check(f"{name}: the output isn't the one without --exact", plain.stdout == run.stdout)
+            # `--exact` where it has no frame stops at level 15
+            plain = subprocess.run([program, *("-15" if w == "-99" else w for w in words if not w.startswith("--exact"))],
+                                   input=data, capture_output=True)
+            check(f"{name}: the output isn't the one without --exact, of level 15 at most", plain.stdout == run.stdout)
         for where, command, errors in (("closed", [*shell, program, *words], None), ("full", [program, *words], full),
                                        ("a broken pipe", [program, *words], broken)):
             other = subprocess.run(command, input=data, stdout=subprocess.PIPE, stderr=errors)

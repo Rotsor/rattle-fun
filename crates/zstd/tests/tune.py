@@ -8,9 +8,11 @@ Usage, from crates/, after `python3 -I zstd/tests/corpus.py`:
     python3 zstd/tests/tune.py --save NAME          # keep the current build in corpus/builds/NAME
     python3 zstd/tests/tune.py NAME                 # its score on development, levels 1 to 15
     python3 zstd/tests/tune.py NAME --quick         # levels 1, 3, 5, 7 and 9
+    python3 zstd/tests/tune.py NAME --high --under 2         # levels 16 to 22, on the files of less than 2 MB
     python3 zstd/tests/tune.py NAME OTHER           # two builds, and OTHER's score over NAME's
-    python3 zstd/tests/tune.py NAME OTHER --decompress          # the time to decompress their frames
-    python3 zstd/tests/tune.py NAME OTHER --validation "WHY"    # one look at validation, logged
+    python3 zstd/tests/tune.py NAME OTHER --decompress          # the time libzstd 1.5.7 takes to decompress their frames (1.4.8 until 2026-12-25)
+    python3 zstd/tests/tune.py NAME [OTHER] --joint             # the joint score too: size, compression and decompression
+    python3 zstd/tests/tune.py NAME OTHER --validation "WHY"    # one look at validation, logged; with --joint, the same look
     python3 zstd/tests/tune.py NAME --profile json/gsoc-2018.json --level 3
 
     python3 zstd/tests/tune.py NAME --half 1        # only what was development until phase 9; 2: what was validation
@@ -28,6 +30,8 @@ the reference's at our size, at its nearest end if our size is off the curve. It
 all of libzstd's levels give about the same size, so files whose curve spans less than 2% are left out
 of it, and `same level` has all files: our time over that of libzstd's same level.
 Averages are geometric: over a kind's files, then over kinds.
+Levels 16 to 22 are scored apart from the others (`--high`), against the hull of libzstd's levels 1 to 22, whose times are cached
+apart too, so that the scores of levels 1 to 15 stay what they were.
 
 THE TIMES. All programs are timed the same way, one at a time, pinned to one core (`--core`), each
 time the best of at least three rounds, or two if it is over 0.1 s; in a round, the programs compared run one right after the other, in
@@ -59,15 +63,32 @@ can't be cached fairly, since the machine drifts by more than what we look for. 
 there times the ratio of the two, for both versions' curves. Only ratios between libzstd's own levels, timed together, come from
 the cache. The newest libzstd's curve is timed together with 1.4.8's.
 
+THE JOINT SCORE (`--joint`; phase 15 of TUNING.md) is score * (D / D_ref) ^ p. D is the time that libzstd 1.5.7's decoder takes for
+our frame, D_ref the same for libzstd's own frame at our compression time: between the hull's two levels around it, in logs, as the size
+is. Off the hull, D_ref is that of its nearest end. The price p is one per level, the same for all files, read off the mean curve of development: 0.19 at
+level 1, 0.10 at 2, 0.07 at 3 to 8 and 0.05 from 9 on (`price_of`). All is printed at p and at 2p, as a change has to be better at both.
+`--reprice FILE,...` prints the joint score again from the `--json` of an earlier run, or of several with other levels, without timing anything,
+with today's prices.
+- The timing: `zloop.c d` with libzstd 1.5.7 reads all frames into memory, then decodes them one after the other, over and over, each into
+  a new block of memory that the process has already touched. The files under 1 MB are one process with 12 passes, the others another with 3;
+  each has at least three rounds, and the least time counts. Ours and libzstd's frames go through the same program, so both are warm alike.
+- The drift: libzstd 1.5.7's decoding curve (its own frames of all levels, timed in the same rounds) is cached in `corpus/cache/`, as the
+  compression curves are. Each run decodes libzstd's frames of the same level beside ours, in the same rounds, and D is the
+  cached time of those frames times the ratio of the two.
+- For two builds, the turning price is the p at which the change neither gains nor loses, and on which side of it the second build is better
+  ("none": the same verdict at every price). For the row of all levels it is one p for all of them; "times p" says it as a multiple of the levels' prices.
+- `--joint` adds about 8 s for a level and build; two builds at levels 1 to 15 take some 20 minutes in all.
+- Our own decoder isn't timed here; `whole.py` does that.
+
 THE NOISE, from one build against itself on 2026-12-23, on an idle machine (3 runs at levels 1 to 15 and 4
 quick ones): the overall score changed by at most 0.0001, one level's by 0.0006, one kind's over all levels
 by 0.001, and one kind's at one level by 0.004 (95% of them by 0.001). In time at the same level: 0.2%
 overall, 0.9% for a level, 1.2% for a kind at a level (95%). Two builds that differed only in where their
 functions lie changed the overall score by 0.0001 too (in
-quick runs, with an earlier way of timing the small files). A run takes 4 minutes for one build and 6 for two;
+quick runs, with an earlier way of timing the small files). A run takes 4 minutes for one build and 6 for two (without `--joint`);
 a quick one, under a minute.
 
-VALIDATION is `validation3` since the retest after phase 10. It was `validation2` in phases 9 and 10 (`--set validation2`),
+VALIDATION is `validation5` since 2026-12-25. It was `validation4` in phases 11 and 12, `validation3` in the retest after phase 10 and `validation2` in phases 9 and 10 (`--set NAME`),
 and before them what is now half 2 of development (`--half 2`). It
 prints scores by kind and nothing about single files, and each look adds a line to
 `validation.log` before it starts, with the reason. `--final` is the same for the sealed test set.
@@ -88,6 +109,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import types
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -98,6 +120,9 @@ BUILDS = os.path.join(CORPUS, "builds")
 LOG = os.path.join(HERE, "validation.log")
 
 LEVELS = list(range(1, 16))
+HIGH = list(range(16, 23))
+PRICES = {1: 0.19, 2: 0.10, **dict.fromkeys(range(3, 9), 0.07)}  # of decompression time in the joint score: the mean curve's slope at a level
+PRICE = 0.05  # and at the other levels: its average from level 1 to 15
 HALVES = ["development", "validation"]  # the manifest's names of the two halves of development
 QUICK = [1, 3, 5, 7, 9]
 LARGE = 1_000_000  # from here on, a file is timed as a process
@@ -423,6 +448,17 @@ class Curve:
                 return math.exp(b + (d - b) * (x - a) / (c - a))
         return math.exp(hull[-1][1])
 
+    def between(self, t, values):
+        """At this time, what lies between `values` of the hull's points, in logs; at the nearest end off the hull"""
+        x = math.log(t)
+        logs = [math.log(values[p]) for p in self.hull]
+        if x <= self.hull[0][0]:
+            return math.exp(logs[0])
+        for (a, _), (c, _), u, v in zip(self.hull, self.hull[1:], logs, logs[1:]):
+            if x <= c:
+                return math.exp(u + (v - u) * (x - a) / (c - a))
+        return math.exp(logs[-1])
+
     def time_at(self, s):
         y = math.log(s)
         hull = self.hull
@@ -434,20 +470,21 @@ class Curve:
         return math.exp(hull[-1][0])
 
 
-def curves(args, files, say):
-    """{file: {version: {level: (time, size)}}} for both libzstds, timed together."""
+def curves(args, files, high, say):
+    """{file: {version: {level: (time, size)}}} for both libzstds, timed together: levels 1 to 15 or, with `high`, to 22."""
     old, new = libzstd(OLD), libzstd(NEW)
-    name = f"curves-{old.key}-{new.key}.json"
+    name = f"curves{'-high' if high else ''}-{old.key}-{new.key}.json"
+    reference = LEVELS + HIGH if high else LEVELS
     table = load(name)
     missing = files if args.curves else [f for f in files if f["sha256"] not in table]
     if missing:
         say(f"the reference curves of {len(missing)} files")
-        bytes_of = {p.name: sizes(p, missing, LEVELS) for p in (old, new)}
+        bytes_of = {p.name: sizes(p, missing, reference) for p in (old, new)}
         with Clock(args.core, args.patience) as clock:
-            best = measure(clock, [old, new], missing, LEVELS, args.rounds + 2, say)
+            best = measure(clock, [old, new], missing, reference, args.rounds + (0 if high else 2), say)
         for f in missing:
             sha = f["sha256"]
-            table[sha] = {p.name: {str(l): (best[sha, l][i], bytes_of[p.name][sha, l]) for l in LEVELS}
+            table[sha] = {p.name: {str(l): (best[sha, l][i], bytes_of[p.name][sha, l]) for l in reference}
                           for i, p in enumerate((old, new))}
         store(name, table)
         say(f"timed: {clock.thrown} rounds thrown away, {clock.waited:.0f} s of waiting")
@@ -539,11 +576,217 @@ def report(name, points, files, levels, table, against, secret):
     return result
 
 
+# ---- the joint score
+
+def write_frames(tmp, jobs):
+    """Writes the frames of (program, file, level) into `tmp`, on half of the cores. Returns their paths."""
+    paths = [os.path.join(tmp, str(i)) for i in range(len(jobs))]
+
+    def one(job, path):
+        frame = frame_of(*job)
+        with open(path, "wb") as g:
+            g.write(frame)
+
+    with concurrent.futures.ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 2)) as pool:
+        list(pool.map(one, jobs, paths))
+    return paths
+
+
+def decode_times(clock, columns, files, rounds):
+    """The least time that libzstd 1.5.7 takes for each frame. Each column has the paths of one frame for each file; the columns
+    are timed beside each other. Returns {file: [time for each column]}"""
+    loop = libzstd(NEW).loop
+    out = {}
+    for large in (False, True):
+        group = [k for k, f in enumerate(files) if (f["size"] >= LARGE) == large]
+        if not group:
+            continue
+        jobs = [([loop, "d", "3" if large else "12", *(paths[k] for k in group)], None) for paths in columns]
+        rows = []
+
+        def agree():
+            pairs = [sorted(row[i][k] for row in rows)[:2] for i in range(len(jobs)) for k in range(len(group))]
+            return sum(b > 1.02 * a for a, b in pairs) <= len(pairs) / 10
+
+        while len(rows) < rounds or len(rows) < 2 * rounds + 2 and not agree():
+            rows.append(clock.round(jobs, len(rows)))
+        for n, k in enumerate(group):
+            out[files[k]["sha256"]] = [min(row[i][n] for row in rows) for i in range(len(jobs))]
+    return out
+
+
+def decode_curves(args, files, high, say):
+    """{file: {level: the time to decode libzstd 1.5.7's own frame}}, all levels timed beside each other, cached"""
+    new = libzstd(NEW)
+    name = f"decode{'-high' if high else ''}-{new.key}.json"
+    reference = LEVELS + HIGH if high else LEVELS
+    table = load(name)
+    missing = files if args.curves else [f for f in files if f["sha256"] not in table]
+    if missing:
+        say(f"the decoding curves of {len(missing)} files")
+        tmp = tempfile.mkdtemp(prefix="zstd-tune-")
+        try:
+            paths = write_frames(tmp, [(new, f, l) for l in reference for f in missing])
+            columns = [paths[i:i + len(missing)] for i in range(0, len(paths), len(missing))]
+            with Clock(args.core, args.patience) as clock:
+                times = decode_times(clock, columns, missing, args.rounds + 1)
+        finally:
+            shutil.rmtree(tmp)
+        for sha, row in times.items():
+            table[sha] = {str(l): t for l, t in zip(reference, row)}
+        store(name, table)
+    return {f["sha256"]: table[f["sha256"]] for f in files}
+
+
+def decodings(args, programs, files, levels, bytes_of, say):
+    """The decoding curves, and for each program {(file, level): the time to decode its frame, in the curves' time}"""
+    table = decode_curves(args, files, max(levels) > max(LEVELS), say)
+    new = libzstd(NEW)
+    out = [{} for _ in programs]
+    for level in levels:
+        say(f"decoding level {level}")
+        tmp = tempfile.mkdtemp(prefix="zstd-tune-")
+        try:
+            paths = write_frames(tmp, [(p, f, level) for p in [new, *programs] for f in files])
+            columns = [paths[i:i + len(files)] for i in range(0, len(paths), len(files))]
+            for i, p in enumerate(programs):
+                for f, path in zip(files, columns[i + 1]):
+                    if os.path.getsize(path) != bytes_of[i][f["sha256"], level]:
+                        sys.exit(f"{p.name} at level {level}: a frame hasn't the size it had before")
+            with Clock(args.core, args.patience) as clock:
+                times = decode_times(clock, columns, files, args.rounds)
+        finally:
+            shutil.rmtree(tmp)
+        for sha, row in times.items():
+            for i in range(len(programs)):
+                out[i][sha, level] = table[sha][str(level)] * row[i + 1] / row[0]
+    return table, out
+
+
+def price_of(level):
+    return PRICES.get(level, PRICE)
+
+
+def priced(cell, level):
+    """A cell with the joint score at the level's price"""
+    price, slow = price_of(level), cell["decode"] / cell["decode_ref"]
+    return dict(cell, price=price, joint=cell["score"] * slow ** price, joint2=cell["score"] * slow ** (2 * price))
+
+
+def reprice(paths):
+    """Prints the joint score again from the JSON of a run, or of several with other levels of the same builds"""
+    runs = []
+    for path in paths.split(","):
+        with open(path) as f:
+            runs.append(json.load(f)["joint"])
+    names = [n for n in runs[0] if n != "change"]
+    cells = [{(int(l), f): c for run in runs for key, c in run[n]["files"].items() for f, l in [key.rsplit(" ", 1)]} for n in names]
+    keys = {f for _, f in cells[0]}
+    levels = sorted({l for l, _ in cells[0]})
+    with open(os.path.join(CORPUS, "manifest.json")) as f:
+        files = [f for f in json.load(f) if f["set"] in HALVES and f"{f['kind']}/{f['name']}" in keys]
+    if len(files) != len(keys):
+        sys.exit("the manifest hasn't the files of that run")
+    tables = [{(l, f["sha256"]): priced(q[l, f"{f['kind']}/{f['name']}"], l) for f in files for l in levels} for q in cells]
+    report_joint([types.SimpleNamespace(name=n) for n in names], tables, files, levels, False)
+
+
+def joint(points, decoded, files, levels, table, decode_table):
+    """{(level, file): the parts of the joint score}, for one program"""
+    out = {}
+    for f in files:
+        sha = f["sha256"]
+        reference = table[sha]["libzstd " + NEW]
+        curve = Curve(reference.values())
+        at = {(math.log(t), math.log(s)): decode_table[sha][l] for l, (t, s) in reference.items()}
+        for level in levels:
+            t, s = points[sha, level]
+            d, ref = decoded[sha, level], curve.between(t, at)
+            out[level, sha] = priced({"time": t, "size": s, "decode": d, "decode_ref": ref, "score": s / curve.size_at(t),
+                                      "same_level": d / decode_table[sha][str(level)]}, level)
+    return out
+
+
+def joint_words(result, programs):
+    """The overall joint scores for the log of looks"""
+    words = [f" joint:{p.name}={r['joint']:.4f} ({r['joint2']:.4f} at 2p)" for p in programs for r in [result[p.name]["levels"]["all"]]]
+    if "change" in result:
+        r = result["change"]["levels"]["all"]
+        words.append(f" joint:change={r['joint']:.4f} ({r['joint2']:.4f} at 2p)")
+    return "".join(words)
+
+
+def mean_log(files, value):
+    """The mean over kinds of the mean over files, of a value that is a logarithm already"""
+    kinds = {}
+    for f in files:
+        kinds.setdefault(f["kind"], []).append(value(f["sha256"]))
+    return statistics.fmean(statistics.fmean(v) for v in kinds.values())
+
+
+def turning(size, other):
+    """Where size + x * other is 0, and on which side of it the change is better, as text; and x or None"""
+    if abs(other) > 1e-12 and -size / other > 0:
+        return f"{-size / other:.3f} ({'below' if other > 0 else 'above'})", -size / other
+    return f"none ({'worse' if size + other > 0 else 'better' if size + other < 0 else 'same'})", None
+
+
+def report_joint(programs, tables, files, levels, secret):
+    result = {}
+    ln = math.log
+    for p, q in zip(programs, tables):
+        r = result[p.name] = {
+            "joint": table_by_kind(f"{p.name}: JOINT SCORE at p against libzstd {NEW} (below 1 is better)", files, levels,
+                                   lambda l, f: q[l, f]["joint"], secret),
+            "decode": table_by_kind(f"{p.name}: D / D_ref, the time libzstd {NEW} takes to decode our frame over its own frame's at our "
+                                    "compression time", files, levels, lambda l, f: q[l, f]["decode"] / q[l, f]["decode_ref"], secret),
+        }
+        print(f"\n{p.name}: JOINT SCORE by level\n{'level':>5} {'score':>8} {'D/D_ref':>8} {'price p':>8} {'at p':>8} {'at 2p':>8} {'D/same level':>13}")
+        r["levels"] = {}
+        for level in [*levels, "all"]:
+            some = levels if level == "all" else [level]
+            mean = {n: statistics.fmean(mean_log(files, lambda f: v(q[l, f])) for l in some) for n, v in (
+                ("score", lambda c: ln(c["score"])), ("decode", lambda c: ln(c["decode"] / c["decode_ref"])), ("price", lambda c: c["price"]),
+                ("joint", lambda c: ln(c["joint"])), ("joint2", lambda c: ln(c["joint2"])), ("same_level", lambda c: ln(c["same_level"])))}
+            row = r["levels"][str(level)] = {n: v if n == "price" else math.exp(v) for n, v in mean.items()}
+            print(f"{level:>5} {row['score']:8.4f} {row['decode']:8.4f} {row['price']:8.3f} {row['joint']:8.4f} {row['joint2']:8.4f} {row['same_level']:13.4f}")
+        if not secret:
+            names = {f["sha256"]: f"{f['kind']}/{f['name']}" for f in files}
+            r["files"] = {f"{names[sha]} {l}": c for (l, sha), c in q.items()}
+    if {f["set"] for f in files} == set(HALVES):
+        for key, at in (("joint", "p"), ("joint2", "2p")):
+            print_halves(f"JOINT SCORE at {at} by halves of development", files, levels,
+                         [(p.name, lambda l, f, q=q: q[l, f][key]) for p, q in zip(programs, tables)])
+    if len(programs) == 2:
+        a, b = tables
+        first, second = (p.name for p in programs)
+        r = result["change"] = {
+            key: table_by_kind(f"CHANGE: the joint score at {at} of {second} over {first}'s (below 1: {second} is better)", files, levels,
+                               lambda l, f: b[l, f][key] / a[l, f][key], secret) for key, at in (("joint", "p"), ("joint2", "2p"))}
+        print(f"\nCHANGE in the joint score by level; the turning price is where the verdict flips ({second} is better below or above it)\n"
+              f"{'level':>5} {'size':>8} {'time':>8} {'score':>8} {'D/D_ref':>8} {'D':>8} {'at p':>8} {'at 2p':>8} {'turning price':>18} {'times p':>18}")
+        r["levels"] = {}
+        for level in [*levels, "all"]:
+            some = levels if level == "all" else [level]
+
+            def change(value):
+                return statistics.fmean(mean_log(files, lambda f: value(b[l, f]) - value(a[l, f])) for l in some)
+
+            size, ref = change(lambda c: ln(c["score"])), change(lambda c: ln(c["decode"] / c["decode_ref"]))
+            d, one, two = change(lambda c: ln(c["decode"])), change(lambda c: ln(c["joint"])), change(lambda c: ln(c["joint2"]))
+            length, time = change(lambda c: ln(c["size"])), change(lambda c: ln(c["time"]))
+            (text, price), (multiple, times) = turning(size, ref), turning(size, one - size)
+            r["levels"][str(level)] = {"size": math.exp(length), "time": math.exp(time), "score": math.exp(size), "decode_ref": math.exp(ref), "decode": math.exp(d), "joint": math.exp(one),
+                                       "joint2": math.exp(two), "turning_price": price, "turning_times_p": times}
+            print(f"{level:>5} {math.exp(length):8.4f} {math.exp(time):8.4f} {math.exp(size):8.4f} {math.exp(ref):8.4f} {math.exp(d):8.4f} {math.exp(one):8.4f} {math.exp(two):8.4f} {text:>18} {multiple:>18}")
+    return result
+
+
 # ---- what to run
 
-def corpus_files(group, kinds, half=None, validation="validation3"):
+def corpus_files(group, kinds, half=None, validation="validation5"):
     """The files of a group. Since phase 9 development is what were the development and the validation files (halves
-    1 and 2, in the manifest under their old names), and validation is `validation2` or, since the retest, `validation3`."""
+    1 and 2, in the manifest under their old names), and validation is `validation5` or an older one: `validation2` to `validation4`."""
     path = os.path.join(CORPUS, "manifest.test.json" if group == "test" else "manifest.json")
     if not os.path.exists(path):
         sys.exit(f"no {path}; run corpus.py")
@@ -560,7 +803,7 @@ def corpus_files(group, kinds, half=None, validation="validation3"):
 
 
 def scores(args, programs, files, levels, secret, say):
-    table = curves(args, files, say)
+    table = curves(args, files, max(levels) > max(LEVELS), say)
     old, new = libzstd(OLD), libzstd(NEW)
     bytes_of = [sizes(p, files, levels) for p in programs]
     with Clock(args.core, args.patience) as clock:
@@ -590,6 +833,10 @@ def scores(args, programs, files, levels, secret, say):
             "size": table_by_kind(f"CHANGE in size, at the same level", files, levels,
                                   lambda l, f: points[1][f, l][1] / points[0][f, l][1], secret),
         }
+    if args.joint:
+        decode_table, decoded = decodings(args, programs, files, levels, bytes_of, say)
+        results["joint"] = report_joint(programs, [joint(points[i], decoded[i], files, levels, table, decode_table) for i in range(len(programs))],
+                                        files, levels, secret)
     print(f"\ntiming: {clock.runs} runs, {clock.thrown} rounds thrown away, {clock.waited:.0f} s of waiting for a quiet machine")
     if not secret:
         names = {f["sha256"]: f"{f['kind']}/{f['name']}" for f in files}
@@ -598,8 +845,8 @@ def scores(args, programs, files, levels, secret, say):
 
 
 def decompression(args, programs, files, levels, secret, say):
-    """The time libzstd 1.4.8 takes to decompress each program's frames, in one process that goes over all of them."""
-    loop = libzstd(OLD).loop
+    """The time libzstd 1.5.7 takes to decompress each program's frames, in one process that goes over all of them."""
+    loop = libzstd(NEW).loop
     tmp = tempfile.mkdtemp(prefix="zstd-tune-")
     try:
         times = [{}, {}]
@@ -617,7 +864,7 @@ def decompression(args, programs, files, levels, secret, say):
                 for i in range(2):
                     for k, f in enumerate(files):
                         times[i][f["sha256"], level] = min(r[i][k] for r in rows)
-        return {"decompress": table_by_kind(f"DECOMPRESSION: libzstd 1.4.8's time for {programs[1].name}'s frames over "
+        return {"decompress": table_by_kind(f"DECOMPRESSION: libzstd {NEW}'s time for {programs[1].name}'s frames over "
                                             f"{programs[0].name}'s", files, levels, lambda l, f: times[1][f, l] / times[0][f, l], secret)}
     finally:
         shutil.rmtree(tmp)
@@ -666,6 +913,8 @@ def main():
     parser.add_argument("builds", nargs="*", help="one build, or two to compare")
     parser.add_argument("--save", metavar="NAME", help="copy the programs in bazel-bin to corpus/builds/NAME")
     parser.add_argument("--quick", action="store_true", help=f"only levels {', '.join(map(str, QUICK))}")
+    parser.add_argument("--high", action="store_true", help="levels 16 to 22 instead")
+    parser.add_argument("--under", type=float, metavar="MB", help="only the development files of less than so many MB")
     parser.add_argument("--levels", help="only these levels, as 1,3,5")
     parser.add_argument("--kinds", help="only these kinds of development files, as json,csv")
     parser.add_argument("--half", type=int, choices=(1, 2), help="only the old development files (1) or the old validation files (2)")
@@ -674,32 +923,43 @@ def main():
     parser.add_argument("--patience", type=float, default=600, help="how many seconds to wait for a quiet machine at a time")
     parser.add_argument("--newest", action="store_true", help="score both libzstds too")
     parser.add_argument("--curves", action="store_true", help="time the reference curves again")
-    parser.add_argument("--decompress", action="store_true", help="time decompressing two builds' frames, not compressing")
+    parser.add_argument("--decompress", action="store_true", help="time libzstd 1.5.7 decompressing two builds' frames, not compressing")
+    parser.add_argument("--joint", action="store_true", help="the joint score too: size, compression time and decompression time")
+    parser.add_argument("--reprice", metavar="FILE,...", help="print the joint score from the --json of earlier runs, each with other levels, timing nothing")
     parser.add_argument("--profile", metavar="KIND/NAME", help="profile a development file at --level")
     parser.add_argument("--level", type=int, default=3)
     parser.add_argument("--top", type=int, default=12)
     parser.add_argument("--profile-reps", type=int, default=10)
     parser.add_argument("--json", metavar="FILE", help="also write a development run's numbers, with each file's")
     parser.add_argument("--validation", metavar="WHY", help="score on validation, and log the look with this reason")
-    parser.add_argument("--set", choices=("validation2", "validation3"), default="validation3", help="the set that --validation takes")
+    parser.add_argument("--set", choices=("validation2", "validation3", "validation4", "validation5"), default="validation5", help="the set that --validation takes")
     parser.add_argument("--final", action="store_true", help="score on the sealed test set, once the code is frozen")
     args = parser.parse_args()
     if args.save:
         save_build(args.save)
         return
+    if args.reprice:
+        reprice(args.reprice)
+        return
     if args.validation is not None and not args.validation.strip():
         sys.exit("--validation needs a reason")
-    if (args.validation or args.final) and (args.kinds or args.half or args.profile or args.json):
-        sys.exit("validation and the test set are only scored whole: no --kinds, --half, --profile or --json")
+    if (args.validation or args.final) and (args.kinds or args.half or args.profile or args.json or args.under):
+        sys.exit("validation and the test set are only scored whole: no --kinds, --half, --profile, --json or --under")
     if not 1 <= len(args.builds) <= 2 or args.decompress and len(args.builds) != 2:
         sys.exit("name one build, or two to compare (--decompress needs two)")
+    if args.joint and args.decompress:
+        sys.exit("--joint times decompression itself: leave --decompress out")
     programs = [build_named(b) for b in args.builds]
     if len(programs) == 2 and programs[0].name == programs[1].name:
         programs[1].name += " (again)"
-    levels = [int(l) for l in args.levels.split(",")] if args.levels else QUICK if args.quick else LEVELS
+    levels = [int(l) for l in args.levels.split(",")] if args.levels else QUICK if args.quick else HIGH if args.high else LEVELS
+    if min(levels) <= max(LEVELS) < max(levels):
+        sys.exit("levels up to 15 and those above are scored apart: name only one sort")
     group = "test" if args.final else "validation" if args.validation else "development"
     secret = group == "validation"
     files = corpus_files(group, args.kinds.split(",") if args.kinds else None, args.half, args.set)
+    if args.under:
+        files = [f for f in files if f["size"] < args.under * 1e6]
     if args.profile:
         profile(args, programs[0], files)
         return
@@ -715,7 +975,7 @@ def main():
     if group != "development":
         with open(LOG, "a") as f:
             f.write(f"{now} START {named} builds={','.join(f'{p.name}:{p.key}' for p in programs)} levels={min(levels)}-{max(levels)}"
-                    f"({len(levels)}) decompress={args.decompress} why={(args.validation or 'the final run')!r}\n")
+                    f"({len(levels)}) decompress={args.decompress}{' joint=True' if args.joint else ''} why={(args.validation or 'the final run')!r}\n")
     print(f"{named}: {len(files)} files, {sum(f['size'] for f in files) / 1e6:.0f} MB; levels {', '.join(map(str, levels))}; "
           + "; ".join(f"{p.name} is {p.key}" for p in programs))
     results = (decompression if args.decompress else scores)(args, programs, files, levels, secret, say)
@@ -728,7 +988,8 @@ def main():
                     return f"decompress={results['decompress']['all']['all']:.4f}"
                 return f"{name}={results[name][NEW]['score']['all']['all']:.4f} ({results[name][OLD]['score']['all']['all']:.4f} against {OLD})"
             f.write(f"{datetime.datetime.now().isoformat(timespec='seconds')} DONE  {' '.join(dict.fromkeys(overall(p.name) for p in programs))}"
-                    + (f" change={results['change']['score']['all']['all']:.4f}" if "change" in results else "") + "\n")
+                    + (f" change={results['change']['score']['all']['all']:.4f}" if "change" in results else "")
+                    + (joint_words(results["joint"], programs) if args.joint else "") + "\n")
     if args.json:
         with open(args.json, "w") as f:
             json.dump(results, f, indent=1)

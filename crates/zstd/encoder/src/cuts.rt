@@ -1,0 +1,231 @@
+//! Where a block of levels 9 to 15 ends, chosen after its search by what its codes would cost: `cuts` splits the block's
+//! sequences into pieces of 4 KiB, and then joins the two neighbours that gain most by it, again and again, until two blocks are thought to
+//! be shorter than one by more than `PRICE`, wherever they meet.
+//!
+//! What a piece costs is estimated from how often each literal and each code occurs in it: the entropy, and for each table a fixed
+//! price and one for each symbol, fitted to what the writers of the sections do. The extra bits don't depend on where a block ends.
+//!
+//! Nothing is proved of the estimates: `parts` in `lib.rt` checks each cut that it is given.
+
+use crate::codes::{high_bit, ll_guess, ml_guess};
+use crate::huffman::count;
+use crate::lazy::low32;
+use crate::rows::load;
+use std::simd::prelude::SimdPartialEq;
+use std::simd::Simd;
+
+/// How many bytes a piece has at least
+const PIECE: usize = 4096;
+/// The first level whose blocks are cut so; for a quicker one it takes too much of the time
+pub const FIRST: usize = 9;
+/// The most pieces
+const MOST: usize = 32;
+/// The counts of a piece: of the literals, and from `LL`, `OF` and `ML` on of the three codes of the sequences
+const WIDE: usize = 384;
+const LL: usize = 256;
+const OF: usize = 296;
+const ML: usize = 328;
+
+// Prices are in 64ths of a bit.
+
+/// What a block has to save to be worth its decoder's time, which makes new tables for it: 150 bytes
+const PRICE: i64 = 150 * 8 * 64;
+/// A Huffman tree's price, 50 bytes, and that of each of its symbols, 1 bit
+const TREE: u32 = 50 * 8 * 64;
+const LEAF: u32 = 64;
+/// An FSE table's price, 1 byte, and that of each of its symbols, 8 bits
+const TABLE: u32 = 8 * 64;
+const STATE: u32 = 8 * 64;
+/// How many products `Logs` has
+const FEW: usize = 256;
+
+/// 64 times x times the logarithm of x to the base 2, for the small x
+#[derive(Drop)]
+struct Logs {
+    of: [u32; FEW],
+}
+
+/// 64 x log2 x: between powers of 2, a polynomial that is less than 0.001 off
+fn product(x: u32) -> u32 {
+    if x < 2 {
+        return 0;
+    }
+    let high = 31 - x.leading_zeros();
+    let part = ((x as u64) << 16 >> high) % 65536;
+    let slope = 37823u64.wrapping_sub(part.wrapping_mul(10371) >> 16);
+    let slope = 92988u64.wrapping_sub(part.wrapping_mul(slope) >> 16);
+    let log = (high as u64 * 65536).wrapping_add(42).wrapping_add(part.wrapping_mul(slope) >> 16);
+    (((x as u64).wrapping_mul(log) >> 10) % 4294967296) as u32
+}
+
+fn all_logs() -> Logs {
+    let mut of = [0; FEW];
+    for x in 0..FEW {
+        of[x] = product(x as u32);
+    }
+    Logs { of }
+}
+
+/// The counts from `from` to `to` of the pieces that start at `a` and `b`, together: their sum, and what a table of them costs with
+/// the codes, at `each` for a symbol
+#[inline(always)]
+fn table(logs: &Logs, counts: &[u32], a: usize, b: usize, from: usize, to: usize, each: u32) -> (u32, u32)
+    requires { (a + to ≤ length counts.now) × (b + to ≤ length counts.now) × (to ≤ 384) × (from ≤ to) }
+{
+    let mut sum: u32 = 0;
+    let mut saved: u32 = 0;
+    let mut some: u32 = 0;
+    let mut i = from;
+    'eights: while i + 8 <= to {
+        let both = load(counts, a + i) + load(counts, b + i);
+        if !both.simd_eq(Simd::splat(0)).all() {
+            let xs = both.to_array();
+            'lanes: for k in 0..8 {
+                let x = xs[k];
+                sum = sum.wrapping_add(x);
+                saved = saved.wrapping_add(if (x as usize) < FEW { logs.of[x as usize] } else { product(x) });
+                some = some.wrapping_add(if x > 0 { each } else { 0 });
+            }
+        }
+        i += 8;
+    }
+    (sum, product(sum).wrapping_sub(saved).wrapping_add(some))
+}
+
+/// What a block of the two pieces' bytes costs without the extra bits; the second has no counts if it is `MOST`.
+fn cost(logs: &Logs, counts: &[u32], i: usize, j: usize) -> i64
+    requires { (i ≤ 32) × (j ≤ 32) × (length counts.now ≡ 12672) }
+{
+    let (a, b) = (i * WIDE, j * WIDE);
+    let (n, coded) = table(logs, counts, a, b, 0, LL, LEAF);
+    let raw = n.wrapping_mul(512);
+    let coded = coded.wrapping_add(TREE);
+    let literals = if coded < raw { coded } else { raw };
+    let (_, ll) = table(logs, counts, a, b, LL, OF, STATE);
+    let (_, of) = table(logs, counts, a, b, OF, ML, STATE);
+    let (_, ml) = table(logs, counts, a, b, ML, WIDE, STATE);
+    literals as i64 + ll as i64 + of as i64 + ml as i64 + 3 * TABLE as i64
+}
+
+/// Counts the piece's codes in its row of the counts.
+#[inline(always)]
+fn fill(counts: &mut [u32], row: usize, lits: &[u8], seqs: &[(usize, usize, usize)])
+    requires { (row < 32) × (length counts.old ≡ 12672) }
+    ensures { length counts.new ≡ length counts.old }
+{
+    let base = row * WIDE;
+    let literals = count(lits);
+    counts[base..base + LL].copy_from_slice(&literals);
+    'sequences: for &(ll, ov, ml) in seqs {
+        let i = base + LL + ll_guess(ll) % 40;
+        counts[i] = counts[i].wrapping_add(1);
+        let i = base + OF + high_bit(ov) % 32;
+        counts[i] = counts[i].wrapping_add(1);
+        let i = base + ML + ml_guess(ml) % 56;
+        counts[i] = counts[i].wrapping_add(1);
+    }
+}
+
+/// How many sequences are before each cut, where the block of these literals and sequences is better split
+#[inline(never)]
+pub fn cuts(lits: &[u8], seqs: &[(usize, usize, usize)]) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut total = lits.len();
+    'total: for &(_, _, n) in seqs {
+        total = total.wrapping_add(n);
+    }
+    if total < 2 * PIECE || seqs.len() < 2 {
+        return found;
+    }
+    // One row more than there are pieces stays empty.
+    let mut counts: Vec<u32> = vec![0; (MOST + 1) * WIDE];
+    let mut ends = [0usize; MOST];
+    let mut parts = 0;
+    let mut done: usize = 0;
+    let mut from: usize = 0;
+    let mut first = 0;
+    let mut lit = 0;
+    let mut lit_first = 0;
+    'cut: for s in 0..seqs.len() {
+        let (ll, _, n) = seqs[s];
+        done = done.wrapping_add(ll).wrapping_add(n);
+        lit = if ll < lits.len() - lit { lit + ll } else { lits.len() };
+        if done.wrapping_sub(from) >= PIECE && total.wrapping_sub(done) >= PIECE / 2 && total > done && parts + 1 < MOST {
+            fill(&mut counts, parts, &lits[lit_first..lit], &seqs[first..s + 1]);
+            ends[parts] = s + 1;
+            parts += 1;
+            from = done;
+            first = s + 1;
+            lit_first = lit;
+        }
+    }
+    if parts == 0 {
+        return found;
+    }
+    fill(&mut counts, parts, &lits[lit_first..], &seqs[first..]);
+    parts += 1;
+    let logs = all_logs();
+    // The pieces that are left are a list with links both ways, `MOST` for none. `gains` has what a piece saves if it is joined with the next.
+    let mut next = [MOST; MOST];
+    let mut before = [MOST; MOST];
+    let mut costs = [0i64; MOST];
+    let mut gains = [i64::MIN; MOST];
+    'costs: for i in 0..parts {
+        costs[i] = cost(&logs, &counts, i, MOST);
+        if i > 0 {
+            before[i] = i - 1;
+            next[i - 1] = i;
+            gains[i - 1] = gain(&logs, &counts, &costs, i - 1, i);
+        }
+    }
+    'joins: for _ in 1..parts {
+        let mut best = MOST;
+        let mut most = -PRICE;
+        'gains: for i in 0..MOST {
+            if gains[i] > most {
+                most = gains[i];
+                best = i;
+            }
+        }
+        if best >= MOST {
+            break 'joins;
+        }
+        let other = next[best];
+        if other >= MOST {
+            break 'joins;
+        }
+        'add: for k in 0..WIDE {
+            counts[best * WIDE + k] = counts[best * WIDE + k].wrapping_add(counts[other * WIDE + k]);
+        }
+        costs[best] = costs[best].wrapping_add(costs[other]).wrapping_sub(most);
+        ends[best] = ends[other];
+        gains[other] = i64::MIN;
+        let after = next[other];
+        next[best] = after;
+        gains[best] = i64::MIN;
+        if after < MOST {
+            before[after] = best;
+            gains[best] = gain(&logs, &counts, &costs, best, after);
+        }
+        let left = before[best];
+        if left < MOST {
+            gains[left] = gain(&logs, &counts, &costs, left, best);
+        }
+    }
+    let mut i = 0;
+    'ends: for _ in 0..MOST {
+        if next[i] >= MOST {
+            break 'ends;
+        }
+        found.push(ends[i]);
+        i = next[i];
+    }
+    found
+}
+
+/// By how much one block of the two pieces is cheaper than two
+fn gain(logs: &Logs, counts: &[u32], costs: &[i64; MOST], i: usize, j: usize) -> i64
+    requires { (i < 32) × (j < 32) × (length counts.now ≡ 12672) }
+{
+    costs[i].wrapping_add(costs[j]).wrapping_sub(cost(logs, counts, i, j))
+}

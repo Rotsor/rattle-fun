@@ -1,0 +1,92 @@
+-- Copies that go 16 bytes at a time, and may write past the last byte that is asked for.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.format.crate.proofs.Lists use copy_back-apart
+from Rattle.format.specs.Sequences use copy_back
+from native.List use
+    drop, drop-drop, drop-take, get_or, length, length-append, length-drop, length-take_of_le, take, take-add, take-append,
+    take-append_of_le, take-take, take_of_length-le, take_left
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- fewer of the items
+pub fewer : (n i : ℕ) (xs : List ℕ) → n ≤ i → take n (take i xs) ≡ take n xs
+fewer n i xs le =
+    sym (take-append_of_le_or n i xs le)
+  where
+    take-append_of_le_or : (n i : ℕ) (xs : List ℕ) → n ≤ i → take n xs ≡ take n (take i xs)
+    take-append_of_le_or zero i xs le = refl
+    take-append_of_le_or (suc n) zero xs le = absurd omega
+    take-append_of_le_or (suc n) (suc i) [] le = refl
+    take-append_of_le_or (suc n) (suc i) (x ∷ xs) le = ap (λ r. x ∷ r) (take-append_of_le_or n i xs omega)
+
+pub after-front : (n : ℕ) (xs ys : List ℕ) → take (length xs + n) (xs ++ ys) ≡ xs ++ take n ys
+after-front n [] ys = ap (λ k. take k ys) omega
+after-front n (x ∷ xs) ys =
+    let e : suc (length xs) + n ≡ suc (length xs + n) = omega in
+    ap (λ k. take k (x ∷ (xs ++ ys))) e ∙ ap (λ r. x ∷ r) (after-front n xs ys)
+
+-- what stands before a place and `i` items from it, and so also `n` of them
+pub cut : (at n i : ℕ) {out front items : List ℕ} → length front ≡ at → n ≤ i → take (at + i) out ≡ front ++ items
+    → take (at + n) out ≡ front ++ take n items
+cut at n i {out} {front} {items} len le is =
+    sym (fewer (at + n) (at + i) out omega) ∙ ap (take (at + n)) is
+    ∙ ap (λ k. take (k + n) (front ++ items)) (sym len) ∙ after-front n front items
+
+-- items from the front of a list that is cut later
+pub inside : (from n at : ℕ) (out : List ℕ) → from + n ≤ at → take n (drop from out) ≡ take n (drop from (take at out))
+inside from n at out le =
+    sym (fewer n (at - from) (drop from out) omega) ∙ ap (take n) (sym (drop-take from at out))
+
+-- ---- matches
+
+mod _ where
+  unfolding copy_back
+
+  pub copy_back-split : (n m d : ℕ) (out : List ℕ) → copy_back (n + m) d out ≡ copy_back m d (copy_back n d out)
+  copy_back-split zero m d out = ap (λ k. copy_back k d out) (let e : 0 + m ≡ m = omega in e)
+  copy_back-split (suc n) m d out =
+      let e : suc n + m ≡ suc (n + m) = omega in
+      ap (λ k. copy_back k d out) e ∙ copy_back-split n m d (out ++ [ get_or out (length out - d) 0 ])
+
+  pub copy_back-length : (n d : ℕ) (out : List ℕ) → length (copy_back n d out) ≡ length out + n
+  copy_back-length zero d out = omega
+  copy_back-length (suc n) d out =
+      let x = get_or out (length out - d) 0 in
+      omega (copy_back-length n d (out ++ [ x ]), length-append out [ x ])
+
+  pub copy_back-keeps : (n d k : ℕ) (out : List ℕ) → k ≤ length out → take k (copy_back n d out) ≡ take k out
+  copy_back-keeps zero d k out le = refl
+  copy_back-keeps (suc n) d k out le =
+      let x = get_or out (length out - d) 0 in
+      copy_back-keeps n d k (out ++ [ x ]) (omega (length-append out [ x ], le)) ∙ take-append_of_le k out [ x ] le
+
+  pub copy_back-one : (d : ℕ) (out : List ℕ) → copy_back 1 d out ≡ out ++ [ get_or out (length out - d) 0 ]
+  copy_back-one d out = refl
+
+pub copy_back-cut : (at n i d : ℕ) {out front : List ℕ} → length front ≡ at → n ≤ i
+    → take (at + i) out ≡ copy_back i d front → take (at + n) out ≡ copy_back n d front
+copy_back-cut at n i d {out} {front} len le is =
+    let split : i ≡ n + (i - n) = omega in
+    let long : length (copy_back n d front) ≡ at + n = copy_back-length n d front ∙ omega len in
+    sym (fewer (at + n) (at + i) out omega)
+    ∙ ap (take (at + n)) (is ∙ ap (λ k. copy_back k d front) split ∙ copy_back-split n (i - n) d front)
+    ∙ copy_back-keeps (i - n) d (at + n) (copy_back n d front) (omega long)
+    ∙ take_of_length-le _ (omega long)
+
+-- 16 bytes more, which a match of at least that offset copies from bytes that are there
+pub copy_back-more : (at i n d : ℕ) {out new front : List ℕ}
+    → length front ≡ at → d ≤ at → n ≤ d → at + i ≤ length out
+    → take (at + i) out ≡ copy_back i d front
+    → take (at + i + n) new ≡ take (at + i) out ++ take n (drop (at + i - d) out)
+    → take (at + (i + n)) new ≡ copy_back (i + n) d front
+copy_back-more at i n d {out} {new} {front} len back most room is put =
+    let made = copy_back i d front in
+    let long : length made ≡ at + i = copy_back-length i d front ∙ omega len in
+    let from : at + i - d ≡ length made - d = omega long in
+    ap (λ k. take k new) (let e : at + (i + n) ≡ at + i + n = omega in e) ∙ put
+    ∙ ap (λ r. take (at + i) out ++ r) (inside (at + i - d) n (at + i) out omega)
+    ∙ ap (λ t. t ++ take n (drop (at + i - d) t)) is
+    ∙ ap (λ k. made ++ take n (drop k made)) from
+    ∙ sym (copy_back-apart n d made most (omega (long, back)))
+    ∙ sym (copy_back-split i n d front)

@@ -1,0 +1,25 @@
+//! `count calls|functions OUT FILE..`, for `decoding.sh`: decompresses the files, and writes one kind of a profile's lines, from the
+//! counters that the patched compiler puts in
+use std::env;
+use std::fs::File;
+use std::io::{self, Read, Write};
+
+#[unconfined]
+fn main() {
+    let mut arguments = env::args().skip(1);
+    let what = arguments.next().unwrap();
+    let out = arguments.next().unwrap();
+    while let Some(path) = arguments.next() {
+        let mut input = Vec::new();
+        File::open(&path).unwrap().read_to_end(&mut input).unwrap();
+        eprintln!("{} {}", path, format::decode(&input).unwrap().len());
+    }
+    let counts = base::counts::with_earlier("/nonexistent", true);
+    let lines = if what == "calls" { base::counts::calls(&counts) } else { base::counts::functions(&counts) };
+    let mut text = String::new();
+    for (_, line) in lines {
+        text.push_str(&line);
+        text.push('\n');
+    }
+    std::fs::write(out.as_str(), text).unwrap();
+}

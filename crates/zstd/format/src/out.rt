@@ -1,0 +1,169 @@
+//! The frame's bytes so far, with room after them, so that a copy may write a little past its end.
+
+use core::marker::Model;
+use core::slice::{chunk_at_mut, copy_chunk_at};
+use std::mem::size_of;
+
+ghost { use Rattle.format.specs.Sequences as twin };
+ghost { from native.List use replicate };
+
+/// The bytes of a huge page
+const HUGE: usize = 1 << 21;
+
+/// What is left unused of the first mapping, and of the last huge page. The heap puts 64 bytes or so before a block.
+const FIRST_SPARE: usize = 32768;
+const LAST_SPARE: usize = 4096;
+
+/// The bytes that a copy may write past its end
+pub const SLACK: usize = 32;
+
+/// An empty vector with room for at least `count`, in huge pages if Linux allows them (`madvise` or `always` in
+/// `/sys/kernel/mm/transparent_hugepage/enabled`): one fault in place of 512. Rattle's heap asks for them only for a mapping of exactly 2 MB, and
+/// declines them for larger new blocks; but a mapping that grows keeps what it asked for. So this one starts so, and grows before it holds
+/// anything. It ends with a huge page, since Linux aligns only such mappings. If the heap changes, this is still an empty vector, with other pages.
+/// `encoder` makes its tables with it too.
+pub fn roomy<T>(count: usize) -> Vec<T>
+    ensures { result ≡ [] }
+{
+    let size = size_of::<T>().max(1);
+    let bytes = count.saturating_mul(size).saturating_add(LAST_SPARE).min(1 << 60);
+    let mut empty = Vec::with_capacity((HUGE - FIRST_SPARE) / size);
+    empty.reserve_exact(((bytes / HUGE + 1) * HUGE - LAST_SPARE) / size);
+    empty
+}
+
+#[derive(Drop)]
+pub struct Out {
+    pub bytes: Vec<u8>,
+    /// How many of them count
+    pub len: usize,
+    ghost fits: { len ≤ length bytes },
+}
+
+impl Model for Out {
+    ghost Value = { List ℕ };
+    ghost Out = { λ bytes len. take len bytes };
+}
+
+impl Out {
+    /// No bytes yet, and room for `size`, which may be any number that a frame gives. It takes addresses for 256 MB at most, and
+    /// memory only once bytes are written.
+    pub fn new(size: usize) -> Out
+        ensures { result ≡ [] }
+    {
+        let size = size.min(1 << 28) + SLACK;
+        Out { bytes: if size < HUGE { Vec::zeroed(size) } else { roomy(size) }, len: 0 }
+    }
+
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now }
+    {
+        self.len
+    }
+
+    /// Adds bytes, at most a block's.
+    pub fn extend(&mut self, more: &[u8])
+        requires { length more.now ≤ 2 ^ 17 }
+        ensures { self.new ≡ self.old ++ more.now }
+    {
+        reserve(&mut self.bytes, self.len, more.len());
+        copy_whole(more, 0, &mut self.bytes, self.len, more.len());
+        self.len += more.len();
+    }
+
+    /// Adds `count` times the same byte.
+    pub fn fill(&mut self, byte: u8, count: usize)
+        requires { count ≤ 2 ^ 17 }
+        ensures { self.new ≡ self.old ++ replicate count byte }
+    {
+        reserve(&mut self.bytes, self.len, count);
+        self.bytes.split_at_mut(self.len).1.split_at_mut(count).0.fill(byte);
+        self.len += count;
+    }
+
+    pub fn finish(self) -> Vec<u8>
+        ensures { result ≡ self }
+    {
+        let Out { mut bytes, len } = self;
+        bytes.truncate(len);
+        bytes
+    }
+}
+
+/// Makes room for `more` bytes after the first `len`, and for the slack.
+pub fn reserve(bytes: &mut Vec<u8>, len: usize, more: usize)
+    requires { (len ≤ length bytes.old) × (more ≤ 2 ^ 17) }
+    ensures {
+        (take len bytes.new ≡ take len bytes.old) × (len + more + 32 ≤ length bytes.new)
+    }
+{
+    let need = len + more + SLACK;
+    if bytes.len() < need {
+        bytes.resize_with_copies(need, 0);
+    }
+}
+
+/// Writes 16 bytes from place `at`.
+#[inline(always)]
+fn put(out: &mut [u8], at: usize, bytes: [u8; 16])
+    requires { at + 16 ≤ length out.old }
+    ensures { take (at + 16) out.new ≡ take at out.old ++ bytes }
+{
+    *chunk_at_mut::<u8, 16>(out, at) = bytes;
+}
+
+/// Copies `count` bytes from place `from` of `source` to place `at`, 16 at a time.
+#[inline(always)]
+pub fn copy(source: &[u8], from: usize, out: &mut [u8], at: usize, count: usize)
+    requires { (from + count ≤ length source.now) × (at + count + 32 ≤ length out.old) }
+    ensures { take (at + count) out.new ≡ take at out.old ++ take count (drop from source.now) }
+{
+    if count + 16 <= source.len() - from {
+        put(out, at, copy_chunk_at(source, from));
+        let mut i = 16;
+        'sixteens: while i < count {
+            put(out, at + i, copy_chunk_at(source, from + i));
+            i += 16;
+        }
+    } else {
+        copy_whole(source, from, out, at, count);
+    }
+}
+
+#[inline(never)]
+fn copy_whole(source: &[u8], from: usize, out: &mut [u8], at: usize, count: usize)
+    requires { (from + count ≤ length source.now) × (at + count + 32 ≤ length out.old) }
+    ensures { take (at + count) out.new ≡ take at out.old ++ take count (drop from source.now) }
+{
+    out.split_at_mut(at).1.split_at_mut(count).0.copy_from_slice(source.split_at(from).1.split_at(count).0);
+}
+
+/// `count` bytes to place `at`, each from `offset` back
+#[inline(always)]
+pub fn repeat(out: &mut [u8], at: usize, offset: usize, count: usize)
+    requires { (1 ≤ offset) × (offset ≤ at) × (at + count + 32 ≤ length out.old) }
+    ensures { take (at + count) out.new ≡ twin.copy_back count offset (take at out.old) }
+{
+    if offset >= 16 {
+        let from = at - offset;
+        put(out, at, copy_chunk_at(out, from));
+        let mut i = 16;
+        'sixteens: while i < count {
+            put(out, at + i, copy_chunk_at(out, from + i));
+            i += 16;
+        }
+    } else {
+        near(out, at, offset, count);
+    }
+}
+
+#[inline(never)]
+fn near(out: &mut [u8], at: usize, offset: usize, count: usize)
+    requires { (1 ≤ offset) × (offset ≤ at) × (at + count + 32 ≤ length out.old) }
+    ensures { take (at + count) out.new ≡ twin.copy_back count offset (take at out.old) }
+{
+    let from = at - offset;
+    'bytes: for i in 0..count {
+        out[at + i] = out[from + i];
+    }
+}

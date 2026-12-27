@@ -10,6 +10,7 @@ pub mod Section
 pub mod Compressed
 pub mod Takes
 pub mod Loops
+pub mod Parts
 pub mod Blocks
 pub mod Stream
 pub mod Room
@@ -80,4 +81,5 @@ pub ruleset levels-default_tactic = (auto, with_powers)
 pub ruleset lazy-default_tactic = (auto, with_powers)
 pub ruleset cheapest-default_tactic = (auto, with_powers)
 pub ruleset opt157-default_tactic = (auto, with_powers)
+pub ruleset deep-default_tactic = (auto, with_powers)
 pub ruleset ldm157-default_tactic = (auto, with_powers)
